@@ -150,14 +150,13 @@ impl PacketFlowRegistry {
         now: Instant,
     ) -> Result<Option<PacketFlowBinding>, PacketFlowRegistryError> {
         let Some(selected) = self.selected_game_id.as_deref() else { return Ok(None); };
-        let packet_tuple = datagram.tuple();
         let wanted = match direction {
-            PacketDirection::Outbound => packet_tuple,
+            PacketDirection::Outbound => datagram.tuple(),
             PacketDirection::Inbound => UdpFlowTuple {
-                local_address: packet_tuple.destination_ip,
-                local_port: packet_tuple.destination_port,
-                remote_address: packet_tuple.source_ip,
-                remote_port: packet_tuple.source_port,
+                local_address: datagram.destination_ip,
+                local_port: datagram.destination_port,
+                remote_address: datagram.source_ip,
+                remote_port: datagram.source_port,
             },
         };
 

@@ -7,7 +7,9 @@ use hmac::{Hmac, Mac};
 use rand::rngs::OsRng;
 use sha2::Sha256;
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -33,6 +35,16 @@ pub enum HandshakeError {
     ReplayedNonce,
     #[error("session key derivation failed")]
     KeyDerivationFailed,
+    #[error("session is already provisioned")]
+    AlreadyProvisioned,
+    #[error("session provision is already expired")]
+    SessionExpired,
+    #[error("the handshake session registry is unavailable")]
+    RegistryUnavailable,
+    #[error("session ID must be non-zero")]
+    InvalidSessionId,
+    #[error("session PSK must be a non-zero 32-byte key")]
+    InvalidSessionSecret,
 }
 
 #[derive(Debug, Clone)]
@@ -43,28 +55,108 @@ pub struct HandshakeResult {
     pub server_public_key: [u8; 32],
 }
 
+struct ProvisionedSecret {
+    psk: Zeroizing<[u8; 32]>,
+    expires_at_unix: u64,
+}
+
 pub struct HandshakeServer {
-    secrets: HashMap<u64, [u8; 32]>,
+    secrets: RwLock<HashMap<u64, ProvisionedSecret>>,
     used_nonces: Mutex<HashMap<u64, VecDeque<[u8; 16]>>>,
 }
 
 impl HandshakeServer {
     pub fn new(secrets: HashMap<u64, [u8; 32]>) -> Self {
-        Self { secrets, used_nonces: Mutex::new(HashMap::new()) }
+        let secrets = secrets.into_iter()
+            .map(|(session_id, psk)| (session_id, ProvisionedSecret {
+                psk: Zeroizing::new(psk),
+                expires_at_unix: u64::MAX,
+            }))
+            .collect();
+        Self { secrets: RwLock::new(secrets), used_nonces: Mutex::new(HashMap::new()) }
+    }
+
+    /// Insert a new session provision. Existing IDs are never overwritten; the coordinator
+    /// must revoke an old session before reusing its identifier.
+    pub fn insert_session(
+        &self,
+        session_id: u64,
+        psk: [u8; 32],
+        expires_at_unix: u64,
+    ) -> Result<(), HandshakeError> {
+        if session_id == 0 {
+            return Err(HandshakeError::InvalidSessionId);
+        }
+        if psk.iter().all(|byte| *byte == 0) {
+            return Err(HandshakeError::InvalidSessionSecret);
+        }
+        if expires_at_unix <= unix_time_now() {
+            return Err(HandshakeError::SessionExpired);
+        }
+        let mut secrets = self.secrets.write().map_err(|_| HandshakeError::RegistryUnavailable)?;
+        if secrets.contains_key(&session_id) {
+            return Err(HandshakeError::AlreadyProvisioned);
+        }
+        secrets.insert(session_id, ProvisionedSecret {
+            psk: Zeroizing::new(psk),
+            expires_at_unix,
+        });
+        Ok(())
+    }
+
+    /// Remove a provisioned session and its remembered client nonces.
+    pub fn revoke_session(&self, session_id: u64) -> Result<bool, HandshakeError> {
+        let removed = self.secrets.write()
+            .map_err(|_| HandshakeError::RegistryUnavailable)?
+            .remove(&session_id)
+            .is_some();
+        self.used_nonces.lock()
+            .map_err(|_| HandshakeError::RegistryUnavailable)?
+            .remove(&session_id);
+        Ok(removed)
+    }
+
+    /// Remove all expired session secrets. Zeroizing drops erase each PSK buffer.
+    pub fn remove_expired(&self, now_unix: u64) -> Result<usize, HandshakeError> {
+        let mut secrets = self.secrets.write().map_err(|_| HandshakeError::RegistryUnavailable)?;
+        let before = secrets.len();
+        let expired: Vec<u64> = secrets.iter()
+            .filter_map(|(id, secret)| (secret.expires_at_unix <= now_unix).then_some(*id))
+            .collect();
+        let removed = expired.len();
+        for session_id in &expired {
+            secrets.remove(session_id);
+        }
+        drop(secrets);
+        if removed > 0 {
+            let mut nonces = self.used_nonces.lock().map_err(|_| HandshakeError::RegistryUnavailable)?;
+            for session_id in expired {
+                nonces.remove(&session_id);
+            }
+        }
+        debug_assert!(removed <= before);
+        Ok(removed)
     }
 
     pub fn accept(&self, session_id: u64, payload: &[u8]) -> Result<HandshakeResult, HandshakeError> {
         if payload.len() != HELLO_INIT_LEN {
             return Err(HandshakeError::InvalidLength);
         }
-        let psk = self.secrets.get(&session_id).ok_or(HandshakeError::UnknownSession)?;
+        let psk = {
+            let secrets = self.secrets.read().map_err(|_| HandshakeError::RegistryUnavailable)?;
+            let provision = secrets.get(&session_id).ok_or(HandshakeError::UnknownSession)?;
+            if provision.expires_at_unix <= unix_time_now() {
+                return Err(HandshakeError::SessionExpired);
+            }
+            Zeroizing::new(*provision.psk)
+        };
         let client_public: [u8; 32] = payload[0..32].try_into().expect("fixed hello slice");
         let client_nonce: [u8; 16] = payload[32..48].try_into().expect("fixed hello slice");
         let proof: [u8; 32] = payload[48..80].try_into().expect("fixed hello slice");
-        verify_client_proof(session_id, psk, &client_public, &client_nonce, &proof)?;
+        verify_client_proof(session_id, &psk, &client_public, &client_nonce, &proof)?;
 
         {
-            let mut nonce_map = self.used_nonces.lock().expect("handshake nonce mutex poisoned");
+            let mut nonce_map = self.used_nonces.lock().map_err(|_| HandshakeError::RegistryUnavailable)?;
             let recent = nonce_map.entry(session_id).or_default();
             if recent.iter().any(|nonce| nonce == &client_nonce) {
                 return Err(HandshakeError::ReplayedNonce);
@@ -83,7 +175,7 @@ impl HandshakeServer {
         use rand::RngCore;
         OsRng.fill_bytes(&mut server_nonce);
 
-        let session_key = derive_session_key(psk, shared.as_bytes(), &client_nonce, &server_nonce)?;
+        let session_key = derive_session_key(&psk, shared.as_bytes(), &client_nonce, &server_nonce)?;
         let server_public_bytes = server_public.to_bytes();
         let reply_proof = server_reply_proof(
             session_id, &session_key, &client_public, &server_public_bytes, &client_nonce, &server_nonce
@@ -143,6 +235,13 @@ pub fn verify_server_hello(
     }
 }
 
+fn unix_time_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
 fn client_proof(
     session_id: u64, psk: &[u8; 32], client_public: &[u8; 32], client_nonce: &[u8; 16]
 ) -> [u8; 32] {
@@ -196,6 +295,45 @@ fn derive_session_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dynamic_session_can_be_inserted_revoked_and_expires() {
+        let session_id = 99;
+        let psk = [0x31; 32];
+        let client_secret = StaticSecret::from([0x72; 32]);
+        let hello = create_client_hello(session_id, &psk, &client_secret, [0x15; 16]);
+        let server = HandshakeServer::new(HashMap::new());
+        let expires = unix_time_now() + 600;
+
+        server.insert_session(session_id, psk, expires).unwrap();
+        assert_eq!(
+            server.insert_session(session_id, psk, expires),
+            Err(HandshakeError::AlreadyProvisioned)
+        );
+        assert!(server.accept(session_id, &hello).is_ok());
+        assert!(server.revoke_session(session_id).unwrap());
+        assert_eq!(server.accept(session_id, &hello).unwrap_err(), HandshakeError::UnknownSession);
+        assert!(!server.revoke_session(session_id).unwrap());
+
+        server.insert_session(session_id, psk, unix_time_now() + 600).unwrap();
+        let removed = server.remove_expired(unix_time_now() + 601).unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(server.accept(session_id, &hello).unwrap_err(), HandshakeError::UnknownSession);
+    }
+
+    #[test]
+    fn dynamic_session_rejects_zero_secret_and_expired_provision() {
+        let server = HandshakeServer::new(HashMap::new());
+        let now = unix_time_now();
+        assert_eq!(
+            server.insert_session(1, [0; 32], now + 60),
+            Err(HandshakeError::InvalidSessionSecret)
+        );
+        assert_eq!(
+            server.insert_session(2, [1; 32], now.saturating_sub(1)),
+            Err(HandshakeError::SessionExpired)
+        );
+    }
 
     #[test]
     fn client_and_server_derive_the_same_authenticated_key() {

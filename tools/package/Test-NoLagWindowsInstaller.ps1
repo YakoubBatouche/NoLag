@@ -16,6 +16,20 @@ if (Test-Path -LiteralPath $resourceRoot) {
     throw "Refusing to overwrite existing package resources: $resourceRoot. This test uses non-release placeholder drivers."
 }
 
+# The hosted runner can validate the actual desktop before creating any
+# placeholder resources. Never run the UI test against a user's service.
+if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+    Push-Location $repoRoot
+    try {
+        Write-Host 'Building the unbundled native desktop with embedded frontend assets.'
+        & cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
+        if ($LASTEXITCODE -ne 0) { throw 'Unbundled desktop build failed.' }
+        & cargo test -p nolag-service --test native_desktop -- --ignored --nocapture
+        if ($LASTEXITCODE -ne 0) { throw 'Driver-free native desktop smoke failed.' }
+    }
+    finally { Pop-Location }
+}
+
 try {
     & rustup target add $target
     if ($LASTEXITCODE -ne 0) { throw "Could not install Rust target $target." }

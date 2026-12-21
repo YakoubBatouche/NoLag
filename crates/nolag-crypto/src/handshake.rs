@@ -116,26 +116,29 @@ impl HandshakeServer {
         Ok(removed)
     }
 
-    /// Remove all expired session secrets. Zeroizing drops erase each PSK buffer.
-    pub fn remove_expired(&self, now_unix: u64) -> Result<usize, HandshakeError> {
+    /// Remove expired provisions and return their session IDs so the relay can also
+    /// evict any active traffic session derived from those PSKs.
+    pub fn remove_expired_session_ids(&self, now_unix: u64) -> Result<Vec<u64>, HandshakeError> {
         let mut secrets = self.secrets.write().map_err(|_| HandshakeError::RegistryUnavailable)?;
-        let before = secrets.len();
         let expired: Vec<u64> = secrets.iter()
             .filter_map(|(id, secret)| (secret.expires_at_unix <= now_unix).then_some(*id))
             .collect();
-        let removed = expired.len();
         for session_id in &expired {
             secrets.remove(session_id);
         }
         drop(secrets);
-        if removed > 0 {
+        if !expired.is_empty() {
             let mut nonces = self.used_nonces.lock().map_err(|_| HandshakeError::RegistryUnavailable)?;
-            for session_id in expired {
-                nonces.remove(&session_id);
+            for session_id in &expired {
+                nonces.remove(session_id);
             }
         }
-        debug_assert!(removed <= before);
-        Ok(removed)
+        Ok(expired)
+    }
+
+    /// Remove expired PSKs. Dropping each Zeroizing buffer erases it.
+    pub fn remove_expired(&self, now_unix: u64) -> Result<usize, HandshakeError> {
+        Ok(self.remove_expired_session_ids(now_unix)?.len())
     }
 
     pub fn accept(&self, session_id: u64, payload: &[u8]) -> Result<HandshakeResult, HandshakeError> {

@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zeroize::Zeroize;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore};
 use tokio::time::sleep;
@@ -115,6 +116,12 @@ struct SessionState {
     last_seen: Mutex<Instant>,
 }
 
+impl Drop for SessionState {
+    fn drop(&mut self) {
+        self.key.zeroize();
+    }
+}
+
 impl SessionState {
     fn new(session_id: u64, key: [u8; 32]) -> Self {
         Self {
@@ -187,7 +194,7 @@ struct HealthState {
 pub struct RelayServer {
     socket: Arc<UdpSocket>,
     policy: Arc<RelayPolicy>,
-    handshake: HandshakeServer,
+    handshake: Arc<HandshakeServer>,
     sessions: Arc<RwLock<HashMap<u64, Arc<SessionState>>>>,
     metrics: Arc<RelayMetrics>,
     config: RelayConfig,
@@ -207,7 +214,7 @@ impl RelayServer {
         Ok(Arc::new(Self {
             socket: Arc::new(socket),
             policy: Arc::new(policy),
-            handshake: HandshakeServer::new(session_secrets),
+            handshake: Arc::new(HandshakeServer::new(session_secrets)),
             sessions: Arc::new(RwLock::new(HashMap::new())),
             metrics: Arc::new(RelayMetrics::default()),
             config,
@@ -262,11 +269,29 @@ impl RelayServer {
 
     fn start_session_cleanup(self: &Arc<Self>) {
         let sessions = self.sessions.clone();
+        let handshake = self.handshake.clone();
         let metrics = self.metrics.clone();
         let idle_timeout = self.config.session_idle_timeout;
         tokio::spawn(async move {
             loop {
                 sleep(CLEANUP_INTERVAL).await;
+                let now_unix = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_secs())
+                    .unwrap_or(0);
+                match handshake.remove_expired_session_ids(now_unix) {
+                    Ok(expired_ids) if !expired_ids.is_empty() => {
+                        let mut sessions = sessions.write().await;
+                        for session_id in expired_ids {
+                            // Dropping the relay's Arc zeroizes the traffic key once any
+                            // in-flight packet handler releases its own reference.
+                            sessions.remove(&session_id);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => warn!(%error, "could not prune expired relay session provisions"),
+                }
+
                 let mut sessions = sessions.write().await;
                 sessions.retain(|_, session| {
                     session.last_seen.lock()

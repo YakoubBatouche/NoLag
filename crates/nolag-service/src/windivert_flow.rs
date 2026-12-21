@@ -155,10 +155,14 @@ fn decode_flow_address(
 mod tests {
     use super::*;
 
-    fn write_address(record: &mut [u8], offset: usize, address: Ipv6Addr) {
+    fn write_address(record: &mut [u8], offset: usize, address: IpAddr) {
+        let octets = match address {
+            IpAddr::V4(value) => value.to_ipv6_mapped().octets(),
+            IpAddr::V6(value) => value.octets(),
+        };
         for (index, chunk) in record[offset..offset + 16].chunks_exact_mut(4).enumerate() {
             let word = u32::from_be_bytes(
-                address.octets()[index * 4..index * 4 + 4].try_into().unwrap()
+                octets[index * 4..index * 4 + 4].try_into().unwrap()
             );
             chunk.copy_from_slice(&word.to_le_bytes());
         }

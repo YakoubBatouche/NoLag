@@ -122,8 +122,9 @@ fn validate_admin_url(raw: &str) -> Result<Url> {
     ensure!(url.query().is_none() && url.fragment().is_none(), "admin URL must not contain query or fragment");
     ensure!(url.path() == "/" || url.path().is_empty(), "admin URL must be a base URL without a path");
     let host = url.host_str().unwrap_or_default();
+    let normalized_host = host.trim_start_matches('[').trim_end_matches(']');
     let loopback = host.eq_ignore_ascii_case("localhost")
-        || host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false);
+        || normalized_host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false);
     ensure!(loopback, "relay admin URL must use localhost, 127.0.0.1, or ::1");
     Ok(url)
 }

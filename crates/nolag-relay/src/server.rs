@@ -553,3 +553,92 @@ async fn healthz() -> StatusCode { StatusCode::OK }
 async fn metrics(State(state): State<HealthState>) -> String {
     state.metrics.prometheus_text()
 }
+
+
+#[cfg(test)]
+mod end_to_end_tests {
+    use super::*;
+    use crate::policy::RelayPolicy;
+    use nolag_core::TunnelSession;
+    use std::collections::HashMap;
+
+    #[tokio::test]
+    async fn fake_game_client_relay_echo_round_trip_deduplicates_dual_path_replies() {
+        let game_server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let game_address = game_server.local_addr().unwrap();
+        let game_task = tokio::spawn(async move {
+            let mut buffer = [0_u8; 2048];
+            let (length, peer) = game_server.recv_from(&mut buffer).await.unwrap();
+            game_server.send_to(&buffer[..length], peer).await.unwrap();
+        });
+
+        let session_id = 0x1020_3040_5060_7080;
+        let psk = [0x42; 32];
+        let secrets = HashMap::from([(session_id, psk)]);
+        let relay_config = RelayConfig {
+            health_bind: "127.0.0.1:0".parse().unwrap(),
+            max_flows_per_session: 16,
+            flow_idle_timeout: Duration::from_secs(2),
+            session_idle_timeout: Duration::from_secs(10),
+        };
+        let policy = RelayPolicy::allow_loopback_for_test(game_address.port());
+        let relay = RelayServer::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            policy,
+            secrets,
+            relay_config,
+        ).await.unwrap();
+        let relay_address = relay.socket.local_addr().unwrap();
+        let relay_task = tokio::spawn(relay.clone().run());
+
+        let local_game_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let local_game_address = local_game_socket.local_addr().unwrap();
+        let mut client = TunnelSession::connect(
+            "127.0.0.1:0".parse().unwrap(),
+            relay_address,
+            session_id,
+            &psk,
+            0,
+            Duration::from_secs(2),
+        ).await.unwrap();
+
+        let second_path = client.add_path(
+            "127.0.0.1:0".parse().unwrap(),
+            1,
+            Duration::from_secs(2),
+        ).await.unwrap();
+        assert_eq!(second_path.received, 1);
+        assert_eq!(client.path_ids(), vec![0, 1]);
+
+        let payload = b"fake-game-udp-payload";
+        let copies = client.send_game_packet(
+            7,
+            local_game_address.ip(),
+            local_game_address.port(),
+            game_address.ip(),
+            game_address.port(),
+            payload,
+            &[0, 1],
+        ).await.unwrap();
+        assert_eq!(copies, 2);
+
+        // The actual relay forwards only the first request copy to the fake game server.
+        let received = client.recv_game_packet(Duration::from_secs(2)).await.unwrap();
+        assert_eq!(received.payload, payload);
+        assert_eq!(received.header.flow_id, 7);
+        assert_eq!(received.header.source_ip, game_address.ip());
+        assert_eq!(received.header.source_port, game_address.port());
+        assert_eq!(received.header.destination_ip, local_game_address.ip());
+        assert_eq!(received.header.destination_port, local_game_address.port());
+
+        // The relay duplicates the game reply across both paths. The client must pass it
+        // to the game exactly once and drop the second authenticated copy.
+        assert!(matches!(
+            client.recv_game_packet(Duration::from_millis(150)).await,
+            Err(nolag_core::TunnelClientError::ReceiveTimeout)
+        ));
+
+        game_task.await.unwrap();
+        relay_task.abort();
+    }
+}

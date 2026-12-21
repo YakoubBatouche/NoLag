@@ -19,6 +19,7 @@ pub struct RelayPolicyFile {
 pub struct RelayPolicy {
     allowed_destinations: Vec<IpNet>,
     allowed_udp_ports: Vec<PortRange>,
+    allow_non_public_destinations: bool,
 }
 
 #[derive(Debug, Error)]
@@ -46,8 +47,19 @@ impl RelayPolicy {
         Self::try_from(serde_json::from_str::<RelayPolicyFile>(text)?)
     }
 
+    /// Test-only policy constructor for local loopback integration tests. This bypass is
+    /// compiled only into unit tests and is never reachable from the relay binary.
+    #[cfg(test)]
+    pub(crate) fn allow_loopback_for_test(port: u16) -> Self {
+        Self {
+            allowed_destinations: vec!["127.0.0.0/8".parse().expect("valid test CIDR")],
+            allowed_udp_ports: vec![PortRange { start: port, end: port }],
+            allow_non_public_destinations: true,
+        }
+    }
+
     pub fn authorize_udp(&self, destination: IpAddr, port: u16) -> bool {
-        if is_forbidden_destination(destination) { return false; }
+        if !self.allow_non_public_destinations && is_forbidden_destination(destination) { return false; }
         self.allowed_destinations.iter().any(|network| network.contains(&destination))
             && self.allowed_udp_ports.iter().any(|range| port >= range.start && port <= range.end)
     }
@@ -69,7 +81,11 @@ impl TryFrom<RelayPolicyFile> for RelayPolicy {
                 return Err(PolicyError::InvalidPortRange { start: range.start, end: range.end });
             }
         }
-        Ok(Self { allowed_destinations, allowed_udp_ports: file.allowed_udp_ports })
+        Ok(Self {
+            allowed_destinations,
+            allowed_udp_ports: file.allowed_udp_ports,
+            allow_non_public_destinations: false,
+        })
     }
 }
 

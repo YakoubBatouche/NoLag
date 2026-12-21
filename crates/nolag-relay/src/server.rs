@@ -450,7 +450,8 @@ async fn pump_game_replies(
     metrics: Arc<RelayMetrics>,
     idle_timeout: Duration,
 ) {
-    // Read the complete UDP datagram first; a smaller receive buffer would silently truncate oversized replies.\n    let mut buffer = vec![0_u8; 65_535];
+    // Read the full UDP datagram; reject oversize packets rather than forwarding a truncated payload.
+    let mut buffer = vec![0_u8; 65_535];
     loop {
         tokio::select! {
             result = flow.socket.recv(&mut buffer) => {
@@ -461,6 +462,10 @@ async fn pump_game_replies(
                         break;
                     }
                 };
+                if length > MAX_TUNNEL_DATAGRAM - HEADER_LEN - 16 {
+                    metrics.dropped_malformed.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
                 flow.touch();
                 session.touch();
                 let sequence = session.next_tx_sequence.fetch_add(1, Ordering::Relaxed);

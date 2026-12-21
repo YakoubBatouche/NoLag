@@ -1,0 +1,33 @@
+[Unit]
+Description=NoLag authenticated UDP relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nolag
+Group=nolag
+EnvironmentFile=/etc/nolag/relay.env
+ExecStart=/usr/local/bin/nolag-relay --bind 0.0.0.0:4434 --health-bind 127.0.0.1:8088 --policy /etc/nolag/relay-policy.json
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+UMask=0077
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

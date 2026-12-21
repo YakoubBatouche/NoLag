@@ -1,11 +1,17 @@
 # Testing status
 
-## Implemented automated checks
+## Checks run by GitHub Actions
 
-- Rust unit tests cover the 64-byte IPv4/IPv6 header round trip, invalid version/kind/flags, route score ordering, invalid profile process lists and replay-window behavior (out-of-order, duplicate, stale and sequence-wrap cases). These require the Rust toolchain and have not yet been executed in the current authoring environment.
-- `tools/netsim` has five deterministic tests covering a single path with 10 percent loss, two independent 5 percent paths, one path failing and backup activation, burst loss/reordering reproducibility, and invalid configuration.
-- `tools/probe` has loopback UDP echo integration tests and packet-loss summary tests. These do not require a public server.
-- Desktop TypeScript strict type checking and production build are configured in CI. The current authoring environment could not install npm dependencies, so those checks remain pending CI.
+The current successful desktop foundation CI run is linked from the repository Actions tab. It executed Rust workspace tests, Python network-tool tests, and desktop TypeScript/production build checks for the prior workspace state.
+
+The relay crate has since been added and its expanded cryptographic, policy and server code must pass a fresh CI run before it is treated as build-verified.
+
+## Implemented automated tests
+
+- Protocol unit tests: 64-byte IPv4/IPv6 header round trip, invalid version/kind/flags, route score ordering, invalid profile process lists and replay-window behavior (out-of-order, duplicate, stale and sequence-wrap cases).
+- Relay tests: client/server X25519 session-key agreement, invalid PSK rejection, handshake nonce replay rejection, ChaCha20-Poly1305 frame round trip, authenticated-header tamper rejection, nonce uniqueness across direction/path, strict CIDR/UDP port authorization, forbidden destination checks and fail-closed placeholder policy.
+- `tools/netsim`: five deterministic cases for a single path with 10 percent loss, two independent 5 percent loss paths, a path failure and backup activation, burst loss/reordering and invalid configuration.
+- `tools/probe`: loopback UDP echo integration tests, unauthenticated echo suppression and packet-loss summary calculation.
 
 ## Run locally
 
@@ -17,10 +23,10 @@ pnpm --filter @nolag/desktop typecheck
 pnpm --filter @nolag/desktop build
 ```
 
-## Current simulator output
+## Simulator note
 
-For seed `17`, 50,000 packets duplicated across two independent simulated paths each configured for 5 percent random loss produced 0.256 percent delivered loss in this deterministic run. This is a simulator result, not a measurement of any ISP or relay.
+The simulator output is synthetic. It can validate expected behavior under controlled independent-loss assumptions, but it is not a measurement of any ISP, VPS, game network or production route.
 
-## Later required suites
+## Still required before production
 
-Still required: encrypted tunnel/client integration, fake-game end-to-end UDP integration, relay allowlist and authentication tests, relay load and 24-hour soak tests, Windows service recovery tests, WinDivert/Wintun capture verification, Playwright flows, package/signature validation and actual Windows 10/11 acceptance. None of these are claimed as complete.
+End-to-end tunnel integration against a fake game and relay; coordinator-issued key lifecycle; profile signing and expiry; Windows service recovery and network restoration tests; WinDivert/Wintun capture verification; multi-interface path binding; actual dual-uplink measurements; relay load and 24-hour soak tests; Playwright flows; Windows installer/signing verification; and clean Windows 10/11 acceptance. None of those are claimed complete.

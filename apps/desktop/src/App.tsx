@@ -39,8 +39,11 @@ function App() {
   useEffect(() => {
     if (!nativeApp) return;
     let active = true;
+    let statusCheckInFlight = false;
 
     const refreshServiceStatus = async (announce: boolean) => {
+      if (statusCheckInFlight) return;
+      statusCheckInFlight = true;
       try {
         const response = await sendServiceCommand({ type: "get_status" });
         if (!active) return;
@@ -50,6 +53,8 @@ function App() {
         if (!active) return;
         setServiceStatus(null);
         if (announce) setNotice(`NoLag service is not reachable: ${String(error)}`);
+      } finally {
+        statusCheckInFlight = false;
       }
     };
 

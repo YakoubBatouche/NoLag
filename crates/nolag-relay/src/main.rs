@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(name = "nolag-relay", about = "Authenticated UDP relay node for NoLag")]

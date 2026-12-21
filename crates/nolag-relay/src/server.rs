@@ -50,10 +50,10 @@ impl std::fmt::Debug for RelayAdminConfig {
 }
 
 impl RelayAdminConfig {
-    pub fn new(bind: SocketAddr, bearer_token: String, coordinator_public_key: [u8; 32]) -> Self {
+    pub fn new(bind: SocketAddr, bearer_token: Zeroizing<String>, coordinator_public_key: [u8; 32]) -> Self {
         Self {
             bind,
-            bearer_token: Zeroizing::new(bearer_token),
+            bearer_token,
             coordinator_public_key,
         }
     }

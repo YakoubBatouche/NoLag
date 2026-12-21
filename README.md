@@ -13,7 +13,8 @@ NoLag is a Windows game-network optimizer designed to improve the route used by 
 - Rust relay bootstrap: PSK-authenticated ephemeral X25519 handshake, HKDF-SHA256 key derivation, ChaCha20-Poly1305 frames, authenticated headers, replay protection, per-session flow limits, strict UDP destination CIDR/port allowlists and health/Prometheus metrics.
 - Rust client route-selection policy: score ordering, 10-second better-route hysteresis, immediate failover for a degraded/unavailable path, Smart multipath triggers and quiet-period recovery, Always multipath and Manual mode. This policy consumes observations; it does not itself route packets.
 - Rolling probe-measurement window: 60-second RTT samples, EWMA and median latency, inter-sample jitter, timed-out loss, duplicate/replayed probe rejection and bounded memory.
-- Shared tunnel crypto and an initial client path session: PSK-authenticated X25519 setup, per-interface source-bound sockets, authenticated path probes and outbound game-packet duplication. This does not yet include inbound game-packet delivery or Windows packet capture.
+- Shared tunnel crypto and an initial client path session: PSK-authenticated X25519 setup, per-interface source-bound sockets, authenticated path probes and outbound game-packet duplication.
+- Receive-side authenticated packet decoder: verifies return frames, maps the original game flow tuple and suppresses duplicate replies arriving over multiple relay paths. A Windows packet-capture/reinjection service is still needed to connect it to the game.
 - Python deterministic network simulator and an authenticated UDP echo probe for PC-to-VPS route measurement.
 - GitHub Actions CI for Rust tests, Python tools, desktop typecheck and production build.
 

@@ -391,7 +391,7 @@ mod tests {
         let degraded = vec![
             path("direct", PathKind::Direct, 250.0, 3.0, 0.1),
             path("relay-a", PathKind::Relay, 55.0, 3.0, 3.0),
-            path("relay-b", PathKind::Relay, 255.0, 4.0, 0.1),
+            path("relay-b", PathKind::Relay, 240.0, 4.0, 0.1),
         ];
         let triggered = selector.evaluate(now, RouteMode::Smart, None, &degraded, &SelectorConfig::default()).unwrap();
         assert!(triggered.duplicated);
@@ -400,7 +400,7 @@ mod tests {
         let healthy = vec![
             path("direct", PathKind::Direct, 250.0, 3.0, 0.1),
             path("relay-a", PathKind::Relay, 55.0, 3.0, 0.1),
-            path("relay-b", PathKind::Relay, 255.0, 4.0, 0.1),
+            path("relay-b", PathKind::Relay, 240.0, 4.0, 0.1),
         ];
         let cooling = selector.evaluate(now + Duration::from_secs(2), RouteMode::Smart, None, &healthy, &SelectorConfig::default()).unwrap();
         assert!(cooling.duplicated);

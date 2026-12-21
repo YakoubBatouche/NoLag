@@ -80,12 +80,22 @@ Copy-Item -LiteralPath (Join-Path $thirdParty 'WinDivert-LICENSE.txt') -Destinat
 Copy-Item -LiteralPath (Join-Path $thirdParty 'WinDivert-2.2.2-Source.zip') -Destination (Join-Path $resources 'third_party\WinDivert-2.2.2-Source.zip')
 Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $resources 'windivert-manifest.json')
 
-$tauriCli = & cargo tauri --version 2>$null
-if ($LASTEXITCODE -ne 0) {
+$tauriCliOutput = & cargo tauri --version 2>&1
+$tauriCliExitCode = $LASTEXITCODE
+$tauriCliVersion = ($tauriCliOutput -join ' ').Trim()
+if ($tauriCliExitCode -ne 0 -or $tauriCliVersion -notmatch '(?<!\d)2\.13\.1(?!\d)') {
     Write-Host 'Installing the pinned Tauri CLI 2.13.1...'
-    & cargo install tauri-cli --version 2.13.1 --locked
+    & cargo install tauri-cli --version 2.13.1 --locked --force
     if ($LASTEXITCODE -ne 0) { throw 'Could not install Tauri CLI 2.13.1.' }
+
+    $tauriCliOutput = & cargo tauri --version 2>&1
+    $tauriCliExitCode = $LASTEXITCODE
+    $tauriCliVersion = ($tauriCliOutput -join ' ').Trim()
+    if ($tauriCliExitCode -ne 0 -or $tauriCliVersion -notmatch '(?<!\d)2\.13\.1(?!\d)') {
+        throw "The installed Tauri CLI is not the pinned 2.13.1 release: $tauriCliVersion"
+    }
 }
+Write-Host "Using pinned Tauri CLI: $tauriCliVersion"
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { $OutputDirectory = Join-Path $repoRoot 'dist\windows' }
 if (-not [System.IO.Path]::IsPathRooted($OutputDirectory)) { $OutputDirectory = Join-Path $repoRoot $OutputDirectory }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null

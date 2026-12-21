@@ -38,3 +38,24 @@
     Abort
   service_removed:
 !macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ; The custom payload is outside Tauri's resource manifest. Remove only these files.
+  ; Use a neutral working directory before removing folders under $INSTDIR.
+  SetOutPath "$TEMP"
+  Delete "$INSTDIR\nolag-service.exe"
+  Delete "$INSTDIR\windivert-manifest.json"
+  Delete "$INSTDIR\drivers\WinDivert.dll"
+  Delete "$INSTDIR\drivers\WinDivert64.sys"
+  RMDir "$INSTDIR\drivers"
+  Delete "$INSTDIR\third_party\WinDivert-LICENSE.txt"
+  Delete "$INSTDIR\third_party\WinDivert-2.2.2-Source.zip"
+  RMDir "$INSTDIR\third_party"
+  Delete "$INSTDIR\scripts\Register-NoLagService.ps1"
+  Delete "$INSTDIR\scripts\Remove-NoLagService.ps1"
+  RMDir "$INSTDIR\scripts"
+  ; NSIS cannot delete the running uninstaller. Queue it and the now-empty
+  ; install directory for removal on reboot, without recursively deleting user files.
+  Delete /REBOOTOK "$INSTDIR\uninstall.exe"
+  RMDir /REBOOTOK "$INSTDIR"
+!macroend

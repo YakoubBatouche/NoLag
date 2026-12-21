@@ -16,6 +16,9 @@ if ($null -ne $existing) {
         if ($null -eq (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) { break }
         Start-Sleep -Milliseconds 250
     }
+    if ($null -ne (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) {
+        throw 'The NoLag service is still registered or pending deletion. Restart Windows and retry uninstall; installation files and registry configuration have been left in place.'
+    }
 }
 $registryPath = 'HKLM:\SOFTWARE\NoLag'
 if (Test-Path -LiteralPath $registryPath) {

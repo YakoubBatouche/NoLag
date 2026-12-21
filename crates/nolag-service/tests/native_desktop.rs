@@ -16,15 +16,14 @@ async fn desktop_webview_smoke() {
     let mut child = tokio::process::Command::new("node")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .arg("tools/package/native-smoke.mjs").kill_on_drop(true).spawn().unwrap();
-    let mut initial = true;
-    let mut sampled = false;
+    let mut sample_time: Option<std::time::Instant> = None;
     let mut changed = false;
     let serve = async {
         loop {
             tokio::select! {
                 status = child.wait() => {
                     assert!(status.unwrap().success());
-                    assert!(sampled && changed);
+                    assert!(sample_time.is_some() && changed);
                     return;
                 }
                 result = pipe.connect() => result.unwrap(),
@@ -38,18 +37,17 @@ async fn desktop_webview_smoke() {
             match request.command {
                 IpcCommand::GetStatus => {
                     println!("Fixture: status");
-                    if initial {
+                    if sample_time.is_none() {
                         error = Some(IpcError {
                             code: "fixture".into(), message: "QA fixture: service error".into(),
                         });
-                        initial = false;
                     }
-                    if sampled { changed = true; }
+                    if sample_time.is_some_and(|at| at.elapsed() > Duration::from_secs(2)) { changed = true; }
                 }
                 IpcCommand::Probe { game_id, .. } => {
                     assert_eq!(game_id, "league-of-legends");
                     println!("Fixture: League probe");
-                    sampled = true;
+                    sample_time = Some(std::time::Instant::now());
                     status.relay_sample = Some(RelaySample {
                         loopback: true, sent: 5, received: 4, median_rtt_us: 1234, jitter_p95_us: Some(100),
                     });

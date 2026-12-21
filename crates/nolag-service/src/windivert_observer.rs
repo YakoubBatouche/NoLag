@@ -166,10 +166,11 @@ impl WinDivertFlowObserver {
             let tracker = tracker.clone();
             let stop = stop.clone();
             let shared_handle = shared_handle.clone();
+            let handle_value = handle as usize;
             thread::Builder::new()
                 .name("NoLag-WinDivert-FLOW".to_owned())
                 .spawn(move || {
-                    receive_flow_events(api, handle as usize, tracker, stop, shared_handle);
+                    receive_flow_events(api, handle_value, tracker, stop, shared_handle);
                 })
                 .map_err(|error| {
                     unsafe { (api.close)(handle); }
@@ -363,7 +364,7 @@ fn verify_installed_driver_file(path: &Path) -> Result<(), FlowObserverError> {
     let _ = unsafe {
         WinVerifyTrust(
             -1isize as HWND,
-            &action,
+            &mut action as *mut _,
             &mut trust_data as *mut WINTRUST_DATA as *mut c_void,
         )
     };

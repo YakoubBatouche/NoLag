@@ -5,7 +5,9 @@
 //! memory, injects code or guesses remote game-server addresses.
 
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::net::{Ipv4Addr, Ipv6Addr};
 use thiserror::Error;
 
@@ -40,6 +42,7 @@ pub enum GameDiscoveryError {
     MalformedProcessSnapshot,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy)]
 struct SupportedGame {
     id: &'static str,
@@ -47,6 +50,7 @@ struct SupportedGame {
     process: &'static str,
 }
 
+#[cfg(any(windows, test))]
 const SUPPORTED_GAMES: [SupportedGame; 3] = [
     SupportedGame {
         id: "league-of-legends",
@@ -65,6 +69,7 @@ const SUPPORTED_GAMES: [SupportedGame; 3] = [
     },
 ];
 
+#[cfg(any(windows, test))]
 fn supported_game_for_process(process_name: &str) -> Option<SupportedGame> {
     SUPPORTED_GAMES.iter().copied().find(|game| {
         game.process.eq_ignore_ascii_case(process_name)

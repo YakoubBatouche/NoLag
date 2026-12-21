@@ -6,7 +6,7 @@
 //! no driver-loading side effects and is testable on non-Windows hosts.
 
 use crate::flow_tracking::{FlowTrackingError, GameFlowTracker, UdpFlowTuple};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr};
 use std::time::Instant;
 use thiserror::Error;
 
@@ -172,12 +172,12 @@ mod tests {
         record[24..32].copy_from_slice(&45_u64.to_le_bytes());
         record[32..36].copy_from_slice(&777_u32.to_le_bytes());
         let local = if is_ipv6 {
-            "2001:db8::10".parse().unwrap()
+            "2001:db8::10".parse::<IpAddr>().unwrap()
         } else {
             Ipv6Addr::from([0,0,0,0,0,0,0,0,0,0,0xff,0xff,192,168,1,10])
         };
         let remote = if is_ipv6 {
-            "2001:db8:1::42".parse().unwrap()
+            "2001:db8:1::42".parse::<IpAddr>().unwrap()
         } else {
             Ipv6Addr::from([0,0,0,0,0,0,0,0,0,0,0xff,0xff,203,0,113,42])
         };
@@ -196,8 +196,8 @@ mod tests {
         assert_eq!(event.kind, FlowEventKind::Established);
         assert_eq!(event.process_id, 777);
         assert_eq!(event.endpoint_id, 123);
-        assert_eq!(event.tuple.local_address, "192.168.1.10".parse().unwrap());
-        assert_eq!(event.tuple.remote_address, "203.0.113.42".parse().unwrap());
+        assert_eq!(event.tuple.local_address, "192.168.1.10".parse::<IpAddr>().unwrap());
+        assert_eq!(event.tuple.remote_address, "203.0.113.42".parse::<IpAddr>().unwrap());
         assert_eq!(event.tuple.local_port, 50000);
         assert_eq!(event.tuple.remote_port, 27015);
     }

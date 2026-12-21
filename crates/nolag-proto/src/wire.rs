@@ -18,6 +18,8 @@ pub enum PacketKind {
     PathState = 5,
     FecParity = 6,
     Close = 7,
+    HandshakeInit = 8,
+    HandshakeReply = 9,
 }
 
 impl TryFrom<u8> for PacketKind {
@@ -32,6 +34,8 @@ impl TryFrom<u8> for PacketKind {
             5 => Ok(Self::PathState),
             6 => Ok(Self::FecParity),
             7 => Ok(Self::Close),
+            8 => Ok(Self::HandshakeInit),
+            9 => Ok(Self::HandshakeReply),
             other => Err(WireError::UnknownPacketKind(other)),
         }
     }

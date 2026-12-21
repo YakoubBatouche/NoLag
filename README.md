@@ -2,7 +2,7 @@
 
 NoLag is a Windows game-network optimizer designed to improve the route used by a selected game's UDP traffic. It is not a general-purpose VPN: unrelated applications and normal browsing must remain on the default network.
 
-> **Current status: desktop foundation and Rust relay bootstrap are implemented; end-to-end game routing is not.** The desktop UI remains a clearly labelled local simulation. The relay currently supports a development PSK provisioning mode, but there is no coordinator, Windows client tunnel, packet capture service, signed game allowlist, or production relay deployment yet. Do not use the current UI as evidence of lower ping.
+> **Current status: desktop foundation, Rust relay bootstrap and client route-selection policy are implemented; end-to-end game routing is not.** The desktop UI remains a clearly labelled local simulation. The relay currently supports a development PSK provisioning mode, but there is no coordinator, Windows client tunnel, packet capture service, signed game allowlist, or production relay deployment yet. Do not use the current UI as evidence of lower ping.
 
 ## Implemented foundations
 
@@ -11,6 +11,7 @@ NoLag is a Windows game-network optimizer designed to improve the route used by 
 - Shared Rust protocol crate: 64-byte IPv4/IPv6 header codec, route score, profile validation and bounded replay window.
 - Three initial game profile seeds (League of Legends, VALORANT, Counter-Strike 2) with JSON Schema. They intentionally contain no guessed production IPs or port allowlists.
 - Rust relay bootstrap: PSK-authenticated ephemeral X25519 handshake, HKDF-SHA256 key derivation, ChaCha20-Poly1305 frames, authenticated headers, replay protection, per-session flow limits, strict UDP destination CIDR/port allowlists and health/Prometheus metrics.
+- Rust client route-selection policy: score ordering, 10-second better-route hysteresis, immediate failover for a degraded/unavailable path, Smart multipath triggers and quiet-period recovery, Always multipath and Manual mode. This policy consumes observations; it does not itself route packets.
 - Python deterministic network simulator and an authenticated UDP echo probe for PC-to-VPS route measurement.
 - GitHub Actions CI for Rust tests, Python tools, desktop typecheck and production build.
 
@@ -53,8 +54,8 @@ The planned privileged Windows service must be separate from the UI and must res
 ## Milestone roadmap
 
 1. Repository, protocol, game profiles, mock mode and design tokens.
-2. Relay bootstrap, probe and deterministic simulator (implementation and tests in progress).
-3. Client tunnel, multipath selection and failover.
+2. Relay bootstrap, probe and deterministic simulator (relay tests and probe/simulator CI pass; production deployment still pending).
+3. Client route-selection policy (implemented); encrypted client tunnel, live probing, multipath transmission and failover execution remain pending.
 4. Windows service and packet-capture backends.
 5. Coordinator, accounts, licences, signed manifests and deployment.
 6. Desktop UI connected to the real service.

@@ -9,6 +9,7 @@ NoLag is a per-game UDP traffic optimizer, not a general VPN. The desktop UI run
 - `apps/desktop`: Tauri 2 shell and React/TypeScript UI.
 - `crates/nolag-proto`: shared wire, replay-window, routing and game-profile contracts.
 - `crates/nolag-relay`: Linux UDP relay bootstrap with session authentication, AEAD, forwarding policy and metrics.
+- `crates/nolag-core`: deterministic client route selection, hysteresis, failover decisions and adaptive multipath policy.
 - `crates/nolag-core`: client networking engine (next milestone).
 - `crates/nolag-service`: Windows privileged service (later milestone).
 - `crates/nolag-coordinator`: account, license, node and profile API (later milestone).
@@ -22,6 +23,10 @@ NoLag is a per-game UDP traffic optimizer, not a general VPN. The desktop UI run
 The Tauri process runs unelevated. A one-time installer action will register a Windows service running as SYSTEM. The UI communicates with that service over a versioned named pipe whose ACL is restricted to the installing user. The service validates every message against a strict schema. The service must restore normal networking on orderly stop, crash, watchdog recovery and uninstall.
 
 The coordinator will distribute signed profile and relay-node manifests. Clients verify Ed25519 signatures and expiry before accepting them. User tokens belong in Windows Credential Manager, not plaintext config files.
+
+## Client route-selection policy
+
+The nolag-core crate consumes already measured path snapshots and returns a primary path plus the set of active paths. It implements the requested score formula, waits 10 seconds before switching to a merely better route, immediately abandons an unavailable or heavily loss-degraded primary, adds a second path in Smart mode when loss or jitter crosses configured limits, and removes duplication only after a quiet period. SingleBest, AlwaysMultipath and Manual modes are also represented. It does not probe endpoints, bind interfaces, transmit duplicate packets or modify Windows routing; those responsibilities belong to the remaining tunnel/service milestones.
 
 ## Relay bootstrap
 

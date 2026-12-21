@@ -1,0 +1,10 @@
+[package]
+name = "nolag-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nolag-proto = { path = "../nolag-proto" }
+serde.workspace = true
+thiserror.workspace = true

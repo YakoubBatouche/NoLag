@@ -61,7 +61,12 @@ jobs:
             'tools/package/Build-NoLagWindows.ps1',
             'tools/package/Test-NoLagWindowsInstaller.ps1',
             'apps/desktop/src-tauri/windows/Register-NoLagService.ps1',
-            'apps/desktop/src-tauri/windows/Remove-NoLagService.ps1'
+            'apps/desktop/src-tauri/windows/Remove-NoLagService.ps1',
+            'tools/local-relay/Initialize-NoLagLocalRelay.ps1',
+            'tools/local-relay/Start-NoLagLocalRelay.ps1',
+            'tools/local-relay/Stop-NoLagLocalRelay.ps1',
+            'tools/local-relay/Export-NoLagLocalGamePolicy.ps1',
+            'tools/local-relay/New-NoLagLocalSession.ps1'
           )
           foreach ($file in $files) {
             $tokens = $null
@@ -76,6 +81,17 @@ jobs:
           }
       - name: Compile the native Tauri Windows shell
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - name: Build local relay tools for Windows
+        run: cargo build --release -p nolag-relay -p nolag-provisioner
+      - name: Upload local relay tools artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nolag-local-relay-tools-windows-x64
+          path: |
+            target/release/nolag-relay.exe
+            target/release/nolag-provisioner.exe
+          if-no-files-found: error
+          retention-days: 14
       - name: Compile a test-only NSIS installer
         shell: pwsh
         run: ./tools/package/Test-NoLagWindowsInstaller.ps1

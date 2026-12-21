@@ -48,6 +48,12 @@ After preparing the verified WinDivert staging folder, build the per-machine NSI
 
 This compiles the NoLag Windows service and desktop app, embeds the pinned WinDivert files and upstream license/source, registers the service as LocalSystem during install, protects the machine registry configuration, and removes the service/configuration during uninstall. The installer is unsigned unless a publisher certificate is applied separately, so it is an internal test package only. See tools/package/README.md.
 
+## Local loopback relay test (no VPS required)
+
+A local test workflow is available in tools/local-relay/README.md. It runs the relay on 127.0.0.1 on the same PC as the game and uses game UDP destinations observed by the Windows FLOW observer to create a narrow allowlist. It requires the verified WinDivert runtime and a working NoLag service.
+
+This can validate the actual signed-session path, encrypted UDP tunnel, relay forwarding, packet bridge, disconnect and recovery without buying a VPS or opening public firewall ports. Because the game and relay share the same PC and ISP route, it does not prove that NoLag reduces latency or improves internet routing. Use a remote relay later for route-quality testing.
+
 ## Route measurement (diagnostic UDP echo only)
 
 The tool in tools/probe measures PC-to-VPS RTT only. It does not measure the VPS-to-game-server leg and does not reroute game traffic.

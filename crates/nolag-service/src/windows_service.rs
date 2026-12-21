@@ -126,8 +126,10 @@ impl ServiceRuntime {
     ) -> Result<(), (String, String)> {
         // Subscribe before awaiting the connection lock. If Disconnect arrives
         // while this request is queued behind another operation, it must not be lost.
+        // subscribe() marks the current value as seen. Do not call borrow_and_update()
+        // here: a Disconnect sent between subscribe() and the first select! must stay
+        // unseen so changed() can cancel this queued attempt.
         let mut cancellation = self.connect_cancel.subscribe();
-        let _started_generation = *cancellation.borrow_and_update();
         let _connect_guard = self.connect_lock.lock().await;
         if self.active_connection.lock().await.is_some() {
             return Err((

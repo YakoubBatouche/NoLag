@@ -62,7 +62,7 @@ Then deploy:
 sudo /opt/nolag/relay/deploy.sh
 ```
 
-The script checks Docker/Compose, validates the JSON policy and secret configuration without executing the env file, validates the Compose model, pulls the selected image, starts the service and checks `http://127.0.0.1:8088/healthz`. Select an immutable build with `sudo NOLAG_RELAY_IMAGE_TAG=sha-<commit> /opt/nolag/relay/deploy.sh`; the default is `main`.
+The script checks Docker/Compose, validates the JSON policy and secret configuration without executing the env file, validates the Compose model, pulls the selected image, starts the service and checks `http://127.0.0.1:8088/healthz`. Select an immutable build with `sudo env NOLAG_RELAY_IMAGE_TAG=sha-<commit> /opt/nolag/relay/deploy.sh`; the default is `main`.
 
 ## Network exposure
 

@@ -99,7 +99,7 @@ jobs:
         run: docker build --pull --file deploy/relay/Dockerfile --tag nolag-relay:ci .
       - name: Validate Compose configuration and deployment script
         env:
-          NOLAG_RELAY_ENV_FILE: deploy/relay/.env.example
+          NOLAG_RELAY_ENV_FILE: .env.example
           NOLAG_RELAY_IMAGE_TAG: ci
         run: |
           bash -n deploy/relay/deploy.sh

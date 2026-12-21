@@ -24,6 +24,12 @@ export interface DetectedGame {
   udpEndpoints: UdpEndpoint[];
 }
 
+export interface ObservedGameDestination {
+  gameId: string;
+  address: string;
+  port: number;
+}
+
 export interface ServiceStatus {
   serviceVersion: string;
   serviceState: string;
@@ -32,6 +38,7 @@ export interface ServiceStatus {
   trafficRedirected: boolean;
   flowObserverActive: boolean;
   flowObserverMessage: string;
+  observedGameDestinations: ObservedGameDestination[];
   activeGameId: string | null;
   activeRegionId: string | null;
   message: string;

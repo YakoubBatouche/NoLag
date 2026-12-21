@@ -3,7 +3,8 @@ use crate::flow_tracking::{
 };
 use crate::packet_codec::ParsedUdpDatagram;
 use crate::windivert_flow::{DecodedFlowEvent, FlowEventKind};
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -25,6 +26,14 @@ pub struct PacketFlowBinding {
     pub tuple: UdpFlowTuple,
     pub interface: NetworkInterface,
     pub direct_fallback: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservedGameDestination {
+    pub game_id: String,
+    pub address: String,
+    pub port: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +214,23 @@ impl PacketFlowRegistry {
         self.flows.values().filter(|flow| flow.game_id == game_id).count()
     }
 
+    /// Return a bounded, deduplicated snapshot of UDP destinations observed from
+    /// supported game processes. This is diagnostic data used to build an exact
+    /// local relay allowlist; it does not authorize or redirect any traffic.
+    pub fn observed_game_destinations(&self) -> Vec<ObservedGameDestination> {
+        let unique: BTreeSet<(String, String, u16)> = self.flows.values()
+            .map(|flow| (
+                flow.game_id.clone(),
+                flow.tuple.remote_address.to_string(),
+                flow.tuple.remote_port,
+            ))
+            .collect();
+
+        unique.into_iter().take(64).map(|(game_id, address, port)| {
+            ObservedGameDestination { game_id, address, port }
+        }).collect()
+    }
+
     /// Resolve a tunnel reply to the original game flow and its outbound interface.
     /// A reply is not injected if the flow is no longer active or its interface has not
     /// yet been learned from an outbound packet.
@@ -326,6 +352,37 @@ mod tests {
         assert!(!registry.contains_process(0));
         registry.set_process_snapshot(vec![]);
         assert!(!registry.contains_process(10));
+    }
+
+    #[test]
+    fn observed_game_destinations_are_deduplicated_and_keep_game_identity() {
+        let now = Instant::now();
+        let mut registry = PacketFlowRegistry::default();
+        registry.set_process_snapshot(vec![
+            identity(10, "valorant"),
+            identity(20, "counter-strike-2"),
+        ]);
+
+        let first = tuple();
+        registry.apply_flow_event(&event(FlowEventKind::Established, 10, 100, first.clone()), now).unwrap();
+        registry.apply_flow_event(&event(FlowEventKind::Established, 10, 101, first), now).unwrap();
+
+        let mut second = tuple();
+        second.remote_port = 27016;
+        registry.apply_flow_event(&event(FlowEventKind::Established, 20, 200, second), now).unwrap();
+
+        let destinations = registry.observed_game_destinations();
+        assert_eq!(destinations.len(), 2);
+        assert!(destinations.iter().any(|item| {
+            item.game_id == "valorant"
+                && item.address == "198.51.100.20"
+                && item.port == 27015
+        }));
+        assert!(destinations.iter().any(|item| {
+            item.game_id == "counter-strike-2"
+                && item.address == "198.51.100.20"
+                && item.port == 27016
+        }));
     }
 
     #[test]

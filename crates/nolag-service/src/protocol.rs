@@ -2,6 +2,7 @@
 //! and the SYSTEM service. This module has no Windows dependencies so it can be
 //! tested on every CI platform.
 
+use crate::packet_flow_registry::ObservedGameDestination;
 use serde::{Deserialize, Serialize};
 
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
@@ -46,6 +47,7 @@ pub struct ServiceStatus {
     pub traffic_redirected: bool,
     pub flow_observer_active: bool,
     pub flow_observer_message: String,
+    pub observed_game_destinations: Vec<ObservedGameDestination>,
     pub active_game_id: Option<String>,
     pub active_region_id: Option<String>,
     pub message: String,
@@ -61,6 +63,7 @@ impl Default for ServiceStatus {
             traffic_redirected: false,
             flow_observer_active: false,
             flow_observer_message: "The FLOW observer is not running. Packet routing is disabled.".to_owned(),
+            observed_game_destinations: Vec::new(),
             active_game_id: None,
             active_region_id: None,
             message: "The service is running, but no packet-capture driver is installed. No game traffic is being redirected.".to_owned(),

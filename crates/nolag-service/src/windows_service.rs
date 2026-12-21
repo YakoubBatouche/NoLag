@@ -81,6 +81,12 @@ impl ServiceRuntime {
         } else {
             (None, None)
         };
+        let observed_game_destinations = self.observer.as_ref()
+            .and_then(|observer| {
+                observer.packet_flow_registry().lock().ok()
+                    .map(|registry| registry.observed_game_destinations())
+            })
+            .unwrap_or_default();
         let capture_available = flow_observer_active;
         let message = if redirected {
             format!(
@@ -112,6 +118,7 @@ impl ServiceRuntime {
             traffic_redirected: redirected,
             flow_observer_active,
             flow_observer_message,
+            observed_game_destinations,
             active_game_id: game_id,
             active_region_id: region_id,
             message,

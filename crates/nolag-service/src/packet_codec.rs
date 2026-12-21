@@ -111,9 +111,13 @@ fn parse_ipv6_udp(packet: &[u8]) -> Result<Option<ParsedUdpDatagram<'_>>, Packet
         return Err(PacketCodecError::InvalidIpLength);
     }
     if packet[6] != UDP_PROTOCOL {
-        // A fragment or extension header could eventually contain UDP, but parsing it
-        // requires a separate bounded extension-chain parser. Fail open for now.
-        return Err(PacketCodecError::UnsupportedIpv6Extension);
+        // Extension headers can eventually contain UDP, but they need a separate bounded
+        // chain parser. Reject those explicitly; ordinary TCP/ICMPv6 packets are unrelated
+        // traffic and are simply ignored.
+        if matches!(packet[6], 0 | 43 | 44 | 50 | 51 | 60 | 135 | 139 | 140) {
+            return Err(PacketCodecError::UnsupportedIpv6Extension);
+        }
+        return Ok(None);
     }
     let source_ip = IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&packet[8..24]).unwrap()));
     let destination_ip =
@@ -138,7 +142,7 @@ fn parse_udp_payload<'a>(
     if source_port == 0 || destination_port == 0 {
         return Err(PacketCodecError::InvalidUdpPort);
     }
-    if udp_length < UDP_HEADER || udp_length > udp.len() {
+    if udp_length < UDP_HEADER || udp_length != udp.len() {
         return Err(PacketCodecError::InvalidUdpLength);
     }
     Ok(Some(ParsedUdpDatagram {
@@ -292,6 +296,21 @@ mod tests {
         assert_eq!(parsed.destination_ip, destination);
         assert_eq!(parsed.payload, b"ipv6-state");
         assert_ne!(&packet[IPV6_HEADER + 6..IPV6_HEADER + 8], &[0, 0]);
+        let udp_checksum = u16::from_be_bytes([
+            packet[IPV6_HEADER + 6],
+            packet[IPV6_HEADER + 7],
+        ]);
+        let udp_payload = &packet[IPV6_HEADER..];
+        assert_eq!(
+            ipv6_udp_checksum(
+                match source { IpAddr::V6(value) => value, _ => unreachable!() },
+                match destination { IpAddr::V6(value) => value, _ => unreachable!() },
+                udp_payload,
+            ),
+            0,
+            "IPv6 UDP pseudo-header checksum should validate to zero"
+        );
+        assert_ne!(udp_checksum, 0);
     }
 
     #[test]
@@ -311,6 +330,31 @@ mod tests {
         let mut truncated = build_udp_datagram(source, destination, 50000, 27015, b"x").unwrap();
         truncated[2..4].copy_from_slice(&100_u16.to_be_bytes());
         assert_eq!(parse_udp_datagram(&truncated), Err(PacketCodecError::InvalidIpLength));
+    }
+
+    #[test]
+    fn ignores_non_udp_ipv6_but_fails_open_for_extension_headers() {
+        let source: IpAddr = "2001:db8::1".parse().unwrap();
+        let destination: IpAddr = "2001:db8::2".parse().unwrap();
+        let mut tcp = build_udp_datagram(source, destination, 50000, 27015, b"x").unwrap();
+        tcp[6] = 6;
+        assert_eq!(parse_udp_datagram(&tcp).unwrap(), None);
+
+        let mut fragment = build_udp_datagram(source, destination, 50000, 27015, b"x").unwrap();
+        fragment[6] = 44;
+        assert_eq!(
+            parse_udp_datagram(&fragment),
+            Err(PacketCodecError::UnsupportedIpv6Extension)
+        );
+    }
+
+    #[test]
+    fn rejects_udp_length_that_does_not_match_ip_payload_length() {
+        let source: IpAddr = "192.0.2.1".parse().unwrap();
+        let destination: IpAddr = "198.51.100.2".parse().unwrap();
+        let mut packet = build_udp_datagram(source, destination, 50000, 27015, b"payload").unwrap();
+        packet[24..26].copy_from_slice(&8_u16.to_be_bytes());
+        assert_eq!(parse_udp_datagram(&packet), Err(PacketCodecError::InvalidUdpLength));
     }
 
     #[test]

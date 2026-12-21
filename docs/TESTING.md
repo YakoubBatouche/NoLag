@@ -2,7 +2,7 @@
 
 ## Checks run by GitHub Actions
 
-GitHub Actions runs the Rust workspace suite, the Python network-tool tests, the desktop TypeScript/production build, and a Windows job that runs the Rust workspace suite and compiles the native Tauri shell. The Windows-only connection orchestrator, service watchdog and provisioner are included in these compile/test paths.
+GitHub Actions runs the Rust workspace suite, the Python network-tool tests, the desktop TypeScript/production build, a Windows job that runs the Rust workspace suite, validates Windows packaging scripts and compiles the native Tauri shell, and a Linux job that builds the relay Docker image. The Windows-only connection orchestrator, service watchdog and provisioner are included in these compile/test paths.
 
 A passing CI run verifies compilation and automated tests only. It does not verify a signed driver package, live packet capture/reinjection on a user's PC, relay deployment, production game-server allowlists, Windows network rollback under real driver failure, anti-cheat compatibility or lower in-game latency.
 

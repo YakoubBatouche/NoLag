@@ -17,7 +17,7 @@ NoLag is a Windows game-network optimizer designed to improve the route used by 
 - Shared tunnel crypto and an initial client path session: PSK-authenticated X25519 setup, per-interface source-bound sockets, authenticated path probes and outbound game-packet duplication.
 - Receive-side authenticated packet decoder: verifies return frames, maps the original game flow tuple and suppresses duplicate replies arriving over multiple relay paths. The Windows service now connects this decoder to the exact-flow NETWORK bridge when all external prerequisites are available.
 - Python deterministic network simulator and an authenticated UDP echo probe for PC-to-VPS route measurement.
-- GitHub Actions CI for Rust tests, Python tools, desktop typecheck and production build.
+- GitHub Actions CI for Rust tests, Python tools, desktop typecheck/production build, Windows native service compilation and the relay Docker image build.
 
 ## Run the desktop mock UI
 

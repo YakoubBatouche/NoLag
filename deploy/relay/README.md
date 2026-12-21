@@ -14,7 +14,13 @@ The relay always rejects private, loopback, link-local, shared-address-space, mu
 
 ## Build
 
-From the repository root, run cargo build --release -p nolag-relay. A multi-stage Docker build is also provided in this folder. Mount the policy at /etc/nolag/relay-policy.json and pass admin/coordinator secrets through your runtime's secret manager. Never expose the admin API on a non-loopback address.
+From the repository root, run cargo build --release -p nolag-relay.
+
+A multi-stage Docker image can be built with:
+
+    docker build --pull --file deploy/relay/Dockerfile --tag nolag-relay:local .
+
+The Docker build is also validated by the GitHub Actions relay-container job. The image does not contain a game policy or credentials. Mount a reviewed policy at /etc/nolag/relay-policy.json at runtime and pass admin/coordinator secrets through your runtime's secret manager. The checked-in example policy is empty and intentionally fails closed. The repository's .dockerignore excludes local session provisions, secret files and private signing material from the build context. Never expose the admin API on a non-loopback address.
 
 ## systemd
 

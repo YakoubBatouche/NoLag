@@ -1,0 +1,29 @@
+# Keep build context limited to source required by the relay crate.
+.git
+.github
+**/target
+**/node_modules
+**/dist
+**/.next
+**/package-resources
+**/.DS_Store
+
+# Never send local credentials, session provisions, or signing material to Docker.
+.env
+.env.*
+**/.env
+**/.env.*
+.npmrc
+**/.npmrc
+**/*provision*.json
+**/*session*.json
+**/secrets
+**/secrets/**
+**/private
+**/private/**
+*.key
+*.pem
+*.p12
+*.pfx
+*.psk
+*.log

@@ -2,9 +2,9 @@
 
 ## Checks run by GitHub Actions
 
-The current successful desktop foundation CI run is linked from the repository Actions tab. It executed Rust workspace tests, Python network-tool tests, and desktop TypeScript/production build checks for the prior workspace state.
+GitHub Actions runs the Rust workspace suite, Python network-tool tests, desktop TypeScript/production build, and a Windows job that runs the Rust workspace suite and compiles the native Tauri shell. The Windows-only connection orchestration module is included in the service crate, so the Windows job compiles its code rather than silently excluding it.
 
-The relay crate's cryptographic, policy and server code passed the Rust workspace suite in CI. The client route-selection crate has since been added; its tests are pending the next CI run.
+A passing CI run verifies compilation and automated tests only. It does not verify a signed driver package, real packet capture/reinjection on a user's PC, coordinator provisioning, game-server allowlists, Windows network rollback under failure, or lower in-game latency. Those require separate release and hardware acceptance tests.
 
 ## Implemented automated tests
 

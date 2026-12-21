@@ -3,10 +3,10 @@ pub mod replay;
 pub mod routing;
 pub mod wire;
 
-pub use profile::{GameProfile, ProfileError};
+pub use profile::{GameProfile, PortRange, ProfileError};
 pub use replay::ReplayWindow;
 pub use routing::{PathKind, RouteMode, RouteQuality, RouteSample};
-pub use wire::{PacketKind, TunnelHeader, PROTOCOL_VERSION};
+pub use wire::{PacketKind, TunnelHeader, WireError, HEADER_LEN, PROTOCOL_VERSION};
 
 #[cfg(test)]
 mod tests {

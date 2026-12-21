@@ -619,7 +619,10 @@ impl WinDivertNetworkBridge {
     pub fn filter(&self) -> &str { &self.filter }
 
     pub fn is_active(&self) -> bool {
-        !self.stop.load(Ordering::Acquire) && self.handle.load(Ordering::Acquire) != 0
+        !self.stop.load(Ordering::Acquire)
+            && self.handle.load(Ordering::Acquire) != 0
+            && self.capture_thread.as_ref().map(|worker| !worker.is_finished()).unwrap_or(false)
+            && self.reply_thread.as_ref().map(|worker| !worker.is_finished()).unwrap_or(false)
     }
 
     pub fn stop(&mut self) {
@@ -883,8 +886,12 @@ fn inject_tunnel_replies(
             Err(TunnelClientError::ReceiveTimeout) => continue,
             Err(error) => {
                 if stop.load(Ordering::Acquire) { break; }
-                eprintln!("NoLag tunnel reply receiver failed: {error}");
-                continue;
+                // A closed/faulted tunnel receiver is terminal for this bridge.
+                // Mark it unhealthy so the service watchdog closes the WinDivert
+                // handle and restores the selected game's normal Windows route.
+                eprintln!("NoLag tunnel reply receiver failed; stopping the capture bridge: {error}");
+                stop.store(true, Ordering::Release);
+                break;
             }
         };
 

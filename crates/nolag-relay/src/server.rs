@@ -625,11 +625,11 @@ mod end_to_end_tests {
         // The actual relay forwards only the first request copy to the fake game server.
         let received = client.recv_game_packet(Duration::from_secs(2)).await.unwrap();
         assert_eq!(received.payload, payload);
-        assert_eq!(received.header.flow_id, 7);
-        assert_eq!(received.header.source_ip, game_address.ip());
-        assert_eq!(received.header.source_port, game_address.port());
-        assert_eq!(received.header.destination_ip, local_game_address.ip());
-        assert_eq!(received.header.destination_port, local_game_address.port());
+        assert_eq!(received.flow_id, 7);
+        assert_eq!(received.source_ip, game_address.ip());
+        assert_eq!(received.source_port, game_address.port());
+        assert_eq!(received.destination_ip, local_game_address.ip());
+        assert_eq!(received.destination_port, local_game_address.port());
 
         // The relay duplicates the game reply across both paths. The client must pass it
         // to the game exactly once and drop the second authenticated copy.

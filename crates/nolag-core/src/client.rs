@@ -357,6 +357,7 @@ fn monotonic_micros() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nolag_crypto::crypto::open;
     use nolag_crypto::handshake::HandshakeServer;
     use tokio::sync::mpsc;
 

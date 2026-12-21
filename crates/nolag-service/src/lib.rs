@@ -1,5 +1,6 @@
 pub mod client;
 pub mod flow_tracking;
+pub mod windivert_flow;
 pub mod discovery;
 pub mod protocol;
 

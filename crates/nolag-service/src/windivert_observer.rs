@@ -37,7 +37,6 @@ const WINDIVERT_ADDRESS_SIZE: usize = 80;
 const WINDIVERT_ERROR_NO_DATA: u32 = 232;
 const WINDIVERT_ERROR_OPERATION_ABORTED: u32 = 995;
 const PROCESS_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
-const FLOW_FILTER: &[u8] = b"udp\0";
 
 type WinDivertOpenFn = unsafe extern "system" fn(
     filter: *const c_char,
@@ -170,7 +169,7 @@ impl WinDivertFlowObserver {
             thread::Builder::new()
                 .name("NoLag-WinDivert-FLOW".to_owned())
                 .spawn(move || {
-                    receive_flow_events(api, handle, tracker, stop, shared_handle);
+                    receive_flow_events(api, handle as usize, tracker, stop, shared_handle);
                 })
                 .map_err(|error| {
                     unsafe { (api.close)(handle); }
@@ -261,11 +260,12 @@ fn refresh_process_snapshot(
 
 fn receive_flow_events(
     api: Arc<WinDivertApi>,
-    handle: *mut c_void,
+    handle_value: usize,
     tracker: Arc<Mutex<GameFlowTracker>>,
     stop: Arc<AtomicBool>,
     shared_handle: Arc<AtomicUsize>,
 ) {
+    let handle = handle_value as *mut c_void;
     // Ten u64 words provide 8-byte alignment for the native 80-byte address record.
     let mut address = [0_u64; WINDIVERT_ADDRESS_SIZE / 8];
     while !stop.load(Ordering::Acquire) {
@@ -350,11 +350,11 @@ fn verify_installed_driver_file(path: &Path) -> Result<(), FlowObserverError> {
     // The LocalSystem service has no interactive desktop. WinVerifyTrust generic
     // Authenticode policy verifies the trust chain and signature; production releases
     // still require a separately pinned vendor identity and signed driver manifest.
-    let action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     let result = unsafe {
         WinVerifyTrust(
             -1isize as HWND,
-            &action,
+            &mut action,
             &mut trust_data as *mut WINTRUST_DATA as *mut c_void,
         )
     };

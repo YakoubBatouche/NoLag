@@ -27,3 +27,4 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Security_WinTrust"
 ] }
 winreg = "0.56"
+libloading = "0.8.9"

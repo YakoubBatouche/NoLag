@@ -44,12 +44,14 @@ pub enum GameDiscoveryError {
 
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy)]
+#[cfg(any(windows, test))]
 struct SupportedGame {
     id: &'static str,
     name: &'static str,
     process: &'static str,
 }
 
+#[cfg(any(windows, test))]
 #[cfg(any(windows, test))]
 const SUPPORTED_GAMES: [SupportedGame; 3] = [
     SupportedGame {
@@ -69,6 +71,7 @@ const SUPPORTED_GAMES: [SupportedGame; 3] = [
     },
 ];
 
+#[cfg(any(windows, test))]
 #[cfg(any(windows, test))]
 fn supported_game_for_process(process_name: &str) -> Option<SupportedGame> {
     SUPPORTED_GAMES.iter().copied().find(|game| {

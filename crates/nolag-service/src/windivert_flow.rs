@@ -207,8 +207,8 @@ mod tests {
         let record = fixture(EVENT_FLOW_DELETED, true, PROTOCOL_UDP);
         let event = decode_flow_event(&record).unwrap().unwrap();
         assert_eq!(event.kind, FlowEventKind::Deleted);
-        assert_eq!(event.tuple.local_address, "2001:db8::10".parse().unwrap());
-        assert_eq!(event.tuple.remote_address, "2001:db8:1::42".parse().unwrap());
+        assert_eq!(event.tuple.local_address, "2001:db8::10".parse::<IpAddr>().unwrap());
+        assert_eq!(event.tuple.remote_address, "2001:db8:1::42".parse::<IpAddr>().unwrap());
     }
 
     #[test]

@@ -4,7 +4,9 @@
 
 The `nolag-service` crate implements a Windows Service Control Manager process and a versioned JSON named-pipe API. It runs separately from the Tauri UI. The named pipe has a protected DACL with full access for SYSTEM and read/write access only for the installer user's SID. Remote pipe clients are rejected.
 
-**Packet redirection is deliberately unavailable in this milestone.** When a verified WinDivert package is installed, the service may start a receive-only FLOW observer to collect process-bound UDP flow metadata. That is not packet interception or routing. The service reports observer state separately and still rejects Connect without changing Windows routes, filters, adapters or traffic. This is safer than pretending a connection is active. The DivertBackend and TunBackend remain to be implemented and validated on Windows 10/11 with the appropriate signed driver packages.
+**Packet redirection is still unavailable through the product UI.** The Windows-only signed-session orchestration in `crates/nolag-service/src/connection.rs` is part of the service crate and is compiled by the Windows CI job. `windivert_observer.rs` contains a receive-only FLOW observer and a separate explicit NETWORK-layer bridge that accepts an authenticated `TunnelSession`, validated active relay paths and the selected game's exact UDP flow filter. These are implementation components, not proof of a working product connection.
+
+The IPC `connect` command is not yet wired to that orchestration: it still returns `capture_backend_unavailable`. There is no coordinator-to-service provisioning flow, no bundled signed WinDivert runtime/driver package, no installer that registers and configures the service, and no end-to-end Windows 10/11 capture/recovery acceptance test. Wintun is not implemented. Until those pieces are completed and tested, the service must continue to reject Connect and must not change Windows routes, filters, adapters or game traffic.
 
 ## Registry value required by the service
 

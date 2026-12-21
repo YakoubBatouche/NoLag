@@ -1,3 +1,4 @@
+import { createSession, initialSession, sessionView } from "./service/session";
 import { measureRelay } from "./service/measureRelay";
 import { useEffect, useMemo, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -10,7 +11,7 @@ import {
 import { useNoLagStore, selectedGameDetails } from "./store/useNoLagStore";
 import type { GameId } from "./types";
 import { discoverGames, isNativeApp, sendServiceCommand } from "./service/serviceBridge";
-import type { DetectedGame, ServiceStatus } from "./service/serviceBridge";
+import type { DetectedGame } from "./service/serviceBridge";
 
 const nav = [
   { id: "games", label: "Games", icon: Gamepad2 },
@@ -32,7 +33,11 @@ function App() {
     ? "Checking Windows service status…"
     : "Mock mode is active. All route values are simulated.");
   const [testing, setTesting] = useState(false);
-  const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null);
+  const [session, setSession] = useState(initialSession);
+  const [controller] = useState(() => createSession(sendServiceCommand, setSession));
+  const serviceStatus = session.status;
+  const view = sessionView(session);
+  const locked = nativeApp && (view.routed || !!session.pending || testing);
   const regionId = selectedRegion.toLowerCase().replace(/[^a-z0-9]+/g, "-");
   const [lastTest, setLastTest] = useState<Awaited<ReturnType<typeof measureRelay>> | null>(null);
   const sample = serviceStatus && !serviceStatus.trafficRedirected &&
@@ -59,14 +64,8 @@ function App() {
       if (statusCheckInFlight) return;
       statusCheckInFlight = true;
       try {
-        const response = await sendServiceCommand({ type: "get_status" });
-        if (!active) return;
-        setServiceStatus(response.status);
-        if (announce) setNotice(response.status.message);
-      } catch (error: unknown) {
-        if (!active) return;
-        setServiceStatus(null);
-        if (announce) setNotice(`NoLag service is not reachable: ${String(error)}`);
+        const response = await controller.request({ type: "get_status" });
+        if (active && announce && response) setNotice("Windows service reached.");
       } finally {
         statusCheckInFlight = false;
       }
@@ -87,7 +86,7 @@ function App() {
       active = false;
       window.clearInterval(statusTimer);
     };
-  }, [nativeApp]);
+  }, [nativeApp, controller]);
 
   const bestRoute = useMemo(() => routes.filter((r) => r.kind === "relay").sort((a, b) => b.score - a.score)[0], [routes]);
   const diagnosticItems = useMemo(() => {
@@ -124,8 +123,8 @@ function App() {
       {
         name: "Game traffic redirection",
         ok: Boolean(serviceStatus?.trafficRedirected),
-        detail: serviceStatus?.trafficRedirected
-          ? "The service reports that selected game traffic is being redirected."
+        detail: !serviceStatus ? "Traffic status is unknown." : serviceStatus.trafficRedirected
+          ? "The service reports that active game traffic is being redirected."
           : "No game traffic is currently being redirected."
       },
       {
@@ -154,7 +153,7 @@ function App() {
 
   const runRetest = async () => {
     if (nativeApp) {
-      if (testing || sessionConnected) return;
+      if (locked || view.blocked) return;
       setTesting(true);
       setLastTest(null);
       try {
@@ -221,20 +220,10 @@ function App() {
     }
 
     try {
-      const [response, games] = await Promise.all([
-        sendServiceCommand({ type: "get_status" }),
-        discoverGames()
-      ]);
-      setServiceStatus(response.status);
+      const games = await discoverGames();
       setDetectedGames(games);
-      const available = [
-        response.ok ? "Service IPC reachable" : "Service IPC reported an error",
-        response.status.flowObserverActive ? "FLOW observer active" : "FLOW observer unavailable",
-        response.status.captureAvailable ? "Capture backend available" : "Capture backend unavailable",
-        response.status.trafficRedirected ? "Game traffic redirected" : "No game traffic redirected",
-        `${games.length} supported game process(es) detected`
-      ];
-      setNotice(available.join(" · "));
+      const response = await controller.request({ type: "get_status" });
+      if (response?.ok) setNotice(games.length + " supported game process(es) detected.");
     } catch (error) {
       setNotice(`Diagnostics could not complete: ${String(error)}`);
     }
@@ -245,23 +234,16 @@ function App() {
       connect();
       return;
     }
-    try {
-      const result = await sendServiceCommand({
-        type: "connect",
-        gameId: selectedGame,
-        regionId,
-        routingMode: routeMode === "single-best"
-          ? "single_best"
-          : routeMode === "always-multipath"
-            ? "always_multipath"
-            : routeMode
-      });
-      setServiceStatus(result.status);
-      if (result.ok && result.status.trafficRedirected) setPage("live");
-      setNotice(result.error?.message ?? result.status.message);
-    } catch (error) {
-      setNotice(`Could not communicate with the NoLag service: ${String(error)}`);
-    }
+    if (testing) return;
+    const result = await controller.request({
+      type: "connect",
+      gameId: selectedGame,
+      regionId,
+      routingMode: routeMode === "single-best" ? "single_best"
+        : routeMode === "always-multipath" ? "always_multipath" : routeMode
+    });
+    if (result?.ok && result.status.trafficRedirected) setPage("live");
+    if (result) setNotice(result.error?.message ?? "Connection request completed.");
   };
 
   const handleDisconnect = async () => {
@@ -269,15 +251,9 @@ function App() {
       disconnect();
       return;
     }
-    try {
-      const result = await sendServiceCommand({ type: "disconnect" });
-      setServiceStatus(result.status);
-      setNotice(result.error?.message ?? result.status.message);
-    } catch (error) {
-      setNotice(`Could not communicate with the NoLag service: ${String(error)}`);
-    }
+    const result = await controller.request({ type: "disconnect" });
+    if (result) setNotice(result.error?.message ?? "Disconnect request completed.");
   };
-
 
   return (
     <div className={`app-shell ${theme}`} dir={language === "ar" ? "rtl" : "ltr"}>
@@ -294,12 +270,8 @@ function App() {
       <div className="workspace">
         <aside className="sidebar">
           <div className="mode-card"><div className="mode-icon"><Radio size={16} /></div><div><strong>{nativeApp ? "Windows service" : "Simulation mode"}</strong><span>{nativeApp
-              ? (serviceStatus?.trafficRedirected
-                ? "Game traffic routed"
-                : serviceStatus?.flowObserverActive
-                  ? "Flow observer active · routing off"
-                  : "Flow observer unavailable")
-              : "Driver not installed"}</span></div><span className="live-dot" /></div>
+              ? view.label
+              : "Driver not installed"}</span></div>{sessionConnected && <span className="live-dot" />}</div>
           <div className="nav-label">WORKSPACE</div>
           <nav>
             {nav.map(({ id, label, icon: Icon }) => (
@@ -309,7 +281,7 @@ function App() {
             ))}
           </nav>
           <div className="sidebar-bottom">
-            <div className="connection-summary"><span className="summary-icon"><Wifi size={15} /></span><div><strong>{nativeApp ? (sessionConnected ? "Traffic routed" : "No active capture") : (sessionConnected ? "Session simulated" : "Not connected")}</strong><small>{nativeApp ? (serviceStatus?.flowObserverMessage ?? serviceStatus?.message ?? "Checking service status") : (connected ? "VALORANT · Frankfurt" : "Ready for demo")}</small></div></div>
+            <div className="connection-summary"><span className="summary-icon"><Wifi size={15} /></span><div><strong>{nativeApp ? view.label : (sessionConnected ? "Session simulated" : "Not connected")}</strong><small>{nativeApp ? view.detail : (connected ? "VALORANT · Frankfurt" : "Ready for demo")}</small></div></div>
             <div className="profile-row"><div className="avatar">N</div><div><strong>Local demo</strong><small>Free plan · Mock</small></div><ChevronDown size={15} /></div>
           </div>
         </aside>
@@ -331,7 +303,7 @@ function App() {
                 const item = selectedGameDetails(id);
                 const detected = detectedGames.find((entry) => entry.gameId === id);
                 const isPresent = nativeApp ? Boolean(detected) : item.installed;
-                return <button key={id} className={`game-card ${selectedGame === id ? "active" : ""}`} onClick={() => selectGame(id)} style={{ "--game-accent": item.accent } as CSSProperties}>
+                return <button key={id} className={`game-card ${selectedGame === id ? "active" : ""}`} disabled={locked} onClick={() => selectGame(id)} style={{ "--game-accent": item.accent } as CSSProperties}>
                   <div className={`game-art art-${index}`}><div className="art-orbit" /><div className="art-symbol">{index === 0 ? "L" : index === 1 ? "V" : "2"}</div><span className="art-grid" /></div>
                   <div className="game-info"><div className="game-title-row"><h3>{item.name}</h3>{isPresent ? <span className="status-tag installed"><Check size={11} /> {nativeApp ? "Running" : "Installed"}</span> : <span className="status-tag">{nativeApp ? "Not running" : "Not detected"}</span>}</div><p>{item.subtitle}</p><div className="game-meta"><span>{nativeApp ? (detected ? detected.processName : "Process not running") : item.lastRegion}</span><span>{nativeApp ? (detected ? `${detected.udpEndpoints.length} local UDP endpoints` : "Live scan required") : item.lastResult}</span></div></div>
                 </button>;
@@ -349,7 +321,7 @@ function App() {
           </section>}
 
           {(page === "live" || page === "games") && page === "live" && <section className="page">
-            <div className="page-heading"><div><div className="eyebrow">SESSION MONITOR</div><h1>Live performance</h1><p>{game.name} · {selectedRegion} · {nativeApp ? (sessionConnected ? "Windows service session" : "No active relay session") : "simulated session"}</p></div><span className={`connection-pill ${sessionConnected ? "on" : ""}`}><i />{sessionConnected ? (nativeApp ? "Connected" : "Connected (mock)") : "Disconnected"}</span></div>
+            <div className="page-heading"><div><div className="eyebrow">SESSION MONITOR</div><h1>Live performance</h1><p>{nativeApp ? view.detail : game.name + " · " + selectedRegion + " · simulated session"}</p></div><span className={`connection-pill ${sessionConnected ? "on" : ""}`}><i />{nativeApp ? view.label : sessionConnected ? "Connected (mock)" : "Disconnected"}</span></div>
             <div className="live-hero"><div><span className="eyebrow">ESTIMATED ROUTE PING</span><div className="hero-ping">{nativeApp ? "—" : sessionConnected ? "39" : "--"}<small>ms</small></div><p>{nativeApp ? (sessionConnected ? "Live path measurements are not exposed yet." : "Connect after relay provisioning is available.") : sessionConnected ? "Simulated optimized route" : "Connect to start the mock session"}</p></div>{!nativeApp && <div className="live-comparison"><div><span>NoLag (simulated)</span><strong>39 ms</strong></div><div><span>Direct baseline</span><strong>87 ms</strong></div><div><span>Difference</span><strong className="positive">−48 ms</strong></div></div>}</div>
             <div className="section-heading"><div><h2>{nativeApp ? "Route measurements" : "Active paths"}</h2><p>{nativeApp ? "Live telemetry is not available in this service build." : "Path status is simulated, not measured."}</p></div></div>
             {nativeApp ? <div className="empty-panel"><Network size={28}/><h2>No live route measurements</h2><p>{sessionConnected ? "Relay tests are disabled during forwarding to avoid interrupting game packets." : "Use Test relay on the Games page to measure the provisioned relay before connecting."}</p></div> : <div className="path-list">{routes.filter((r) => r.kind === "direct" || r.kind === "relay").map((r) => <div className="path-row" key={r.id}><span className={`path-status ${sessionConnected && r.id === "frankfurt" ? "active" : ""}`} /><strong>{r.label}</strong><span>{r.pingMs} ms</span><span>{r.lossPercent}% loss</span><span className="path-state">{sessionConnected && r.id === "frankfurt" ? "Active path" : r.kind === "direct" ? "Baseline" : "Standby"}</span></div>)}</div>}
@@ -382,14 +354,14 @@ function App() {
           {page === "settings" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PREFERENCES</div><h1>Settings</h1><p>Configure how NoLag behaves.</p></div></div><div className="settings-panel"><div className="setting-row"><div><strong>Language</strong><small>Choose the application language.</small></div><select value={language} onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "ar")}><option value="en">English</option><option value="fr">Français</option><option value="ar">العربية</option></select></div><div className="setting-row"><div><strong>Appearance</strong><small>Switch between dark and light themes.</small></div><button className="subtle-button" onClick={toggleTheme}>{theme === "dark" ? <Sun size={15}/> : <Moon size={15}/>} {theme === "dark" ? "Light theme" : "Dark theme"}</button></div><div className="setting-row"><div><strong>Capture backend</strong><small>WinDivert availability is reported by the Windows service. A verified driver package is required before connecting.</small></div><span className="status-tag">{nativeApp ? (serviceStatus?.captureAvailable ? "Available" : "Unavailable") : "Native app only"}</span></div><div className="setting-row"><div><strong>Telemetry</strong><small>Optional anonymous aggregate diagnostics. Off by default.</small></div><span className="status-tag">Off</span></div></div></section>}
           {page === "account" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PROFILE & LICENSE</div><h1>Account</h1><p>Manage your NoLag plan and license.</p></div></div><div className="account-card"><div className="account-avatar"><UserRound size={24}/></div><div><h2>Local demo account</h2><p>No account connected · Authentication is planned for the coordinator milestone.</p></div><span className="status-tag">Free · Mock</span></div></section>}
 
-          <footer className="page-footer"><span><span className="footer-dot" /> {nativeApp ? (serviceStatus?.trafficRedirected ? "Windows service · capture active" : "Windows service · no traffic is being redirected") : "Mock environment · no traffic is being redirected"}</span><span>NO LAG FOUNDATION · 0.1.0</span></footer>
+          <footer className="page-footer"><span><span className="footer-dot" /> {nativeApp ? view.label : "Mock environment · no traffic is being redirected"}</span><span>NO LAG FOUNDATION · 0.1.0</span></footer>
         </main>
       </div>
-      <div className="toast" role="status">{notice}</div>
+      <div className="toast" role="status">{nativeApp && session.pending ? view.label : session.error ?? notice}</div>
       <div className="bottom-connect">
-        <div className="connect-game"><div className="mini-game-icon">{game.name.slice(0,1)}</div><div><strong>{game.name}</strong><small>{nativeApp ? (sessionConnected ? "Windows session active" : "No active relay session") : (sessionConnected ? "Mock session running" : "Ready to optimize")}</small></div><ChevronDown size={14}/></div>
-        <div className="connect-controls"><label>{nativeApp ? "Relay location" : "Region"} <select value={selectedRegion} onChange={(e) => setRegion(e.target.value)}><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></select></label><label>Mode <select value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">Auto / Smart</option><option value="single-best">Single best</option><option value="always-multipath" disabled>Always multipath (not available)</option><option value="manual" disabled={nativeApp}>Manual{nativeApp ? " (requires multiple configured paths)" : ""}</option></select></label></div>
-        <div className="connect-actions"><button className="subtle-button retest" onClick={runRetest} disabled={testing || (nativeApp && sessionConnected)} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && testing && !sessionConnected} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{sessionConnected ? "Disconnect" : "Connect"}</button></div>
+        <div className="connect-game"><div className="mini-game-icon">{(view.routed ? view.game : game.name).slice(0,1)}</div><div><strong>{view.routed ? view.game : game.name}</strong><small>{nativeApp ? (view.region ?? view.label) : (sessionConnected ? "Mock session running" : "Ready to optimize")}</small></div><ChevronDown size={14}/></div>
+        <div className="connect-controls"><label>{nativeApp ? "Relay location" : "Region"} <select disabled={locked} value={view.region ?? selectedRegion} onChange={(e) => setRegion(e.target.value)}>{view.routed ? <option>{view.region}</option> : <><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></>}</select></label><label>Mode <select disabled={locked} value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">Auto / Smart</option><option value="single-best">Single best</option><option value="always-multipath" disabled>Always multipath (not available)</option><option value="manual" disabled={nativeApp}>Manual{nativeApp ? " (requires multiple configured paths)" : ""}</option></select></label></div>
+        <div className="connect-actions"><button className="subtle-button retest" onClick={runRetest} disabled={testing || (nativeApp && (view.blocked || sessionConnected))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
       </div>
     </div>
   );

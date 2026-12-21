@@ -1,0 +1,89 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createSession, initialSession, sessionView } from "./src/service/session.ts";
+
+const poll = { type: "get_status" };
+const connect = { type: "connect", gameId: "valorant", regionId: "paris", routingMode: "smart" };
+const disconnect = { type: "disconnect" };
+const idle = { ok: true, status: { trafficRedirected: false } };
+const routed = { ok: true, status: {
+  trafficRedirected: true, activeGameId: "league-of-legends", activeRegionId: "frankfurt"
+} };
+
+function harness() {
+  const calls = [];
+  let state = initialSession;
+  const controller = createSession(command => new Promise((resolve, reject) => {
+    calls.push({ command, resolve, reject });
+  }), next => { state = next; });
+  return { calls, request: controller.request, view: () => sessionView(state) };
+}
+
+test("service identity wins over selection and stale polls cannot undo connect", async () => {
+  const { request, view, calls } = harness();
+  assert.equal(view().label, "Service unavailable");
+  await request(connect);
+  assert.equal(calls.length, 0);
+  const initial = request(poll);
+  calls[0].resolve(idle);
+  await initial;
+  assert.equal(view().label, "Disconnected");
+  const stale = request(poll);
+  const action = request(connect);
+  assert.equal(view().label, "Connecting");
+  await Promise.all([request(connect), request(disconnect), request(poll)]);
+  assert.equal(calls.length, 3);
+  calls[2].resolve(routed);
+  await action;
+  calls[1].resolve(idle);
+  assert.equal(await stale, undefined);
+  assert.equal(view().label, "Connected");
+  assert.equal(view().game, "League of Legends");
+  assert.equal(view().region, "frankfurt");
+});
+
+test("disconnect is exclusive and late transport errors are ignored", async () => {
+  const { request, view, calls } = harness();
+  const initial = request(poll);
+  calls[0].resolve(routed);
+  await initial;
+  const stale = request(poll);
+  const action = request(disconnect);
+  assert.equal(view().label, "Disconnecting");
+  await Promise.all([request(connect), request(disconnect)]);
+  assert.equal(calls.length, 3);
+  calls[2].resolve(idle);
+  await action;
+  calls[1].reject(new Error("late timeout"));
+  await stale;
+  assert.equal(view().label, "Disconnected");
+  assert.equal(view().region, null);
+});
+
+test("newer diagnostics supersede earlier polls and failures preserve routing truth", async () => {
+  const { request, view, calls } = harness();
+  const first = request(poll);
+  const second = request(poll);
+  calls[1].resolve(routed);
+  await second;
+  calls[0].resolve(idle);
+  await first;
+  assert.equal(view().routed, true);
+  const action = request(disconnect);
+  calls[2].resolve({ ...routed, ok: false, error: { message: "failed" } });
+  await action;
+  assert.match(view().label, /^Error/);
+  assert.equal(view().routed, true);
+  assert.equal(view().blocked, false);
+  const failed = request(poll);
+  calls[3].reject(new Error("pipe closed"));
+  await failed;
+  assert.equal(view().label, "Service unavailable");
+  assert.equal(view().blocked, true);
+});
+
+test("missing active metadata never borrows the selected game or region", () => {
+  const view = sessionView({ ...initialSession, status: { trafficRedirected: true } });
+  assert.equal(view.game, "Unknown game");
+  assert.equal(view.region, "Unknown region");
+});

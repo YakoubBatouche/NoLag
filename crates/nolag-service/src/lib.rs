@@ -6,6 +6,9 @@ pub mod protocol;
 #[cfg(windows)]
 pub mod windows_service;
 
+#[cfg(windows)]
+pub mod windivert_observer;
+
 pub use client::{send_request, IpcClientError};
 pub use flow_tracking::{FlowTrackingError, GameFlowTracker, GameProcessIdentity, UdpFlowTuple};
 pub use discovery::{DetectedGame, UdpEndpoint, GameDiscoveryError, discover_supported_games};

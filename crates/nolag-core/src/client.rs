@@ -10,9 +10,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU32, Ordering};
 use thiserror::Error;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{self, Receiver, Sender};
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use x25519_dalek::StaticSecret;
@@ -61,13 +63,13 @@ struct IncomingDatagram {
 pub struct TunnelSession {
     session_id: u64,
     session_key: [u8; 32],
-    next_sequence: u32,
-    inbound_decoder: InboundPacketDecoder,
+    next_sequence: AtomicU32,
+    inbound_decoder: Mutex<InboundPacketDecoder>,
     paths: HashMap<u8, RelayPath>,
     used_path_ids: HashSet<u8>,
     incoming_tx: Sender<IncomingDatagram>,
-    incoming_rx: Receiver<IncomingDatagram>,
-    pending_datagrams: VecDeque<IncomingDatagram>,
+    incoming_rx: Mutex<Receiver<IncomingDatagram>>,
+    pending_datagrams: Mutex<VecDeque<IncomingDatagram>>,
 }
 
 impl TunnelSession {
@@ -113,13 +115,13 @@ impl TunnelSession {
         let mut session = Self {
             session_id,
             session_key,
-            next_sequence: 1,
-            inbound_decoder: InboundPacketDecoder::new(session_id, session_key),
+            next_sequence: AtomicU32::new(1),
+            inbound_decoder: Mutex::new(InboundPacketDecoder::new(session_id, session_key)),
             paths: HashMap::new(),
             used_path_ids: HashSet::from([path_id]),
             incoming_tx,
-            incoming_rx,
-            pending_datagrams: VecDeque::new(),
+            incoming_rx: Mutex::new(incoming_rx),
+            pending_datagrams: Mutex::new(VecDeque::new()),
         };
         let reader_task = session.spawn_path_reader(path_id, socket.clone());
         session.paths.insert(path_id, RelayPath {
@@ -183,8 +185,8 @@ impl TunnelSession {
         let mut deferred = VecDeque::new();
         let expected_session = self.session_id;
         let expected_body = payload.to_vec();
-        let inbound_decoder = &mut self.inbound_decoder;
-        let incoming_rx = &mut self.incoming_rx;
+        let mut inbound_decoder = self.inbound_decoder.lock().await;
+        let mut incoming_rx = self.incoming_rx.lock().await;
         let response = timeout(request_timeout, async {
             loop {
                 let event = incoming_rx.recv().await.ok_or(TunnelClientError::ReceiverClosed)?;
@@ -212,7 +214,9 @@ impl TunnelSession {
                 return Ok::<Instant, TunnelClientError>(Instant::now());
             }
         }).await;
-        self.pending_datagrams.extend(deferred);
+        drop(incoming_rx);
+        drop(inbound_decoder);
+        self.pending_datagrams.lock().await.extend(deferred);
         match response {
             Ok(Ok(reply_at)) => {
                 if let Some(path) = self.paths.get_mut(&path_id) {
@@ -229,15 +233,16 @@ impl TunnelSession {
     /// Receive one authenticated game response. Duplicate copies arriving on different
     /// paths are discarded by the shared relay-to-client replay window.
     pub async fn recv_game_packet(
-        &mut self,
+        &self,
         receive_timeout: Duration,
     ) -> Result<ReceivedGamePacket, TunnelClientError> {
         let receive = async {
             loop {
-                let event = if let Some(queued) = self.pending_datagrams.pop_front() {
+                let queued = self.pending_datagrams.lock().await.pop_front();
+                let event = if let Some(queued) = queued {
                     queued
                 } else {
-                    self.incoming_rx.recv().await.ok_or(TunnelClientError::ReceiverClosed)?
+                    self.incoming_rx.lock().await.recv().await.ok_or(TunnelClientError::ReceiverClosed)?
                 };
                 if event.bytes.len() < HEADER_LEN + 16 || event.bytes.len() > MAX_TUNNEL_DATAGRAM {
                     continue;
@@ -245,7 +250,7 @@ impl TunnelSession {
                 if !self.paths.contains_key(&event.path_id) {
                     continue;
                 }
-                match self.inbound_decoder.decode(event.path_id, &event.bytes) {
+                match self.inbound_decoder.lock().await.decode(event.path_id, &event.bytes) {
                     Ok(Some(packet)) => return Ok::<ReceivedGamePacket, TunnelClientError>(packet),
                     Ok(None) | Err(ReceiveError::ShortFrame | ReceiveError::OversizeFrame
                         | ReceiveError::WrongSession | ReceiveError::WrongPath
@@ -294,7 +299,7 @@ impl TunnelSession {
     /// Duplicate one original UDP game packet across selected paths. Copies share a sequence,
     /// but have a distinct path ID (and therefore a distinct AEAD nonce).
     pub async fn send_game_packet(
-        &mut self, flow_id: u32, source_ip: IpAddr, source_port: u16,
+        &self, flow_id: u32, source_ip: IpAddr, source_port: u16,
         destination_ip: IpAddr, destination_port: u16, payload: &[u8], path_ids: &[u8],
     ) -> Result<usize, TunnelClientError> {
         if source_port == 0 || destination_port == 0 { return Err(TunnelClientError::InvalidFlowTuple); }
@@ -340,11 +345,12 @@ impl TunnelSession {
         })
     }
 
-    fn allocate_sequence(&mut self) -> Result<u32, TunnelClientError> {
-        if self.next_sequence >= REKEY_SEQUENCE_LIMIT { return Err(TunnelClientError::RekeyRequired); }
-        let sequence = self.next_sequence;
-        self.next_sequence += 1;
-        Ok(sequence)
+    fn allocate_sequence(&self) -> Result<u32, TunnelClientError> {
+        self.next_sequence
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                (current < REKEY_SEQUENCE_LIMIT).then_some(current + 1)
+            })
+            .map_err(|_| TunnelClientError::RekeyRequired)
     }
 }
 
@@ -452,6 +458,12 @@ mod tests {
         assert_eq!(client.path_ids(), vec![0, 1]);
         assert_ne!(client.local_addr(0), client.local_addr(1));
 
+        let client = std::sync::Arc::new(client);
+        let receiver = client.clone();
+        let receive_task = tokio::spawn(async move {
+            receiver.recv_game_packet(Duration::from_millis(500)).await
+        });
+
         let sent = client.send_game_packet(
             7, "192.0.2.10".parse().unwrap(), 50000,
             "198.51.100.20".parse().unwrap(), 27015, b"game-packet", &[0, 1],
@@ -462,7 +474,7 @@ mod tests {
         assert_eq!(first.1, second.1);
         assert_ne!(first.0, second.0);
 
-        let received = client.recv_game_packet(Duration::from_millis(500)).await.unwrap();
+        let received = receive_task.await.unwrap().unwrap();
         assert_eq!(received.payload, b"server-reply");
         assert_eq!(received.flow_id, 7);
         // The relay's duplicate copy has the same logical sequence, so it must be discarded.

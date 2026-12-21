@@ -81,6 +81,8 @@ impl RelayMetrics {
                 "nolag_relay_dropped_flow_limit {}\n",
                 "# TYPE nolag_relay_dropped_overload counter\n",
                 "nolag_relay_dropped_overload {}\n",
+                "# TYPE nolag_relay_dropped_rekey counter\n",
+                "nolag_relay_dropped_rekey {}\n",
                 "# TYPE nolag_relay_active_sessions gauge\n",
                 "nolag_relay_active_sessions {}\n",
                 "# TYPE nolag_relay_active_flows gauge\n",

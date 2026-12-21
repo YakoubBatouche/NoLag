@@ -291,13 +291,13 @@ function App() {
                 </button>;
               })}
             </div>
-            <div className="section-heading"><div><h2>Route overview</h2><p>Example measurements for {game.name}</p></div><span className="simulated-note">{nativeApp ? "ROUTE METRICS NOT CONNECTED" : "SIMULATED DATA"}</span></div>
+            <div className="section-heading"><div><h2>Route overview</h2><p>{nativeApp ? "Live route measurements are not available in this build." : `Example measurements for ${game.name}`}</p></div><span className="simulated-note">{nativeApp ? "ROUTE METRICS NOT CONNECTED" : "SIMULATED DATA"}</span></div>
             <div className="overview-grid">
               <Metric icon={<Gauge size={17}/>} label="Best estimated ping" value={nativeApp ? "—" : `${bestRoute?.pingMs ?? 0} ms`} tone="green" caption={nativeApp ? "Waiting for live relay metrics" : "Relay estimate · mock"} />
               <Metric icon={<Activity size={17}/>} label="Jitter" value={nativeApp ? "—" : `${bestRoute?.jitterMs ?? 0} ms`} tone="blue" caption={nativeApp ? "Waiting for live path probes" : "Variation in latency"} />
               <Metric icon={<Network size={17}/>} label="Packet loss" value={nativeApp ? "—" : `${bestRoute?.lossPercent ?? 0}%`} tone="green" caption={nativeApp ? "No live packets measured" : "Simulated packet loss"} />
             </div>
-            <div className="callout"><ShieldCheck size={18}/><div><strong>Built to keep your other apps untouched</strong><p>NoLag is designed to redirect only the selected game’s UDP traffic. This demo does not modify your network.</p></div></div>
+            <div className="callout"><ShieldCheck size={18}/><div><strong>Built to keep your other apps untouched</strong><p>{nativeApp ? "This build does not redirect game traffic yet. Connect remains unavailable until signed session provisioning, the capture driver package and network recovery are integrated." : "NoLag is designed to redirect only the selected game’s UDP traffic. This demo does not modify your network."}</p></div></div>
           </section>}
 
           {(page === "live" || page === "games") && page === "live" && <section className="page">

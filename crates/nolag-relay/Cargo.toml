@@ -16,6 +16,7 @@ hex.workspace = true
 ipnet.workspace = true
 nolag-proto = { path = "../nolag-proto" }
 nolag-crypto = { path = "../nolag-crypto" }
+nolag-crypto = { path = "../nolag-crypto" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

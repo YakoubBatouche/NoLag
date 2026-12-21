@@ -47,7 +47,7 @@ Nonce layout is 12 bytes: a 4-byte direction domain (`CLNT` for client-to-relay 
 
 ## Replay and multipath
 
-The relay maintains a 128-packet sliding replay window for client-to-relay traffic, shared across all client paths in one session. It accepts out-of-order packets once, rejects duplicates and packets outside the window, and handles sequence rollover using wrapping arithmetic. The future client uses a corresponding independent window for relay-to-client traffic.
+The relay maintains a 128-packet sliding replay window for client-to-relay traffic, shared across all client paths in one session. Server-to-client frames use a separate monotonic sequence space shared by PROBE_REPLY and game DATA replies; probe correlation is carried in the encrypted probe payload, not by reusing the client request sequence. It accepts out-of-order packets once, rejects duplicates and packets outside the window, and handles sequence rollover using wrapping arithmetic. The future client uses a corresponding independent window for relay-to-client traffic.
 
 ## UDP forwarding policy
 

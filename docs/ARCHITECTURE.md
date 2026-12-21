@@ -9,7 +9,8 @@ NoLag is a per-game UDP traffic optimizer, not a general VPN. The desktop UI run
 - `apps/desktop`: Tauri 2 shell and React/TypeScript UI.
 - `crates/nolag-proto`: shared wire, replay-window, routing and game-profile contracts.
 - `crates/nolag-relay`: Linux UDP relay bootstrap with session authentication, AEAD, forwarding policy and metrics.
-- `crates/nolag-core`: deterministic client route selection, hysteresis, failover decisions and adaptive multipath policy.
+- `crates/nolag-core`: client route selection, rolling measurements and initial authenticated UDP path client.
+- `crates/nolag-crypto`: shared X25519 handshake and ChaCha20-Poly1305 framing for relay and client.
 - `crates/nolag-core`: client networking engine (next milestone).
 - `crates/nolag-service`: Windows privileged service (later milestone).
 - `crates/nolag-coordinator`: account, license, node and profile API (later milestone).
@@ -26,7 +27,7 @@ The coordinator will distribute signed profile and relay-node manifests. Clients
 
 ## Client route-selection and measurement policy
 
-The nolag-core crate consumes already measured path snapshots and returns a primary path plus the set of active paths. It implements the requested score formula, waits 10 seconds before switching to a merely better route, immediately abandons an unavailable or heavily loss-degraded primary, adds a second path in Smart mode when loss or jitter crosses configured limits, and removes duplication only after a quiet period. SingleBest, AlwaysMultipath and Manual modes are also represented. The adjacent measurement module aggregates timestamped probe sends/replies into a rolling window with RTT EWMA/median, p95 inter-sample jitter and packet loss. It rejects duplicate/late replies and bounds retained samples. Neither module opens sockets, binds interfaces, sends probes, transmits duplicate packets or modifies Windows routing; those responsibilities belong to the remaining tunnel/service milestones.
+The nolag-core crate consumes already measured path snapshots and returns a primary path plus the set of active paths. It implements the requested score formula, waits 10 seconds before switching to a merely better route, immediately abandons an unavailable or heavily loss-degraded primary, adds a second path in Smart mode when loss or jitter crosses configured limits, and removes duplication only after a quiet period. SingleBest, AlwaysMultipath and Manual modes are also represented. The adjacent measurement module aggregates timestamped probe sends/replies into a rolling window with RTT EWMA/median, p95 inter-sample jitter and packet loss. The client can establish a PSK-authenticated session, register additional source-bound paths with new IDs, probe them and duplicate outbound UDP payloads across selected IDs. It rejects duplicate/late replies and bounds retained samples. The client path module opens UDP sockets bound to supplied local source addresses and sends authenticated probes/data, but it does not yet receive/restore inbound game packets, force a Windows interface index, capture a game process flow or manipulate OS routes.
 
 ## Relay bootstrap
 

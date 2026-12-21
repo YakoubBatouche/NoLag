@@ -41,6 +41,12 @@ pub enum ReceiveError {
     InvalidTuple,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticatedTunnelPacket {
+    pub header: TunnelHeader,
+    pub payload: Vec<u8>,
+}
+
 pub struct InboundPacketDecoder {
     session_id: u64,
     session_key: [u8; 32],
@@ -52,13 +58,13 @@ impl InboundPacketDecoder {
         Self { session_id, session_key, replay: ReplayWindow::default() }
     }
 
-    /// Decode one UDP frame received from the expected path.
-    /// Returns None for an authenticated duplicate/replay.
-    pub fn decode(
+    /// Authenticate and decrypt any relay-to-client frame. All packet kinds share one
+    /// replay window because the relay uses one server-to-client sequence space.
+    pub fn decode_authenticated(
         &mut self,
         receiving_path_id: u8,
         frame: &[u8],
-    ) -> Result<Option<ReceivedGamePacket>, ReceiveError> {
+    ) -> Result<Option<AuthenticatedTunnelPacket>, ReceiveError> {
         if frame.len() < HEADER_LEN + 16 {
             return Err(ReceiveError::ShortFrame);
         }
@@ -72,31 +78,44 @@ impl InboundPacketDecoder {
         if header.path_id != receiving_path_id {
             return Err(ReceiveError::WrongPath);
         }
-
         let (authenticated, payload) = open(
             &self.session_key,
             frame,
             Direction::RelayToClient,
         )?;
-        if authenticated.kind != PacketKind::Data {
-            return Err(ReceiveError::WrongPacketKind);
-        }
-        if authenticated.source_port == 0 || authenticated.destination_port == 0 {
-            return Err(ReceiveError::InvalidTuple);
-        }
         if !self.replay.accept(authenticated.sequence) {
             return Ok(None);
         }
-
-        Ok(Some(ReceivedGamePacket {
-            path_id: authenticated.path_id,
-            sequence: authenticated.sequence,
-            flow_id: authenticated.flow_id,
-            source_ip: authenticated.source_ip,
-            source_port: authenticated.source_port,
-            destination_ip: authenticated.destination_ip,
-            destination_port: authenticated.destination_port,
+        Ok(Some(AuthenticatedTunnelPacket {
+            header: authenticated,
             payload,
+        }))
+    }
+
+    /// Decode one game datagram. Returns None for authenticated duplicates/replays.
+    pub fn decode(
+        &mut self,
+        receiving_path_id: u8,
+        frame: &[u8],
+    ) -> Result<Option<ReceivedGamePacket>, ReceiveError> {
+        let Some(packet) = self.decode_authenticated(receiving_path_id, frame)? else {
+            return Ok(None);
+        };
+        if packet.header.kind != PacketKind::Data {
+            return Err(ReceiveError::WrongPacketKind);
+        }
+        if packet.header.source_port == 0 || packet.header.destination_port == 0 {
+            return Err(ReceiveError::InvalidTuple);
+        }
+        Ok(Some(ReceivedGamePacket {
+            path_id: packet.header.path_id,
+            sequence: packet.header.sequence,
+            flow_id: packet.header.flow_id,
+            source_ip: packet.header.source_ip,
+            source_port: packet.header.source_port,
+            destination_ip: packet.header.destination_ip,
+            destination_port: packet.header.destination_port,
+            payload: packet.payload,
         }))
     }
 }

@@ -1,8 +1,9 @@
 use crate::measurement::{ProbeStats, ProbeWindow};
 use crate::selector::PathSnapshot;
+use crate::receive::{InboundPacketDecoder, ReceiveError, ReceivedGamePacket};
 use nolag_crypto::crypto::{open, seal, CryptoError, Direction};
 use nolag_crypto::handshake::{create_client_hello, verify_server_hello, HandshakeError, HELLO_REPLY_LEN};
-use nolag_proto::{PacketKind, PathKind, ReplayWindow, RouteSample, TunnelHeader, WireError, HEADER_LEN, PROTOCOL_VERSION};
+use nolag_proto::{PacketKind, PathKind, RouteSample, TunnelHeader, WireError, HEADER_LEN, PROTOCOL_VERSION};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -54,12 +55,6 @@ struct IncomingDatagram {
     bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReceivedGamePacket {
-    pub header: TunnelHeader,
-    pub payload: Vec<u8>,
-}
-
 /// One authenticated relay session reached through multiple source-bound UDP paths.
 /// The caller supplies original game UDP datagrams and receives authenticated replies here.
 /// A Windows packet-capture/service layer still needs to connect this API to real game sockets.
@@ -67,7 +62,7 @@ pub struct TunnelSession {
     session_id: u64,
     session_key: [u8; 32],
     next_sequence: u32,
-    inbound_replay: ReplayWindow,
+    inbound_decoder: InboundPacketDecoder,
     paths: HashMap<u8, RelayPath>,
     used_path_ids: HashSet<u8>,
     incoming_tx: Sender<IncomingDatagram>,
@@ -119,7 +114,7 @@ impl TunnelSession {
             session_id,
             session_key,
             next_sequence: 1,
-            inbound_replay: ReplayWindow::default(),
+            inbound_decoder: InboundPacketDecoder::new(session_id, session_key),
             paths: HashMap::new(),
             used_path_ids: HashSet::from([path_id]),
             incoming_tx,
@@ -187,9 +182,8 @@ impl TunnelSession {
 
         let mut deferred = VecDeque::new();
         let expected_session = self.session_id;
-        let key = self.session_key;
         let expected_body = payload.to_vec();
-        let inbound_replay = &mut self.inbound_replay;
+        let inbound_decoder = &mut self.inbound_decoder;
         let incoming_rx = &mut self.incoming_rx;
         let response = timeout(request_timeout, async {
             loop {
@@ -208,11 +202,11 @@ impl TunnelSession {
                     deferred.push_back(event);
                     continue;
                 }
-                let Ok((verified, body)) = open(&key, &event.bytes, Direction::RelayToClient) else {
+                let Ok(Some(verified)) = inbound_decoder.decode_authenticated(path_id, &event.bytes) else {
                     continue;
                 };
-                if verified.kind != PacketKind::ProbeReply || verified.path_id != path_id
-                    || body != expected_body || !inbound_replay.accept(verified.sequence) {
+                if verified.header.kind != PacketKind::ProbeReply
+                    || verified.payload != expected_body {
                     continue;
                 }
                 return Ok::<Instant, TunnelClientError>(Instant::now());
@@ -248,23 +242,16 @@ impl TunnelSession {
                 if event.bytes.len() < HEADER_LEN + 16 || event.bytes.len() > MAX_TUNNEL_DATAGRAM {
                     continue;
                 }
-                let outer = match TunnelHeader::decode(&event.bytes[..HEADER_LEN]) {
-                    Ok(value) => value,
-                    Err(_) => continue,
-                };
-                if outer.session_id != self.session_id || outer.path_id != event.path_id
-                    || outer.kind != PacketKind::Data || !self.paths.contains_key(&event.path_id) {
+                if !self.paths.contains_key(&event.path_id) {
                     continue;
                 }
-                let Ok((header, payload)) = open(
-                    &self.session_key, &event.bytes, Direction::RelayToClient
-                ) else { continue; };
-                if header.kind != PacketKind::Data || header.session_id != self.session_id
-                    || header.path_id != event.path_id || header.source_port == 0
-                    || header.destination_port == 0 || !self.inbound_replay.accept(header.sequence) {
-                    continue;
+                match self.inbound_decoder.decode(event.path_id, &event.bytes) {
+                    Ok(Some(packet)) => return Ok::<ReceivedGamePacket, TunnelClientError>(packet),
+                    Ok(None) | Err(ReceiveError::ShortFrame | ReceiveError::OversizeFrame
+                        | ReceiveError::WrongSession | ReceiveError::WrongPath
+                        | ReceiveError::WrongPacketKind | ReceiveError::InvalidTuple
+                        | ReceiveError::Header(_) | ReceiveError::Crypto(_)) => continue,
                 }
-                return Ok::<ReceivedGamePacket, TunnelClientError>(ReceivedGamePacket { header, payload });
             }
         };
         timeout(receive_timeout, receive).await.map_err(|_| TunnelClientError::ReceiveTimeout)?

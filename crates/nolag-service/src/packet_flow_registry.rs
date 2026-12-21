@@ -319,8 +319,8 @@ mod tests {
         let mut registry = PacketFlowRegistry::default();
         assert!(!registry.contains_process(10));
         registry.set_process_snapshot(vec![
-            identity(10, "valorant", "VALORANT-Win64-Shipping.exe"),
-            identity(0, "valorant", "VALORANT-Win64-Shipping.exe"),
+            identity(10, "valorant"),
+            identity(0, "valorant"),
         ]);
         assert!(registry.contains_process(10));
         assert!(!registry.contains_process(0));

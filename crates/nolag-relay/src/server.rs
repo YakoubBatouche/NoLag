@@ -129,11 +129,23 @@ impl SessionState {
     }
 
     fn allocate_tx_sequence(&self) -> Option<u32> {
-        self.next_tx_sequence
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                (current < TX_SEQUENCE_REKEY_LIMIT).then_some(current + 1)
-            })
-            .ok()
+        loop {
+            let current = self.next_tx_sequence.load(Ordering::Relaxed);
+            if current >= TX_SEQUENCE_REKEY_LIMIT {
+                return None;
+            }
+            if self.next_tx_sequence
+                .compare_exchange_weak(
+                    current,
+                    current + 1,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                return Some(current);
+            }
+        }
     }
 
     fn touch(&self) {

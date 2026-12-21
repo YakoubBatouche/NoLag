@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["apps/desktop/src-tauri"]
 members = [
   "crates/nolag-proto",
   "crates/nolag-core",

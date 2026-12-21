@@ -77,10 +77,6 @@ pub fn discover_supported_games() -> Result<Vec<DetectedGame>, GameDiscoveryErro
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GetExtendedUdpTable, MIB_UDP6TABLE_OWNER_PID, MIB_UDPTABLE_OWNER_PID,
-        UDP_TABLE_OWNER_PID,
-    };
     use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,

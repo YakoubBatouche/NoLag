@@ -96,6 +96,10 @@ impl ServiceRuntime {
 
         let flow_observer_message = if redirected {
             "FLOW observation is active and the selected game's exact UDP flows are being handled by the NETWORK bridge.".to_owned()
+        } else if flow_observer_active {
+            self.observer_status.message.clone()
+        } else if self.observer.is_some() {
+            "The WinDivert FLOW observer stopped unexpectedly. Restart the NoLag service before connecting.".to_owned()
         } else {
             self.observer_status.message.clone()
         };
@@ -106,7 +110,7 @@ impl ServiceRuntime {
             capture_backend: if capture_available { "WinDivert".to_owned() } else { "unavailable".to_owned() },
             capture_available,
             traffic_redirected: redirected,
-            flow_observer_active: self.observer_status.active,
+            flow_observer_active,
             flow_observer_message,
             active_game_id: game_id,
             active_region_id: region_id,
@@ -129,12 +133,17 @@ impl ServiceRuntime {
 
     async fn reap_unhealthy_connection(&self) {
         let _connect_guard = self.connect_lock.lock().await;
+        let flow_observer_active = self.observer.as_ref()
+            .map(|observer| observer.is_active())
+            .unwrap_or(false);
         let mut active = self.active_connection.lock().await;
-        let unhealthy = active.as_ref().map(|connection| !connection.is_healthy()).unwrap_or(false);
+        let unhealthy = active.as_ref()
+            .map(|connection| !connection.is_healthy() || !flow_observer_active)
+            .unwrap_or(false);
         if unhealthy {
             if let Some(mut connection) = active.take() {
                 eprintln!(
-                    "NoLag capture worker stopped unexpectedly for {}. Closing the WinDivert handle and returning the flow to the normal Windows network path.",
+                    "NoLag FLOW observer or NETWORK capture worker stopped unexpectedly for {}. Closing the WinDivert handle and returning the flow to the normal Windows network path.",
                     connection.game_id
                 );
                 connection.stop();
@@ -166,6 +175,12 @@ impl ServiceRuntime {
             "capture_backend_unavailable".to_owned(),
             "The verified WinDivert runtime is not installed or could not be loaded. No Windows traffic filters were changed.".to_owned(),
         ))?;
+        if !observer.is_active() {
+            return Err((
+                "capture_backend_unavailable".to_owned(),
+                "The WinDivert FLOW observer is no longer active. Restart the NoLag service before connecting.".to_owned(),
+            ));
+        }
 
         let (signed, public_key) = load_signed_session_provision().map_err(|message| (
             "provisioning_unavailable".to_owned(),

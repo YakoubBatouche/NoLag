@@ -275,6 +275,16 @@ impl WinDivertFlowObserver {
         })
     }
 
+    /// Report whether the FLOW receive worker still owns its native handle.
+    pub fn is_active(&self) -> bool {
+        !self.stop.load(Ordering::Acquire)
+            && self.handle.load(Ordering::Acquire) != 0
+            && self.worker
+                .as_ref()
+                .map(|worker| !worker.is_finished())
+                .unwrap_or(false)
+    }
+
     pub fn packet_flow_registry(&self) -> Arc<Mutex<PacketFlowRegistry>> {
         self.tracker.clone()
     }
@@ -298,6 +308,9 @@ impl WinDivertFlowObserver {
         active_paths: Arc<RwLock<Vec<u8>>>,
         runtime: Handle,
     ) -> Result<WinDivertNetworkBridge, FlowObserverError> {
+        if !self.is_active() {
+            return Err(FlowObserverError::ObserverUnavailable);
+        }
         let filter = self.tracker
             .lock()
             .map_err(|_| FlowObserverError::NetworkRegistry("packet-flow registry lock is poisoned".to_owned()))?

@@ -4,17 +4,16 @@ import { useEffect, useMemo, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { CSSProperties, ReactNode } from "react";
 import {
-  Swords, Crosshair, Activity, AlertTriangle, Check, ChevronDown, CircleHelp, Gamepad2, Gauge,
+  Swords, Activity, AlertTriangle, Check, ChevronDown, CircleHelp, Gamepad2, Gauge,
   Moon, Network, Radio, Settings, ShieldCheck, Sun, Wifi, Zap, Clock3,
   ChartNoAxesCombined, UserRound, RefreshCw, Power
 } from "lucide-react";
 import { useNoLagStore, selectedGameDetails } from "./store/useNoLagStore";
-import type { GameId } from "./types";
 import { discoverGames, isNativeApp, sendServiceCommand } from "./service/serviceBridge";
 import type { DetectedGame } from "./service/serviceBridge";
 
 const nav = [
-  { id: "games", label: "Games", icon: Gamepad2 },
+  { id: "games", label: "League", icon: Gamepad2 },
   { id: "live", label: "Live", icon: Activity },
   { id: "night-report", label: "Night report", icon: ChartNoAxesCombined },
   { id: "diagnostics", label: "Diagnostics", icon: Gauge },
@@ -24,9 +23,10 @@ const nav = [
 
 function App() {
   const {
-    selectedGame, selectedRegion, routeMode, routes, connected, page, language, theme,
-    selectGame, setRegion, setRouteMode, setPage, setLanguage, toggleTheme, connect, disconnect, retest
+    selectedRegion, routeMode, routes, connected, page, language, theme,
+    setRegion, setRouteMode, setPage, setLanguage, toggleTheme, connect, disconnect, retest
   } = useNoLagStore();
+  const selectedGame = "league-of-legends";
   const game = selectedGameDetails(selectedGame);
   const nativeApp = isNativeApp();
   const [notice, setNotice] = useState(() => nativeApp
@@ -35,8 +35,12 @@ function App() {
   const [testing, setTesting] = useState(false);
   const [session, setSession] = useState(initialSession);
   const [controller] = useState(() => createSession(sendServiceCommand, setSession));
-  const serviceStatus = session.status;
+  const serviceStatus = useMemo(() => session.status && ({
+    ...session.status,
+    observedGameDestinations: session.status.observedGameDestinations?.filter(item => item.gameId === selectedGame)
+  }), [session.status]);
   const view = sessionView(session);
+  const isActive = view.routed && serviceStatus?.activeGameId === selectedGame;
   const locked = nativeApp && (view.routed || !!session.pending || testing);
   const regionId = selectedRegion.toLowerCase().replace(/[^a-z0-9]+/g, "-");
   const [lastTest, setLastTest] = useState<Measurement | null>(null);
@@ -70,6 +74,7 @@ function App() {
   <ProbeChart sent={sample.sent} received={sample.received} />
   </>;
   const [detectedGames, setDetectedGames] = useState<DetectedGame[]>([]);
+  const detected = detectedGames.find(entry => entry.gameId === selectedGame);
   const sessionConnected = nativeApp
     ? Boolean(serviceStatus?.trafficRedirected)
     : connected;
@@ -150,15 +155,15 @@ function App() {
         name: "Supported game process",
         ok: detectedGames.length > 0,
         detail: detectedGames.length > 0
-          ? detectedGames.length + " supported game process(es) detected."
-          : "No supported game process was detected in the latest scan."
+          ? detectedGames.length + " League process(es) detected."
+          : "No League process was detected in the latest scan."
       },
       {
         name: "Observed game UDP destinations",
         ok: (serviceStatus?.observedGameDestinations?.length ?? 0) > 0,
         detail: serviceStatus?.observedGameDestinations?.length
           ? serviceStatus.observedGameDestinations.length + " unique game UDP destination(s) observed."
-          : "No game UDP destinations are currently recorded. Start a supported game and reach its live lobby."
+          : "No game UDP destinations are currently recorded. League endpoints appear after game traffic is observed."
       },
       {
         name: "Relay session",
@@ -202,7 +207,7 @@ function App() {
       const games = await discoverGames();
       setDetectedGames(games);
       if (games.length === 0) {
-        setNotice("No supported game process is currently running. Start a game, then scan again.");
+        setNotice("No League match process detected.");
       } else {
         const labels = games.map((item) => `${item.displayName} · ${item.udpEndpoints.length} local UDP endpoints`);
         setNotice(`Detected running game process: ${labels.join("; ")}. These endpoints are local-only; remote game servers are not inferred.`);
@@ -242,7 +247,7 @@ function App() {
       const games = await discoverGames();
       setDetectedGames(games);
       const response = await controller.request({ type: "get_status" });
-      if (response?.ok) setNotice(games.length + " supported game process(es) detected.");
+      if (response?.ok) setNotice(games.length + " League process(es) detected.");
     } catch (error) {
       setNotice(`Diagnostics could not complete: ${String(error)}`);
     }
@@ -305,7 +310,7 @@ function App() {
             ))}
           </nav>
           <div className="sidebar-bottom">
-            <div className="connection-summary"><span className="summary-icon"><Wifi size={15} /></span><div><strong>{nativeApp ? view.label : (sessionConnected ? "Session simulated" : "Not connected")}</strong><small>{nativeApp ? view.detail : (connected ? "VALORANT · Frankfurt" : "Ready for demo")}</small></div></div>
+            <div className="connection-summary"><span className="summary-icon"><Wifi size={15} /></span><div><strong>{nativeApp ? view.label : (sessionConnected ? "Session simulated" : "Not connected")}</strong><small>{nativeApp ? view.detail : (connected ? "League of Legends · Frankfurt" : "Ready for demo")}</small></div></div>
             <div className="profile-row"><div className="avatar">N</div><div><strong>{nativeApp ? "Local profile" : "Local demo"}</strong><small>{nativeApp ? "This PC" : "Mock"}</small></div><ChevronDown size={15} /></div>
           </div>
         </aside>
@@ -321,19 +326,27 @@ function App() {
           </div>
 
           {page === "games" && <section className="page">
-            <div className="page-heading"><div><div className="eyebrow">YOUR LIBRARY</div><h1>{view.routed ? "Active session" : "Choose your game"}</h1><p>{view.routed ? view.detail : "Select a game and test your relay before connecting."}</p></div><button className="subtle-button" onClick={handleScanGames}><RefreshCw size={15} /> Scan games</button></div>
-            <div className="game-grid">
-              {(["league-of-legends", "valorant", "counter-strike-2"] as GameId[]).map((id, index) => {
-                const item = selectedGameDetails(id);
-                const detected = detectedGames.find((entry) => entry.gameId === id);
-                const isActive = view.routed && serviceStatus?.activeGameId === id;
-                const isPresent = nativeApp ? Boolean(detected) : item.installed;
-                return <button key={id} aria-pressed={view.routed ? isActive : selectedGame === id} data-routed={isActive} className={`game-card ${!view.routed && selectedGame === id ? "active" : ""}`} disabled={locked} onClick={() => selectGame(id)} style={{ "--game-accent": item.accent } as CSSProperties}>
-                  <div className={`game-art art-${index}`}><div className="art-orbit" /><div className="art-symbol" aria-hidden="true">{index === 0 ? <Swords/> : index === 1 ? <Crosshair/> : <ShieldCheck/>}</div><span className="art-grid" /></div>
-                  <div className="game-info"><div className="game-title-row"><h3>{item.name}</h3>{isActive ? <span className="status-tag installed"><Radio size={12}/> Routed</span> : isPresent ? <span className="status-tag installed"><Check size={11} /> {nativeApp ? "Running" : "Installed"}</span> : <span className="status-tag">{nativeApp ? "Not running" : "Not detected"}</span>}</div><p>{item.subtitle}</p><div className="game-meta"><span>{nativeApp ? (isActive ? view.region : detected ? detected.processName : "No process detected") : item.lastRegion}</span><span>{nativeApp ? (isActive ? "Active session" : detected ? `${detected.udpEndpoints.length} local UDP endpoints` : "Live scan required") : item.lastResult}</span></div></div>
-                </button>;
-              })}
+            <div className="page-heading">
+              <div><div className="eyebrow">LEAGUE OF LEGENDS</div>
+                <h1>{view.routed ? "Active session" : "Relay setup"}</h1>
+                <p>{view.routed ? view.detail : "Choose the region on your signed session and test the relay before connecting."}</p>
+              </div>
+              <button className="subtle-button" onClick={handleScanGames}><RefreshCw size={15} /> Scan League</button>
             </div>
+            <article className="game-card league" data-routed={isActive} style={{ "--game-accent": game.accent } as CSSProperties}>
+              <div className="game-art"><div className="art-orbit" /><div className="art-symbol" aria-hidden="true"><Swords/></div><span className="art-grid" /></div>
+              <div className="game-info">
+                <div className="game-title-row"><h3>{game.name}</h3>
+                  {isActive ? <span className="status-tag installed"><Radio size={12}/> Routed</span> :
+                    <span className="status-tag">{!nativeApp ? "Preview" : detected ? "Running" : "Not detected"}</span>}
+                </div>
+                <p>{game.subtitle}</p>
+                <div className="game-meta">
+                  <span>{isActive ? view.region : detected?.processName ?? (nativeApp ? "No League match detected" : "Simulated session")}</span>
+                  <span>{isActive ? "Active session" : detected ? detected.udpEndpoints.length + " local UDP endpoints" : "League only"}</span>
+                </div>
+              </div>
+            </article>
             <div className="section-heading"><div><h2>Route overview</h2><p>{nativeApp ? scope : `Example measurements for ${game.name}`}</p></div><span className="simulated-note">{nativeApp ? (stale ? "STALE" : sample ? "LAST TEST" : "NO SAMPLE") : "SIMULATED DATA"}</span></div>
             {nativeApp && <button className="subtle-button compare-button" disabled={locked || view.blocked}
               onClick={() => runRetest(true)}>Compare local relays</button>}
@@ -355,7 +368,7 @@ function App() {
             <div className="page-heading"><div><div className="eyebrow">SESSION MONITOR</div><h1>Live performance</h1><p>{nativeApp ? view.detail : game.name + " · " + selectedRegion + " · simulated session"}</p></div><span className={`connection-pill ${sessionConnected ? "on" : ""}`}><i />{nativeApp ? view.label : sessionConnected ? "Connected (mock)" : "Disconnected"}</span></div>
             <div className="live-hero"><div><span className="eyebrow">ESTIMATED ROUTE PING</span><div className="hero-ping">{nativeApp ? "—" : sessionConnected ? "39" : "--"}<small>ms</small></div><p>{nativeApp ? (sessionConnected ? "Live path measurements are not exposed yet." : "Connect after relay provisioning is available.") : sessionConnected ? "Simulated optimized route" : "Connect to start the mock session"}</p></div>{!nativeApp && <div className="live-comparison"><div><span>NoLag (simulated)</span><strong>39 ms</strong></div><div><span>Direct baseline</span><strong>87 ms</strong></div><div><span>Difference</span><strong className="positive">−48 ms</strong></div></div>}</div>
             <div className="section-heading"><div><h2>{nativeApp ? "Route measurements" : "Active paths"}</h2><p>{nativeApp ? "Live telemetry is not available in this service build." : "Path status is simulated, not measured."}</p></div></div>
-            {nativeApp ? <div className="empty-panel"><Network size={28}/><h2>No live route measurements</h2><p>{sessionConnected ? "Relay tests are disabled during forwarding to avoid interrupting game packets." : "Use Test relay on the Games page to measure the provisioned relay before connecting."}</p></div> : <div className="path-list">{routes.filter((r) => r.kind === "direct" || r.kind === "relay").map((r) => <div className="path-row" key={r.id}><span className={`path-status ${sessionConnected && r.id === "frankfurt" ? "active" : ""}`} /><strong>{r.label}</strong><span>{r.pingMs} ms</span><span>{r.lossPercent}% loss</span><span className="path-state">{sessionConnected && r.id === "frankfurt" ? "Active path" : r.kind === "direct" ? "Baseline" : "Standby"}</span></div>)}</div>}
+            {nativeApp ? <div className="empty-panel"><Network size={28}/><h2>No live route measurements</h2><p>{sessionConnected ? "Relay tests are disabled during forwarding to avoid interrupting game packets." : "Use Test relay on the League page to measure the provisioned relay before connecting."}</p></div> : <div className="path-list">{routes.filter((r) => r.kind === "direct" || r.kind === "relay").map((r) => <div className="path-row" key={r.id}><span className={`path-status ${sessionConnected && r.id === "frankfurt" ? "active" : ""}`} /><strong>{r.label}</strong><span>{r.pingMs} ms</span><span>{r.lossPercent}% loss</span><span className="path-state">{sessionConnected && r.id === "frankfurt" ? "Active path" : r.kind === "direct" ? "Baseline" : "Standby"}</span></div>)}</div>}
             {!nativeApp && <div className="callout"><AlertTriangle size={18}/><div><strong>Demo data only</strong><p>These values are generated locally to preview the experience. They are not evidence of an actual latency improvement.</p></div></div>}
           </section>}
 
@@ -379,7 +392,7 @@ function App() {
                       <span className="diagnostic-state ok">Observed</span>
                     </div>)}
                   </div>
-                : <div className="empty-panel"><Network size={24}/><h2>No game servers observed yet</h2><p>Start a supported game and reach its live lobby. NoLag will list the public UDP destinations detected by its Windows service.</p></div>}
+                : <div className="empty-panel"><Network size={24}/><h2>No game servers observed yet</h2><p>League endpoints appear after game traffic is observed. NoLag will list the public UDP destinations detected by its Windows service.</p></div>}
             </div>}
           </section>}
           {page === "settings" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PREFERENCES</div><h1>Settings</h1><p>Configure how NoLag behaves.</p></div></div><div className="settings-panel"><div className="setting-row"><div><strong>Language</strong><small>Choose the application language.</small></div><select value={language} onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "ar")}><option value="en">English</option><option value="fr">Français</option><option value="ar">العربية</option></select></div><div className="setting-row"><div><strong>Appearance</strong><small>Switch between dark and light themes.</small></div><button className="subtle-button" onClick={toggleTheme}>{theme === "dark" ? <Sun size={15}/> : <Moon size={15}/>} {theme === "dark" ? "Light theme" : "Dark theme"}</button></div><div className="setting-row"><div><strong>Capture backend</strong><small>WinDivert availability is reported by the Windows service. A verified driver package is required before connecting.</small></div><span className="status-tag">{nativeApp ? (serviceStatus?.captureAvailable ? "Available" : "Unavailable") : "Native app only"}</span></div><div className="setting-row"><div><strong>Telemetry</strong><small>Optional anonymous aggregate diagnostics. Off by default.</small></div><span className="status-tag">Off</span></div></div></section>}

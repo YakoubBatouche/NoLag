@@ -158,6 +158,7 @@ mod tests {
     async fn local_endpoint(id: u8) -> (ProvisionedConnection, tokio::net::UdpSocket) {
         let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let mut p = provision();
+        p.game_id = crate::RELEASE_GAME.to_owned();
         p.local_binds = vec!["127.0.0.1:0".parse().unwrap()];
         p.relay_addr = socket.local_addr().unwrap();
         p.session_id = id.into();

@@ -87,5 +87,6 @@ export async function discoverGames(): Promise<DetectedGame[]> {
   if (!isTauri()) {
     throw new Error("Live process discovery is only available in the native Windows app.");
   }
-  return invoke<DetectedGame[]>("discover_games");
+  const games = await invoke<DetectedGame[]>("discover_games");
+  return games.filter(game => game.gameId === "league-of-legends");
 }

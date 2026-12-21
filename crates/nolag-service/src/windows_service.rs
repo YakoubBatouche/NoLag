@@ -84,7 +84,7 @@ impl ServiceRuntime {
         let observed_game_destinations = self.observer.as_ref()
             .and_then(|observer| {
                 observer.packet_flow_registry().lock().ok()
-                    .map(|registry| registry.observed_game_destinations())
+                    .map(|registry| registry.observed_game_destinations().into_iter().filter(|row| row.game_id == crate::RELEASE_GAME).collect::<Vec<_>>())
             })
             .unwrap_or_default();
         let capture_available = flow_observer_active;
@@ -432,6 +432,18 @@ async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime, owner: &A
         return response;
     }
     let request_id = Some(request.request_id);
+
+    // Keep the catalog for future releases. Only League may initiate work here.
+    match &request.command {
+        IpcCommand::Connect { game_id, .. } | IpcCommand::Probe { game_id, .. } |
+        IpcCommand::CompareLocal { game_id, .. } if game_id != crate::RELEASE_GAME => {
+            return runtime_response(request_id, false, status, Some(IpcError {
+                code: "game_unavailable".to_owned(),
+                message: "This version supports League of Legends only.".to_owned(),
+            }));
+        }
+        _ => {}
+    }
 
     match request.command {
         IpcCommand::Ping | IpcCommand::GetStatus => {

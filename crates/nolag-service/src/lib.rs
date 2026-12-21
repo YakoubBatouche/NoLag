@@ -1,3 +1,6 @@
+#[cfg(windows)]
+pub(crate) const RELEASE_GAME: &str = "league-of-legends";
+
 pub mod client;
 pub mod flow_tracking;
 pub mod windivert_flow;

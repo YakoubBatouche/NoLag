@@ -121,7 +121,7 @@ pub fn discover_supported_games() -> Result<Vec<DetectedGame>, GameDiscoveryErro
         let name = OsString::from_wide(&process_entry.szExeFile[..name_end])
             .to_string_lossy()
             .into_owned();
-        if supported_game_for_process(&name).is_some() {
+        if supported_game_for_process(&name).is_some_and(|game| game.id == crate::RELEASE_GAME) {
             process_names.insert(process_entry.th32ProcessID, name);
         }
         has_process = unsafe { Process32NextW(snapshot, &mut process_entry) } != 0;

@@ -1,6 +1,6 @@
 # Local comparison checkpoint
 
-Games > Compare local relays sends only game and region IDs. The Windows service reads two dedicated signed provision JSON values, LocalProbeAJson and LocalProbeBJson, from the existing protected NoLag machine key. The coordinator public key must verify both. The normal game provision stays separate. No importer for the pair is included yet.
+League > Compare local relays sends only game and region IDs. The Windows service reads two dedicated signed provision JSON values, LocalProbeAJson and LocalProbeBJson, from the existing protected NoLag machine key. The coordinator public key must verify both. The normal game provision stays separate. No importer for the pair is included yet.
 
 An operator fixture must supply two separate relay processes on 127.0.0.1 with distinct ports, session IDs and PSKs for the same game and region. Each measurement uses a new authenticated tunnel with its own loopback socket. A single relay with multiple ports cannot be distinguished by address alone. No endpoint is inferred from a city label.
 

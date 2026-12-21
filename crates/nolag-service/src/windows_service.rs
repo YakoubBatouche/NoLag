@@ -1,4 +1,4 @@
-use crate::protocol::{handle_request, MAX_IPC_LINE_BYTES};
+use crate::protocol::{handle_request, IpcCommand, IpcError, IpcRequest, IpcResponse, ServiceStatus, IPC_PROTOCOL_VERSION, MAX_IPC_LINE_BYTES};
 use std::ffi::{c_void, OsStr, OsString};
 use std::io;
 use std::mem::size_of;
@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{PipeMode, NamedPipeServer, ServerOptions};
 use tokio::sync::mpsc;
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio::time::timeout;
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
@@ -23,6 +23,10 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use winreg::enums::HKEY_LOCAL_MACHINE;
 use winreg::RegKey;
+use nolag_crypto::provision::SignedSessionProvision;
+use nolag_proto::RouteMode;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const SERVICE_NAME: &str = "NoLagNetworkService";
 const PIPE_NAME: &str = r"\\.\pipe\NoLag.Control.v1";
@@ -36,6 +40,263 @@ const IPC_READ_TIMEOUT: Duration = Duration::from_secs(5);
 struct FlowObserverStatus {
     active: bool,
     message: String,
+}
+
+
+struct ServiceRuntime {
+    observer: Option<Arc<crate::windivert_observer::WinDivertFlowObserver>>,
+    observer_status: FlowObserverStatus,
+    connect_lock: AsyncMutex<()>,
+    active_connection: AsyncMutex<Option<crate::connection::windows::ActiveConnection>>,
+}
+
+impl ServiceRuntime {
+    fn new(
+        observer: Option<Arc<crate::windivert_observer::WinDivertFlowObserver>>,
+        observer_status: FlowObserverStatus,
+    ) -> Self {
+        Self {
+            observer,
+            observer_status,
+            connect_lock: AsyncMutex::new(()),
+            active_connection: AsyncMutex::new(None),
+        }
+    }
+
+    async fn status(&self) -> ServiceStatus {
+        let active = self.active_connection.lock().await;
+        let redirected = active.is_some();
+        let (game_id, region_id) = active.as_ref()
+            .map(|connection| (Some(connection.game_id.clone()), Some(connection.region_id.clone())))
+            .unwrap_or((None, None));
+        let capture_available = self.observer.is_some();
+        let message = if redirected {
+            format!(
+                "Game traffic for {} is being redirected through the authenticated NoLag relay in {}.",
+                game_id.as_deref().unwrap_or("the selected game"),
+                region_id.as_deref().unwrap_or("the selected region")
+            )
+        } else if capture_available {
+            "WinDivert is available. No game traffic is currently being redirected.".to_owned()
+        } else {
+            "The Windows packet-capture backend is unavailable. No game traffic is being redirected.".to_owned()
+        };
+
+        ServiceStatus {
+            service_version: crate::protocol::SERVICE_VERSION.to_owned(),
+            service_state: if redirected { "connected" } else { "ready" }.to_owned(),
+            capture_backend: if capture_available { "WinDivert".to_owned() } else { "unavailable".to_owned() },
+            capture_available,
+            traffic_redirected: redirected,
+            flow_observer_active: self.observer_status.active,
+            flow_observer_message: self.observer_status.message.clone(),
+            active_game_id: game_id,
+            active_region_id: region_id,
+            message,
+        }
+    }
+
+    async fn disconnect(&self) {
+        let _connect_guard = self.connect_lock.lock().await;
+        let mut active = self.active_connection.lock().await;
+        if let Some(mut connection) = active.take() {
+            connection.stop();
+        }
+    }
+
+    async fn connect(
+        &self,
+        game_id: &str,
+        region_id: &str,
+        routing_mode: &str,
+    ) -> Result<(), (String, String)> {
+        let _connect_guard = self.connect_lock.lock().await;
+        if self.active_connection.lock().await.is_some() {
+            return Err((
+                "already_connected".to_owned(),
+                "A NoLag session is already active. Disconnect it before selecting another game or region.".to_owned(),
+            ));
+        }
+
+        let observer = self.observer.as_ref().ok_or_else(|| (
+            "capture_backend_unavailable".to_owned(),
+            "The verified WinDivert runtime is not installed or could not be loaded. No Windows traffic filters were changed.".to_owned(),
+        ))?;
+
+        let (signed, public_key) = load_signed_session_provision().map_err(|message| (
+            "provisioning_unavailable".to_owned(),
+            message,
+        ))?;
+
+        if signed.claims.game_id != game_id || signed.claims.region_id != region_id {
+            return Err((
+                "provision_selection_mismatch".to_owned(),
+                "The installed signed session provision does not match the selected game and region. Refresh the session provision before connecting.".to_owned(),
+            ));
+        }
+
+        let route_mode = match routing_mode {
+            "smart" => RouteMode::Smart,
+            "single_best" => RouteMode::SingleBest,
+            "always_multipath" => RouteMode::AlwaysMultipath,
+            // The current desktop IPC does not include a path selector. For manual
+            // mode, choose the only provisioned path (path 0) rather than guessing
+            // between multiple interfaces.
+            "manual" if signed.claims.max_paths == 1 => RouteMode::Manual,
+            "manual" => return Err((
+                "manual_path_selection_required".to_owned(),
+                "Manual routing needs an explicit path selection. Choose Smart or Single Best until the path selector is available.".to_owned(),
+            )),
+            _ => return Err((
+                "invalid_routing_mode".to_owned(),
+                "The selected routing mode is not supported by this service version.".to_owned(),
+            )),
+        };
+        let manual_path_id = if route_mode == RouteMode::Manual { Some(0) } else { None };
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| (
+                "system_clock_invalid".to_owned(),
+                "Windows system time is earlier than the Unix epoch; a signed relay session cannot be validated.".to_owned(),
+            ))?
+            .as_secs();
+
+        // A single wildcard bind lets Windows choose the active interface. Additional
+        // paths are intentionally disabled until the UI exposes an explicit interface
+        // selection and the user can verify each path.
+        let local_binds = vec!["0.0.0.0:0".parse().expect("valid wildcard UDP bind")];
+        let provision = crate::connection::ProvisionedConnection::from_signed(
+            signed,
+            &public_key,
+            now_unix,
+            local_binds,
+            route_mode,
+            manual_path_id,
+        ).map_err(|error| (
+            "invalid_session_provision".to_owned(),
+            format!("The signed relay session could not be validated: {error}"),
+        ))?;
+
+        let connection = crate::connection::windows::connect(
+            observer,
+            provision,
+            Duration::from_secs(3),
+            Duration::from_secs(30),
+        ).await.map_err(|error| (
+            "connection_failed".to_owned(),
+            format!("NoLag could not establish the authenticated game route: {error}. Normal Windows routing remains in place."),
+        ))?;
+
+        let mut active = self.active_connection.lock().await;
+        *active = Some(connection);
+        Ok(())
+    }
+}
+
+fn load_signed_session_provision() -> Result<(SignedSessionProvision, [u8; 32]), String> {
+    const PUBLIC_KEY_VALUE: &str = "CoordinatorPublicKey";
+    const PROVISION_VALUE: &str = "SignedSessionProvisionJson";
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let key = hklm.open_subkey(REGISTRY_KEY).map_err(|_| {
+        "No signed relay session is installed. Configure HKLM\\SOFTWARE\\NoLag with a coordinator public key and a fresh signed session provision.".to_owned()
+    })?;
+    let public_key_hex: String = key.get_value(PUBLIC_KEY_VALUE).map_err(|_| {
+        "The coordinator verification key is missing from HKLM\\SOFTWARE\\NoLag\\CoordinatorPublicKey.".to_owned()
+    })?;
+    let provision_json: String = key.get_value(PROVISION_VALUE).map_err(|_| {
+        "The signed relay session is missing from HKLM\\SOFTWARE\\NoLag\\SignedSessionProvisionJson.".to_owned()
+    })?;
+
+    let public_key_hex = public_key_hex.trim();
+    if public_key_hex.len() != 64 || !public_key_hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("CoordinatorPublicKey must be exactly 64 hexadecimal characters (32 bytes).".to_owned());
+    }
+    if provision_json.len() > MAX_IPC_LINE_BYTES {
+        return Err("The signed session provision exceeds the supported 16 KiB limit.".to_owned());
+    }
+
+    let mut public_key = [0_u8; 32];
+    for (index, pair) in public_key_hex.as_bytes().chunks_exact(2).enumerate() {
+        let pair = std::str::from_utf8(pair).map_err(|_| "CoordinatorPublicKey is not valid hexadecimal.".to_owned())?;
+        public_key[index] = u8::from_str_radix(pair, 16)
+            .map_err(|_| "CoordinatorPublicKey is not valid hexadecimal.".to_owned())?;
+    }
+    let signed: SignedSessionProvision = serde_json::from_str(&provision_json)
+        .map_err(|_| "SignedSessionProvisionJson is not valid NoLag signed-provision JSON.".to_owned())?;
+    Ok((signed, public_key))
+}
+
+fn valid_runtime_request_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn runtime_response(
+    request_id: Option<String>,
+    ok: bool,
+    status: ServiceStatus,
+    error: Option<IpcError>,
+) -> IpcResponse {
+    IpcResponse {
+        protocol_version: IPC_PROTOCOL_VERSION,
+        request_id,
+        ok,
+        status,
+        error,
+    }
+}
+
+async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime) -> IpcResponse {
+    let request: IpcRequest = match serde_json::from_slice(line) {
+        Ok(request) => request,
+        Err(_) => {
+            let mut response = handle_request(line);
+            response.status = runtime.status().await;
+            return response;
+        }
+    };
+    let status = runtime.status().await;
+    if request.protocol_version != IPC_PROTOCOL_VERSION || !valid_runtime_request_id(&request.request_id) {
+        let mut response = handle_request(line);
+        response.status = status;
+        return response;
+    }
+    let request_id = Some(request.request_id);
+
+    match request.command {
+        IpcCommand::Ping | IpcCommand::GetStatus => {
+            runtime_response(request_id, true, status, None)
+        }
+        IpcCommand::Connect { game_id, region_id, routing_mode } => {
+            // Reuse the shared protocol validator for game/region slugs and the
+            // documented routing-mode contract before performing any OS operation.
+            let validated = handle_request(line);
+            if let Some(error) = validated.error {
+                if error.code != "capture_backend_unavailable" {
+                    return runtime_response(request_id, false, status, Some(error));
+                }
+            }
+            match runtime.connect(&game_id, &region_id, &routing_mode).await {
+                Ok(()) => runtime_response(request_id, true, runtime.status().await, None),
+                Err((code, message)) => runtime_response(
+                    request_id,
+                    false,
+                    runtime.status().await,
+                    Some(IpcError { code, message }),
+                ),
+            }
+        }
+        IpcCommand::Disconnect => {
+            runtime.disconnect().await;
+            runtime_response(request_id, true, runtime.status().await, None)
+        }
+        IpcCommand::Probe { .. } => {
+            let mut response = handle_request(line);
+            response.status = status;
+            response
+        }
+    }
 }
 
 windows_service::define_windows_service!(ffi_service_main, service_main);
@@ -105,12 +366,17 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     };
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let service_runtime = Arc::new(ServiceRuntime::new(flow_observer.map(Arc::new), observer_status));
+    let async_runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
-    let result = runtime.block_on(serve_named_pipe(stop_rx, observer_status));
-    drop(flow_observer);
+    let result = async_runtime.block_on(async {
+        let result = serve_named_pipe(stop_rx, service_runtime.clone()).await;
+        service_runtime.disconnect().await;
+        result
+    });
+    drop(service_runtime);
     let exit_code = if result.is_ok() { 0 } else { 1 };
     status.set_service_status(service_status(ServiceState::Stopped, false, exit_code))?;
     result?;
@@ -186,7 +452,7 @@ fn create_pipe(first_instance: bool) -> io::Result<NamedPipeServer> {
 
 async fn serve_named_pipe(
     mut shutdown: mpsc::UnboundedReceiver<()>,
-    observer_status: FlowObserverStatus,
+    runtime: Arc<ServiceRuntime>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut listening = create_pipe(true)?;
     let permits = std::sync::Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -201,10 +467,10 @@ async fn serve_named_pipe(
                 listening = create_pipe(false)?;
                 match permits.clone().try_acquire_owned() {
                     Ok(permit) => {
-                        let status = observer_status.clone();
+                        let runtime = runtime.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
-                            if let Err(error) = handle_connection(connected_pipe, status).await {
+                            if let Err(error) = handle_connection(connected_pipe, runtime).await {
                                 eprintln!("NoLag IPC request failed: {error}");
                             }
                         });
@@ -223,7 +489,7 @@ async fn serve_named_pipe(
 
 async fn handle_connection(
     mut pipe: NamedPipeServer,
-    observer_status: FlowObserverStatus,
+    runtime: Arc<ServiceRuntime>,
 ) -> io::Result<()> {
     let mut line = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 2048];
@@ -266,20 +532,13 @@ async fn handle_connection(
         return Ok(());
     }
 
-    let mut response = handle_request(&line);
-    response.status.flow_observer_active = observer_status.active;
-    response.status.flow_observer_message = observer_status.message.clone();
-    if observer_status.active {
-        response.status.message = observer_status.message.clone();
-    }
+    let mut response = handle_runtime_request(&line, &runtime).await;
 
     let mut bytes = serde_json::to_vec(&response).unwrap_or_else(|_| {
         br#"{"protocolVersion":1,"requestId":null,"ok":false,"status":{"serviceVersion":"0.1.0","serviceState":"error","captureBackend":"unavailable","captureAvailable":false,"trafficRedirected":false,"flowObserverActive":false,"flowObserverMessage":"The service could not serialize its response.","activeGameId":null,"activeRegionId":null,"message":"The service could not serialize its response."},"error":{"code":"serialization_error","message":"The service could not serialize its response."}}"#.to_vec()
     });
     if bytes.len() > MAX_IPC_LINE_BYTES {
-        response = handle_request(b"{}");
-        response.status.flow_observer_active = observer_status.active;
-        response.status.flow_observer_message = observer_status.message.clone();
+        response = handle_runtime_request(b"{}", &runtime).await;
         bytes = serde_json::to_vec(&response).unwrap_or_default();
     }
     bytes.push(b'\n');

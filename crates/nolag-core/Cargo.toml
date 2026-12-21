@@ -8,3 +8,4 @@ license.workspace = true
 nolag-proto = { path = "../nolag-proto" }
 serde.workspace = true
 thiserror.workspace = true
+x25519-dalek.workspace = true

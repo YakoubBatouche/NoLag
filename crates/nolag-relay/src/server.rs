@@ -1,5 +1,5 @@
-use crate::crypto::{open, seal, CryptoError, Direction};
-use crate::handshake::{HandshakeServer, HELLO_INIT_LEN};
+use nolag_crypto::crypto::{open, seal, CryptoError, Direction};
+use nolag_crypto::handshake::{HandshakeServer, HELLO_INIT_LEN};
 use crate::policy::RelayPolicy;
 use axum::{extract::State, http::StatusCode, routing::get, Router};
 use nolag_proto::{PacketKind, ReplayWindow, TunnelHeader, HEADER_LEN, PROTOCOL_VERSION};
@@ -345,20 +345,30 @@ impl RelayServer {
                 }
             };
 
-        // Only after successful AEAD verification may a packet update a path address.
-        session.paths.write().await.insert(authenticated_header.path_id, peer);
-        session.touch();
-
+        // Check replay before learning a new endpoint. Existing path IDs cannot silently
+        // migrate to another UDP peer; an added interface must use a fresh authenticated ID.
         let accepted = session.replay.lock().await.accept(authenticated_header.sequence);
         if !accepted {
             self.metrics.dropped_replay.fetch_add(1, Ordering::Relaxed);
             return Ok(());
         }
+        {
+            let mut paths = session.paths.write().await;
+            if paths.get(&authenticated_header.path_id).is_some_and(|existing| *existing != peer) {
+                self.metrics.dropped_policy.fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            }
+            paths.insert(authenticated_header.path_id, peer);
+        }
+        session.touch();
 
         match authenticated_header.kind {
             PacketKind::Probe => {
                 let mut reply_header = authenticated_header;
                 reply_header.kind = PacketKind::ProbeReply;
+                // Server-to-client sequence space is independent from client probes and
+                // shared with game replies so a ChaCha20-Poly1305 nonce is never reused.
+                reply_header.sequence = session.next_tx_sequence.fetch_add(1, Ordering::Relaxed);
                 let reply = seal(&session.key, &reply_header, &payload, Direction::RelayToClient)?;
                 self.socket.send_to(&reply, peer).await?;
                 Ok(())

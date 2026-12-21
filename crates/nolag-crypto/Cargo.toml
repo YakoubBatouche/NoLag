@@ -1,0 +1,16 @@
+[package]
+name = "nolag-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chacha20poly1305.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+nolag-proto = { path = "../nolag-proto" }
+rand.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+x25519-dalek.workspace = true

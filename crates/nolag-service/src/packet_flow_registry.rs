@@ -94,6 +94,12 @@ impl PacketFlowRegistry {
 
     pub fn selected_game_id(&self) -> Option<&str> { self.selected_game_id.as_deref() }
 
+    /// True when the latest Windows process snapshot contains this PID as a supported game.
+    pub fn contains_process(&self, process_id: u32) -> bool {
+        self.processes.contains_key(&process_id)
+    }
+
+
     pub fn apply_flow_event(
         &mut self,
         event: &DecodedFlowEvent,
@@ -306,6 +312,20 @@ mod tests {
 
     fn parsed(packet: &[u8]) -> crate::packet_codec::ParsedUdpDatagram<'_> {
         parse_udp_datagram(packet).unwrap().unwrap()
+    }
+
+    #[test]
+    fn process_snapshot_lookup_tracks_only_supported_nonzero_pids() {
+        let mut registry = PacketFlowRegistry::default();
+        assert!(!registry.contains_process(10));
+        registry.set_process_snapshot(vec![
+            identity(10, "valorant", "VALORANT-Win64-Shipping.exe"),
+            identity(0, "valorant", "VALORANT-Win64-Shipping.exe"),
+        ]);
+        assert!(registry.contains_process(10));
+        assert!(!registry.contains_process(0));
+        registry.set_process_snapshot(vec![]);
+        assert!(!registry.contains_process(10));
     }
 
     #[test]

@@ -21,7 +21,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 use thiserror::Error;
 use windows_sys::Win32::Foundation::{GetLastError, HWND};
@@ -440,6 +440,10 @@ fn receive_flow_events(
     let handle = handle_value as *mut c_void;
     // Ten u64 words provide 8-byte alignment for the native 80-byte address record.
     let mut address = [0_u64; WINDIVERT_ADDRESS_SIZE / 8];
+    // A new game's first UDP flow event can arrive between the five-second process
+    // snapshots. Refresh on an unknown PID, but rate-limit scans to avoid turning
+    // arbitrary background UDP activity into repeated process-table enumeration.
+    let mut last_unknown_pid_refresh = Instant::now() - Duration::from_secs(2);
     while !stop.load(Ordering::Acquire) {
         let received = unsafe {
             (api.recv)(
@@ -470,10 +474,23 @@ fn receive_flow_events(
         };
         match decode_flow_event(bytes) {
             Ok(Some(event)) => {
-                if let Ok(mut tracker) = tracker.lock() {
-                    if let Err(error) = tracker.apply_flow_event(
+                let known_process = tracker
+                    .lock()
+                    .map(|registry| registry.contains_process(event.process_id))
+                    .unwrap_or(false);
+                if !known_process
+                    && last_unknown_pid_refresh.elapsed() >= Duration::from_secs(1)
+                {
+                    if let Err(error) = refresh_process_snapshot(&tracker) {
+                        eprintln!("NoLag could not refresh supported game PIDs for a new FLOW event: {error}");
+                    }
+                    last_unknown_pid_refresh = Instant::now();
+                }
+
+                if let Ok(mut registry) = tracker.lock() {
+                    if let Err(error) = registry.apply_flow_event(
                         &event,
-                        std::time::Instant::now(),
+                        Instant::now(),
                     ) {
                         eprintln!("NoLag rejected game UDP flow event: {error}");
                     }

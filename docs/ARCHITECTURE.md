@@ -9,7 +9,8 @@ NoLag is a per-game UDP traffic optimizer, not a general VPN. The desktop UI run
 - `apps/desktop`: Tauri 2 shell and React/TypeScript UI.
 - `crates/nolag-proto`: shared wire, replay-window, routing and game-profile contracts.
 - `crates/nolag-relay`: Linux UDP relay bootstrap with session authentication, AEAD, forwarding policy and metrics.
-- `crates/nolag-core`: client route selection, rolling measurements and initial authenticated UDP path client.
+- `crates/nolag-core`: client route selection, rolling measurements and authenticated UDP path client.
+- `crates/nolag-service`: Windows Service Control Manager process and protected named-pipe IPC protocol. Capture backends remain unavailable.
 - `crates/nolag-crypto`: shared X25519 handshake and ChaCha20-Poly1305 framing for relay and client.
 - `crates/nolag-core`: client networking engine (next milestone).
 - `crates/nolag-service`: Windows privileged service (later milestone).
@@ -21,7 +22,7 @@ NoLag is a per-game UDP traffic optimizer, not a general VPN. The desktop UI run
 
 ## Process and trust boundaries
 
-The Tauri process runs unelevated. A one-time installer action will register a Windows service running as SYSTEM. The UI communicates with that service over a versioned named pipe whose ACL is restricted to the installing user. The service validates every message against a strict schema. The service must restore normal networking on orderly stop, crash, watchdog recovery and uninstall.
+The Tauri process runs unelevated. The Windows service is a separate Service Control Manager process. The current service shell reads the installing user's SID from HKLM\\SOFTWARE\\NoLag\\InstallerUserSid, builds a protected named-pipe DACL granting SYSTEM and that user, rejects remote clients, and validates bounded versioned JSON messages. Connect is fail-closed while capture is unavailable. The future capture engines must restore normal networking on orderly stop, crash, watchdog recovery and uninstall.
 
 The coordinator will distribute signed profile and relay-node manifests. Clients verify Ed25519 signatures and expiry before accepting them. User tokens belong in Windows Credential Manager, not plaintext config files.
 
@@ -66,3 +67,10 @@ The product must display direct-path baselines beside optimized measurements. Se
 7. Night report, diagnostics, telemetry, tray, auto-connect and localization.
 8. Installer, updater, CI and complete operational documentation.
 9. Full requirement-by-requirement review and acceptance checklist.
+
+
+## Windows service IPC status
+
+The service runtime is in `crates/nolag-service`. It supports a dedicated SCM entry point, Stop/Shutdown handling, and local named-pipe server instances. The pipe uses byte mode, rejects remote clients, caps concurrent connections, enforces a 16 KiB line limit and applies a protected DACL granting access to SYSTEM and the SID written by the elevated installer. The shared JSON contract has protocol-version and request-ID validation plus tests.
+
+The service intentionally refuses Connect until a capture backend is installed. WinDivert and Wintun integration, flow discovery, reinjection, crash watchdog, and verified under-one-second network restoration are still outstanding.

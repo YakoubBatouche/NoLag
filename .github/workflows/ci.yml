@@ -32,6 +32,15 @@ jobs:
       - run: pnpm --filter @nolag/desktop typecheck
       - run: pnpm --filter @nolag/desktop build
 
+  windows-service:
+    name: Windows service compile and protocol tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+
   python-tools:
     name: Network tools tests
     runs-on: ubuntu-latest

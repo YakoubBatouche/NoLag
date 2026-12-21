@@ -27,3 +27,26 @@ To compare your ISP path to a VPS, run the echo process described in `tools/prob
 ## Deterministic simulator
 
 Run `python -m unittest discover -s tools -t . -v` to exercise the synthetic loss, multipath and failover scenarios. These tests do not use the live network.
+
+
+## Windows service IPC development milestone
+
+The service binary is a Windows-only program under `crates/nolag-service`. Its named pipe ACL expects the elevated installer to write the installing user's SID to `HKLM\\SOFTWARE\\NoLag`, value `InstallerUserSid` (REG_SZ). For a local developer installation, run the following from an elevated PowerShell opened as the same user that will run the desktop app:
+
+```powershell
+$sid = ((whoami /user /fo csv /nh) | ConvertFrom-Csv).SID
+New-Item -Path 'HKLM:\\SOFTWARE\\NoLag' -Force | Out-Null
+New-ItemProperty -Path 'HKLM:\\SOFTWARE\\NoLag' -Name 'InstallerUserSid' -PropertyType String -Value $sid -Force | Out-Null
+```
+
+Keep that registry key writable only by SYSTEM and Administrators. Do not grant standard Users write access. For a local SCM test after a Windows build, from an elevated PowerShell:
+
+```powershell
+sc.exe create NoLagNetworkService binPath= '"C:\\Program Files\\NoLag\\nolag-service.exe"' start= demand obj= LocalSystem
+sc.exe start NoLagNetworkService
+sc.exe query NoLagNetworkService
+sc.exe stop NoLagNetworkService
+sc.exe delete NoLagNetworkService
+```
+
+The SCM registration above is a development procedure, not a signed product installer. The service currently returns `capture_backend_unavailable` for Connect and never changes routes or diverts traffic. Do not test it as a working game optimizer yet.

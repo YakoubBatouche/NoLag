@@ -5,6 +5,7 @@ members = [
   "crates/nolag-core",
   "crates/nolag-crypto",
   "crates/nolag-relay",
+  "crates/nolag-service",
 ]
 
 [workspace.package]

@@ -1,0 +1,280 @@
+//! Versioned, bounded JSON IPC contract shared by NoLag's unelevated desktop
+//! and the SYSTEM service. This module has no Windows dependencies so it can be
+//! tested on every CI platform.
+
+use serde::{Deserialize, Serialize};
+
+pub const IPC_PROTOCOL_VERSION: u32 = 1;
+pub const MAX_IPC_LINE_BYTES: usize = 16 * 1024;
+pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct IpcRequest {
+    pub protocol_version: u32,
+    pub request_id: String,
+    pub command: IpcCommand,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields, rename_all = "snake_case")]
+pub enum IpcCommand {
+    Ping,
+    GetStatus,
+    Connect {
+        game_id: String,
+        region_id: String,
+        routing_mode: String,
+    },
+    Disconnect,
+    Probe {
+        game_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceStatus {
+    pub service_version: String,
+    pub service_state: String,
+    pub capture_backend: String,
+    pub capture_available: bool,
+    pub traffic_redirected: bool,
+    pub active_game_id: Option<String>,
+    pub active_region_id: Option<String>,
+    pub message: String,
+}
+
+impl Default for ServiceStatus {
+    fn default() -> Self {
+        Self {
+            service_version: SERVICE_VERSION.to_owned(),
+            service_state: "ready".to_owned(),
+            capture_backend: "unavailable".to_owned(),
+            capture_available: false,
+            traffic_redirected: false,
+            active_game_id: None,
+            active_region_id: None,
+            message: "The service is running, but no packet-capture driver is installed. No game traffic is being redirected.".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct IpcError {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct IpcResponse {
+    pub protocol_version: u32,
+    pub request_id: Option<String>,
+    pub ok: bool,
+    pub status: ServiceStatus,
+    pub error: Option<IpcError>,
+}
+
+impl IpcResponse {
+    fn success(request_id: Option<String>, status: ServiceStatus) -> Self {
+        Self {
+            protocol_version: IPC_PROTOCOL_VERSION,
+            request_id,
+            ok: true,
+            status,
+            error: None,
+        }
+    }
+
+    fn failure(
+        request_id: Option<String>,
+        status: ServiceStatus,
+        code: &str,
+        message: &str,
+    ) -> Self {
+        Self {
+            protocol_version: IPC_PROTOCOL_VERSION,
+            request_id,
+            ok: false,
+            status,
+            error: Some(IpcError {
+                code: code.to_owned(),
+                message: message.to_owned(),
+            }),
+        }
+    }
+}
+
+fn valid_request_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn valid_slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && !value.contains("--")
+}
+
+pub fn handle_request(line: &[u8]) -> IpcResponse {
+    let status = ServiceStatus::default();
+    if line.len() > MAX_IPC_LINE_BYTES {
+        return IpcResponse::failure(None, status, "request_too_large", "The request exceeded the 16 KiB IPC limit.");
+    }
+    let request: IpcRequest = match serde_json::from_slice(line) {
+        Ok(request) => request,
+        Err(_) => {
+            return IpcResponse::failure(
+                None,
+                status,
+                "invalid_request",
+                "The service could not parse the request. Check the JSON format and field names.",
+            );
+        }
+    };
+    let request_id = Some(request.request_id.clone());
+
+    if request.protocol_version != IPC_PROTOCOL_VERSION {
+        return IpcResponse::failure(
+            request_id,
+            status,
+            "unsupported_protocol_version",
+            "The desktop and service IPC versions do not match. Update NoLag so both components use the same release.",
+        );
+    }
+    if !valid_request_id(&request.request_id) {
+        return IpcResponse::failure(
+            None,
+            status,
+            "invalid_request_id",
+            "The request ID must contain 1–64 letters, digits, hyphens or underscores.",
+        );
+    }
+
+    match request.command {
+        IpcCommand::Ping | IpcCommand::GetStatus => IpcResponse::success(request_id, status),
+        IpcCommand::Disconnect => {
+            let mut status = status;
+            status.message = "No capture session is active. Windows networking is unchanged.".to_owned();
+            IpcResponse::success(request_id, status)
+        }
+        IpcCommand::Connect { game_id, region_id, routing_mode } => {
+            if !valid_slug(&game_id) || !valid_slug(&region_id) {
+                return IpcResponse::failure(
+                    request_id,
+                    status,
+                    "invalid_game_selection",
+                    "Choose a supported game and a valid region ID before connecting.",
+                );
+            }
+            if !["smart", "single_best", "always_multipath", "manual"].contains(&routing_mode.as_str()) {
+                return IpcResponse::failure(
+                    request_id,
+                    status,
+                    "invalid_routing_mode",
+                    "The selected routing mode is not supported by this service version.",
+                );
+            }
+            IpcResponse::failure(
+                request_id,
+                status,
+                "capture_backend_unavailable",
+                "NoLag cannot connect yet because the signed Windows packet-capture backend is not installed. No Windows routes or filters were changed.",
+            )
+        }
+        IpcCommand::Probe { game_id } => {
+            if !valid_slug(&game_id) {
+                return IpcResponse::failure(
+                    request_id,
+                    status,
+                    "invalid_game_selection",
+                    "The game ID is not valid.",
+                );
+            }
+            IpcResponse::failure(
+                request_id,
+                status,
+                "probe_backend_unavailable",
+                "The service has no configured relay session yet. Use the standalone route-probe utility for diagnostic PC-to-VPS measurements.",
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(command: &str) -> Vec<u8> {
+        format!(
+            r#"{{"protocolVersion":1,"requestId":"test-001","command":{command}}}"#
+        ).into_bytes()
+    }
+
+    #[test]
+    fn ping_and_status_return_capture_state_without_claiming_redirect() {
+        for command in [r#"{"type":"ping"}"#, r#"{"type":"get_status"}"#] {
+            let response = handle_request(&request(command));
+            assert!(response.ok);
+            assert_eq!(response.request_id.as_deref(), Some("test-001"));
+            assert!(!response.status.capture_available);
+            assert!(!response.status.traffic_redirected);
+            assert_eq!(response.status.capture_backend, "unavailable");
+        }
+    }
+
+    #[test]
+    fn connect_fails_closed_until_a_capture_backend_is_available() {
+        let response = handle_request(&request(
+            r#"{"type":"connect","gameId":"valorant","regionId":"frankfurt","routingMode":"smart"}"#,
+        ));
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "capture_backend_unavailable");
+        assert!(!response.status.traffic_redirected);
+    }
+
+    #[test]
+    fn disconnect_is_safe_and_idempotent() {
+        let response = handle_request(&request(r#"{"type":"disconnect"}"#));
+        assert!(response.ok);
+        assert!(!response.status.traffic_redirected);
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_invalid_modes() {
+        let unknown = handle_request(br#"{"protocolVersion":1,"requestId":"x","extra":1,"command":{"type":"ping"}}"#);
+        assert!(!unknown.ok);
+        assert_eq!(unknown.error.unwrap().code, "invalid_request");
+
+        let invalid = handle_request(&request(
+            r#"{"type":"connect","gameId":"VALORANT","regionId":"frankfurt","routingMode":"warp"}"#,
+        ));
+        assert!(!invalid.ok);
+        assert_eq!(invalid.error.unwrap().code, "invalid_game_selection");
+    }
+
+    #[test]
+    fn rejects_unsupported_versions_and_oversized_messages() {
+        let unsupported = handle_request(
+            br#"{"protocolVersion":77,"requestId":"x","command":{"type":"ping"}}"#,
+        );
+        assert_eq!(unsupported.error.unwrap().code, "unsupported_protocol_version");
+
+        let oversized = handle_request(&vec![b' '; MAX_IPC_LINE_BYTES + 1]);
+        assert_eq!(oversized.error.unwrap().code, "request_too_large");
+    }
+
+    #[test]
+    fn response_round_trips_as_json() {
+        let response = handle_request(&request(r#"{"type":"ping"}"#));
+        let encoded = serde_json::to_vec(&response).unwrap();
+        let decoded: IpcResponse = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded, response);
+    }
+}

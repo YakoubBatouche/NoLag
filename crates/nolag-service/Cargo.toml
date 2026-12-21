@@ -13,9 +13,12 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
-[target.'cfg(windows)'.dependencies]
+anyhow.workspace = true
+tokio.workspace = true
 nolag-core = { path = "../nolag-core" }
 nolag-crypto = { path = "../nolag-crypto" }
+
+[target.'cfg(windows)'.dependencies]
 nolag-proto = { path = "../nolag-proto" }
 zeroize.workspace = true
 sha2.workspace = true
@@ -31,5 +34,4 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Security_WinTrust"
 ] }
 winreg = "0.56"
-tokio.workspace = true
 libloading = "0.8.9"

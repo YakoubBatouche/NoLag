@@ -2,7 +2,7 @@
 //! It owns the UDP source, both relays, every credential and the echo endpoint.
 use super::*;
 use ed25519_dalek::SigningKey;
-use nolag_core::TunnelSession;
+use nolag_service::handover::LeagueRoutes;
 use nolag_crypto::provision::{
     verify_league_loopback_pair, SessionProvisionClaims, SESSION_PROVISION_VERSION,
 };
@@ -10,7 +10,6 @@ use rand::{rngs::OsRng, RngCore};
 use tokio::time::timeout;
 
 const WAIT: Duration = Duration::from_secs(2);
-const MAX_AGE: Duration = Duration::from_secs(30);
 const FLOW: u32 = 71;
 
 fn local() -> SocketAddr {
@@ -33,12 +32,6 @@ struct Fixture {
     relays: [Arc<RelayServer>; 2],
     pair: [SignedSessionProvision; 2],
     pin: [u8; 32],
-}
-
-struct Candidate {
-    slot: usize,
-    session: TunnelSession,
-    valid_until: Instant,
 }
 
 impl Fixture {
@@ -87,41 +80,21 @@ impl Fixture {
         Self { echo, source, relays, pair, pin }
     }
 
-    // Prepare on a separate session. Neither failed authentication nor a dropped
-    // future can mutate the slot used by the running sender.
-    async fn prepare(&self, slot: usize) -> anyhow::Result<Candidate> {
-        verify_league_loopback_pair(&self.pair, &self.pin, now())?;
-        let provision = &self.pair[slot];
-        let valid_until = Instant::now() + MAX_AGE;
-        let mut session = TunnelSession::connect(
-            local(), provision.claims.relay_addr, provision.claims.session_id,
-            provision.psk(), 0, WAIT,
-        ).await?;
-        let stats = session.startup_sample(0).await?;
-        anyhow::ensure!((stats.sent, stats.received) == (5, 5));
-        Ok(Candidate { slot, session, valid_until })
-    }
-
-    fn commit(&self, current: &mut Option<Candidate>, next: Candidate) -> anyhow::Result<()> {
-        verify_league_loopback_pair(&self.pair, &self.pin, now())?;
-        anyhow::ensure!(Instant::now() < next.valid_until, "standby sample expired");
-        *current = Some(next);
-        Ok(())
-    }
-
     fn counters(&self) -> [u64; 2] {
         std::array::from_fn(|i| self.relays[i].metrics.forwarded_game_packets.load(Ordering::Relaxed))
     }
 
     // Derive the route from the echo peer and the actual relay flow table.
     // The payload carries only a correlation number, never the expected label.
-    async fn receipt(&self, active: &Option<Candidate>, number: u64) -> &'static str {
+    async fn receipt(&self, routes: &LeagueRoutes<'_>, number: u64) -> &'static str {
+        let lease = routes.lease().await;
+        let active = lease.as_ref();
         let from = self.source.local_addr().unwrap();
         let to = self.echo.local_addr().unwrap();
         let payload = number.to_be_bytes();
         let mut counts = self.counters();
         if let Some(route) = active {
-            assert_eq!(route.session.send_game_packet(
+            assert_eq!(route.session().send_game_packet(
                 FLOW, from.ip(), from.port(), to.ip(), to.port(), &payload, &[0],
             ).await.unwrap(), 1);
         } else {
@@ -133,19 +106,19 @@ impl Fixture {
         assert_eq!(&buf[..len], &payload);
         self.echo.send_to(&buf[..len], peer).await.unwrap();
         let label = if let Some(route) = active {
-            let reply = route.session.recv_game_packet(WAIT).await.unwrap();
+            let reply = route.session().recv_game_packet(WAIT).await.unwrap();
             assert_eq!(reply.payload.as_slice(), &payload);
             assert_eq!(reply.flow_id, FLOW);
             assert_eq!(SocketAddr::new(reply.source_ip, reply.source_port), to);
             assert_eq!(SocketAddr::new(reply.destination_ip, reply.destination_port), from);
-            let id = self.pair[route.slot].claims.session_id;
-            let session = self.relays[route.slot].sessions.read().await[&id].clone();
-            assert_eq!(session.paths.read().await.get(&0).copied(), route.session.local_addr(0));
+            let id = self.pair[route.slot()].claims.session_id;
+            let session = self.relays[route.slot()].sessions.read().await[&id].clone();
+            assert_eq!(session.paths.read().await.get(&0).copied(), route.session().local_addr(0));
             let upstream = session.flows.lock().await[&FLOW].socket.local_addr().unwrap();
             assert_eq!(peer, upstream);
             assert_ne!(peer, from);
-            counts[route.slot] += 1;
-            ["A", "B"][route.slot]
+            counts[route.slot()] += 1;
+            ["A", "B"][route.slot()]
         } else {
             let (n, sender) = timeout(WAIT, self.source.recv_from(&mut buf)).await.unwrap().unwrap();
             assert_eq!(sender, to);
@@ -163,19 +136,47 @@ impl Fixture {
 async fn signed_manual_cutover_preserves_flow_and_restores_direct() {
     let fixture = Fixture::new().await;
     let tasks = fixture.relays.each_ref().map(|server| tokio::spawn(Arc::clone(server).run()));
-    let mut active = None;
-    assert_eq!(fixture.receipt(&active, 1).await, "direct");
-    fixture.commit(&mut active, fixture.prepare(0).await.unwrap()).unwrap();
-    assert_eq!(fixture.receipt(&active, 2).await, "A");
+    assert!(LeagueRoutes::new(&fixture.pair, &fresh_key()).is_err());
+    let routes = LeagueRoutes::new(&fixture.pair, &fixture.pin).unwrap();
+    assert_eq!(routes.active_slot().await, None);
+    assert_eq!(fixture.receipt(&routes, 1).await, "direct");
+    assert_eq!(routes.prepare(0).await.unwrap().commit().await.unwrap(), 0);
+    assert!(routes.prepare(0).await.is_err());
+    assert!(routes.prepare(2).await.is_err());
+    assert_eq!(fixture.receipt(&routes, 2).await, "A");
 
-    let mut stale = fixture.prepare(1).await.unwrap();
-    stale.valid_until = Instant::now();
-    assert!(fixture.commit(&mut active, stale).is_err());
-    assert_eq!(fixture.receipt(&active, 3).await, "A");
+    let stale = routes.prepare(1).await.unwrap();
+    assert!(routes.prepare(1).await.is_err());
+    assert_eq!(routes.active_slot().await, Some(0));
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    assert!(stale.commit().await.is_err());
+    assert_eq!(fixture.receipt(&routes, 3).await, "A");
 
-    let next = fixture.prepare(1).await.unwrap();
-    fixture.commit(&mut active, next).unwrap();
-    assert_eq!(fixture.receipt(&active, 4).await, "B");
+    // Simulate a reply worker still injecting an old packet. A cancelled
+    // writer cannot publish the standby even after the lease is released.
+    let blocked = routes.prepare(1).await.unwrap();
+    let reader = routes.lease().await;
+    assert!(timeout(Duration::from_millis(50), blocked.commit()).await.is_err());
+    drop(reader);
+    assert_eq!(routes.active_slot().await, Some(0));
+
+    let next = routes.prepare(1).await.unwrap();
+    // Queue an authenticated old reply before swapping. The next receive
+    // must yield receipt 4 from B, never this delayed duplicate from A.
+    let relay = &fixture.relays[0];
+    let session = relay.sessions.read().await[&fixture.pair[0].claims.session_id].clone();
+    let upstream = session.flows.lock().await[&FLOW].socket.local_addr().unwrap();
+    fixture.echo.send_to(&3u64.to_be_bytes(), upstream).await.unwrap();
+    timeout(WAIT, async {
+        while relay.metrics.sent_game_replies.load(Ordering::Relaxed) < 3 {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    assert_eq!(next.commit().await.unwrap(), 1);
+    assert_eq!(routes.active_slot().await, Some(1));
+    assert_eq!(fixture.receipt(&routes, 4).await, "B");
 
     // The old relay can no longer authenticate new clients. First cancel an
     // in-flight handshake, then let a second attempt reach its real deadline.
@@ -184,17 +185,18 @@ async fn signed_manual_cutover_preserves_flow_and_restores_direct() {
     assert!(old.handshake.revoke_session(id).unwrap());
     old.sessions.write().await.remove(&id);
     let rejected = old.metrics.dropped_unauthenticated.load(Ordering::Relaxed);
-    assert!(timeout(Duration::from_millis(100), fixture.prepare(0)).await.is_err());
-    assert_eq!(fixture.receipt(&active, 5).await, "B");
-    assert!(fixture.prepare(0).await.is_err());
+    assert!(timeout(Duration::from_millis(100), routes.prepare(0)).await.is_err());
+    assert_eq!(fixture.receipt(&routes, 5).await, "B");
+    assert!(routes.prepare(0).await.is_err());
     assert!(old.metrics.dropped_unauthenticated.load(Ordering::Relaxed) > rejected);
-    assert_eq!(fixture.receipt(&active, 6).await, "B");
+    assert_eq!(fixture.receipt(&routes, 6).await, "B");
 
-    drop(active.take());
+    routes.disconnect().await.unwrap();
+    assert_eq!(routes.active_slot().await, None);
     for task in tasks {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
     }
-    assert_eq!(fixture.receipt(&active, 7).await, "direct");
+    assert_eq!(fixture.receipt(&routes, 7).await, "direct");
     assert_eq!(fixture.counters(), [2, 3]);
 }

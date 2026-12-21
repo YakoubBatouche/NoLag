@@ -87,7 +87,9 @@ impl Fixture {
     // Derive the route from the echo peer and the actual relay flow table.
     // The payload carries only a correlation number, never the expected label.
     async fn receipt(&self, routes: &LeagueRoutes<'_>, number: u64) -> &'static str {
-        let lease = routes.lease().await;
+        let capture = routes.workers();
+        let replies = routes.workers();
+        let lease = capture.lease().await;
         let active = lease.as_ref();
         let from = self.source.local_addr().unwrap();
         let to = self.echo.local_addr().unwrap();
@@ -95,11 +97,14 @@ impl Fixture {
         let mut counts = self.counters();
         if let Some(route) = active {
             assert_eq!(route.session().send_game_packet(
-                FLOW, from.ip(), from.port(), to.ip(), to.port(), &payload, &[0],
+                FLOW, from.ip(), from.port(), to.ip(), to.port(), &payload, route.paths(),
             ).await.unwrap(), 1);
         } else {
             self.source.send_to(&payload, to).await.unwrap();
         }
+        drop(lease);
+        let lease = replies.lease().await;
+        let active = lease.as_ref();
         let mut buf = [0; 64];
         let (len, peer) = timeout(WAIT, self.echo.recv_from(&mut buf)).await.unwrap().unwrap();
         assert!(peer.ip().is_loopback());
@@ -137,6 +142,12 @@ async fn signed_manual_cutover_preserves_flow_and_restores_direct() {
     let fixture = Fixture::new().await;
     let tasks = fixture.relays.each_ref().map(|server| tokio::spawn(Arc::clone(server).run()));
     assert!(LeagueRoutes::new(&fixture.pair, &fresh_key()).is_err());
+    let cancelled = LeagueRoutes::new(&fixture.pair, &fixture.pin).unwrap();
+    let pending = cancelled.prepare(0).await.unwrap();
+    cancelled.disconnect().await.unwrap();
+    assert!(pending.commit().await.is_err());
+    assert_eq!(cancelled.active_slot().await, None);
+
     let routes = LeagueRoutes::new(&fixture.pair, &fixture.pin).unwrap();
     assert_eq!(routes.active_slot().await, None);
     assert_eq!(fixture.receipt(&routes, 1).await, "direct");
@@ -157,7 +168,8 @@ async fn signed_manual_cutover_preserves_flow_and_restores_direct() {
     // Simulate a reply worker still injecting an old packet. A cancelled
     // writer cannot publish the standby even after the lease is released.
     let blocked = routes.prepare(1).await.unwrap();
-    let reader = routes.lease().await;
+    let replies = routes.workers();
+    let reader = replies.lease().await;
     assert!(timeout(Duration::from_millis(50), blocked.commit()).await.is_err());
     drop(reader);
     assert_eq!(routes.active_slot().await, Some(0));
@@ -191,7 +203,17 @@ async fn signed_manual_cutover_preserves_flow_and_restores_direct() {
     assert!(old.metrics.dropped_unauthenticated.load(Ordering::Relaxed) > rejected);
     assert_eq!(fixture.receipt(&routes, 6).await, "B");
 
-    routes.disconnect().await.unwrap();
+    let capture = routes.workers();
+    let sending = capture.lease().await;
+    tokio::time::pause();
+    assert!(routes.disconnect().await.is_err());
+    tokio::time::resume();
+    assert_eq!(sending.as_ref().unwrap().slot(), 1);
+    drop(sending);
+    timeout(WAIT, routes.disconnect()).await.unwrap().unwrap();
+    assert!(routes.prepare(1).await.is_err());
+    assert!(capture.lease().await.is_none());
+    assert!(replies.lease().await.is_none());
     assert_eq!(routes.active_slot().await, None);
     for task in tasks {
         task.abort();

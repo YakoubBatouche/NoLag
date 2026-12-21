@@ -320,7 +320,10 @@ impl TunnelSession {
             };
             let frame = seal(&self.session_key, &header, payload, Direction::ClientToRelay)?;
             let path = self.paths.get(path_id).ok_or(TunnelClientError::UnknownPath)?;
-            match path.socket.send(&frame).await {
+            // Bound each copy individually so a stalled second path cannot
+            // erase an earlier success and cause duplicate direct reinjection.
+            match tokio::time::timeout(Duration::from_millis(200), path.socket.send(&frame))
+                .await.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())) {
                 Ok(_) => sent += 1,
                 Err(error) => {
                     // Best-effort multipath send: a partial success must be reported as

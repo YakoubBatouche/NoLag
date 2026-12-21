@@ -13,7 +13,8 @@ use crate::packet_flow_registry::{
     DEFAULT_PACKET_FLOW_IDLE_TIMEOUT,
 };
 use crate::windivert_flow::decode_flow_event;
-use nolag_core::{TunnelClientError, TunnelSession};
+use nolag_core::TunnelClientError;
+use crate::handover::WorkerRoutes;
 use libloading::os::windows::{
     Library,
     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
@@ -22,7 +23,7 @@ use libloading::os::windows::{
 use std::ffi::{c_char, c_void, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
@@ -308,8 +309,7 @@ impl WinDivertFlowObserver {
     /// flow set is rejected before a NETWORK handle is opened.
     pub fn start_network_bridge(
         &self,
-        session: Arc<TunnelSession>,
-        active_paths: Arc<RwLock<Vec<u8>>>,
+        routes: WorkerRoutes,
         runtime: Handle,
     ) -> Result<WinDivertNetworkBridge, FlowObserverError> {
         if !self.is_active() {
@@ -323,11 +323,11 @@ impl WinDivertFlowObserver {
         if filter == "false" {
             return Err(FlowObserverError::NoActiveNetworkFlows);
         }
-        let path_ids = active_paths
-            .read()
-            .map_err(|_| FlowObserverError::NetworkRegistry("active-path lock is poisoned".to_owned()))?
-            .clone();
-        let valid_paths = session.path_ids();
+        let lease = routes.try_lease()
+            .ok_or(FlowObserverError::ObserverUnavailable)?;
+        let route = lease.as_ref().ok_or(FlowObserverError::ObserverUnavailable)?;
+        let path_ids = route.paths();
+        let valid_paths = route.session().path_ids();
         let unique_paths: std::collections::HashSet<u8> = path_ids.iter().copied().collect();
         if path_ids.is_empty()
             || path_ids.len() > 3
@@ -355,8 +355,7 @@ impl WinDivertFlowObserver {
 
         let capture_api = self.api.clone();
         let capture_registry = self.tracker.clone();
-        let capture_session = session.clone();
-        let capture_paths = active_paths.clone();
+        let capture_routes = routes.clone();
         let capture_runtime = runtime.clone();
         let capture_handle = handle as usize;
         let capture_stop = stop.clone();
@@ -367,8 +366,7 @@ impl WinDivertFlowObserver {
                     capture_api,
                     capture_handle,
                     capture_registry,
-                    capture_session,
-                    capture_paths,
+                    capture_routes,
                     capture_runtime,
                     capture_stop,
                 );
@@ -382,7 +380,7 @@ impl WinDivertFlowObserver {
 
         let reply_api = self.api.clone();
         let reply_registry = self.tracker.clone();
-        let reply_session = session.clone();
+        let reply_routes = routes.clone();
         let reply_handle = shared_handle.clone();
         let reply_stop = stop.clone();
         let reply_runtime = runtime.clone();
@@ -393,7 +391,7 @@ impl WinDivertFlowObserver {
                     reply_api,
                     reply_handle,
                     reply_registry,
-                    reply_session,
+                    reply_routes,
                     reply_runtime,
                     reply_stop,
                 );
@@ -712,8 +710,7 @@ fn capture_network_packets(
     api: Arc<WinDivertApi>,
     handle_value: usize,
     registry: Arc<Mutex<PacketFlowRegistry>>,
-    session: Arc<TunnelSession>,
-    active_paths: Arc<RwLock<Vec<u8>>>,
+    routes: WorkerRoutes,
     runtime: Handle,
     stop: Arc<AtomicBool>,
 ) {
@@ -807,8 +804,8 @@ fn capture_network_packets(
                     }
                     continue;
                 }
-                let paths = active_paths.read().map(|ids| ids.clone()).unwrap_or_default();
-                if paths.is_empty() {
+                let lease = runtime.block_on(routes.lease());
+                let Some(route) = lease.as_ref().filter(|_| !stop.load(Ordering::Acquire)) else {
                     if let Ok(mut registry) = registry.lock() {
                         let _ = registry.mark_direct_fallback(
                             binding.flow_id,
@@ -820,15 +817,15 @@ fn capture_network_packets(
                         eprintln!("NoLag direct fallback reinjection failed: no relay paths are active.");
                     }
                     continue;
-                }
-                let result = runtime.block_on(session.send_game_packet(
+                };
+                let result = runtime.block_on(route.session().send_game_packet(
                     binding.flow_id,
                     datagram.source_ip,
                     datagram.source_port,
                     datagram.destination_ip,
                     datagram.destination_port,
                     datagram.payload,
-                    &paths,
+                    route.paths(),
                 ));
                 match result {
                     Ok(sent) if sent > 0 => {
@@ -897,12 +894,19 @@ fn inject_tunnel_replies(
     api: Arc<WinDivertApi>,
     handle: Arc<AtomicUsize>,
     registry: Arc<Mutex<PacketFlowRegistry>>,
-    session: Arc<TunnelSession>,
+    routes: WorkerRoutes,
     runtime: Handle,
     stop: Arc<AtomicBool>,
 ) {
     while !stop.load(Ordering::Acquire) {
-        let received = runtime.block_on(session.recv_game_packet(NETWORK_RECEIVE_TIMEOUT));
+        // Keep this lease through the native send, including tuple validation.
+        let lease = runtime.block_on(routes.lease());
+        let Some(route) = lease.as_ref() else {
+            stop.store(true, Ordering::Release);
+            break;
+        };
+        let received = runtime.block_on(route.session().recv_game_packet(NETWORK_RECEIVE_TIMEOUT));
+        if stop.load(Ordering::Acquire) { break; }
         let packet = match received {
             Ok(packet) => packet,
             Err(TunnelClientError::ReceiveTimeout) => continue,
@@ -974,7 +978,7 @@ fn inject_tunnel_replies(
         }
 
         let handle_value = handle.load(Ordering::Acquire);
-        if handle_value == 0 { break; }
+        if handle_value == 0 || stop.load(Ordering::Acquire) { break; }
         let mut sent = 0_u32;
         let send_ok = unsafe {
             (api.send)(

@@ -277,7 +277,8 @@ pub mod windows {
     use super::{ConnectionError, ProvisionedConnection};
     use crate::windivert_observer::{WinDivertFlowObserver, WinDivertNetworkBridge};
     use nolag_core::{PathSnapshot, RouteSelector, SelectorConfig, TunnelSession};
-    use std::sync::{Arc, RwLock};
+    use std::sync::Arc;
+    use crate::handover::WorkerRoutes;
     use std::time::Duration;
     use tokio::runtime::Handle;
     use tokio::time::{sleep, timeout};
@@ -336,14 +337,13 @@ pub mod windows {
         pub game_id: String,
         pub region_id: String,
         pub primary_path_id: u8,
-        active_paths: Arc<RwLock<Vec<u8>>>,
+        routes: Option<WorkerRoutes>,
         bridge: Option<WinDivertNetworkBridge>,
-        session: Option<Arc<TunnelSession>>,
     }
 
     impl ActiveConnection {
         pub fn active_path_ids(&self) -> Vec<u8> {
-            self.active_paths.read().map(|paths| paths.clone()).unwrap_or_default()
+            self.routes.as_ref().and_then(WorkerRoutes::snapshot).unwrap_or_default()
         }
 
         pub fn is_healthy(&self) -> bool {
@@ -354,10 +354,7 @@ pub mod windows {
             if let Some(mut bridge) = self.bridge.take() {
                 bridge.stop();
             }
-            if let Ok(mut paths) = self.active_paths.write() {
-                paths.clear();
-            }
-            self.session.take();
+            self.routes.take();
         }
     }
 
@@ -442,12 +439,10 @@ pub mod windows {
         .await
         .map_err(|_| ConnectionError::GameFlowTimeout)??;
 
-        let session = Arc::new(session);
-        let active_paths = Arc::new(RwLock::new(active_paths));
+        let routes = WorkerRoutes::connected(session, active_paths);
         let bridge = observer
             .start_network_bridge(
-                session.clone(),
-                active_paths.clone(),
+                routes.clone(),
                 Handle::current(),
             )
             .map_err(|error| ConnectionError::Bridge(error.to_string()))?;
@@ -459,9 +454,8 @@ pub mod windows {
             primary_path_id: selection.primary.parse().map_err(|_| {
                 ConnectionError::Registry("route selector returned an invalid primary path ID".to_owned())
             })?,
-            active_paths,
+            routes: Some(routes),
             bridge: Some(bridge),
-            session: Some(session),
         })
     }
 }

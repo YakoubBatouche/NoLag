@@ -102,9 +102,18 @@ function App() {
         detail: serviceStatus?.flowObserverMessage ?? "No observer status has been received."
       },
       {
-        name: "Packet capture and routing",
-        ok: Boolean(serviceStatus?.captureAvailable && serviceStatus.trafficRedirected),
-        detail: serviceStatus?.trafficRedirected ? "The service reports redirected game traffic." : "No game traffic is currently being redirected."
+        name: "Packet capture backend",
+        ok: Boolean(serviceStatus?.captureAvailable),
+        detail: serviceStatus
+          ? `${serviceStatus.captureBackend} · ${serviceStatus.captureAvailable ? "available" : "unavailable"}`
+          : "Service capture status has not been received."
+      },
+      {
+        name: "Game traffic redirection",
+        ok: Boolean(serviceStatus?.trafficRedirected),
+        detail: serviceStatus?.trafficRedirected
+          ? "The service reports that selected game traffic is being redirected."
+          : "No game traffic is currently being redirected."
       },
       {
         name: "Supported game process",

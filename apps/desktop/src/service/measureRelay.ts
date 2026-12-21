@@ -28,7 +28,7 @@ export async function measureRelay(
     throw new Error("No valid disconnected relay sample was returned.");
   }
   return {
-    gameId, regionId,
+    gameId, regionId, sent: s.sent, received: s.received,
     scope: s.loopback ? "Same PC (loopback)" : "PC to relay",
     replies: s.received + "/" + s.sent + " replies",
     rtt: milliseconds(s.medianRttUs),

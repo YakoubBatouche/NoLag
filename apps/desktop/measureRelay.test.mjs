@@ -51,6 +51,7 @@ test("one reply cannot measure jitter", async () => {
   assert.equal(result.jitter, "Unavailable");
   assert.equal(result.rtt, "52.45");
   assert.equal(result.loss, "80.0%");
+  assert.equal(result.received / result.sent, 0.2);
 });
 
 test("never substitute metrics for unavailable or inconsistent results", async () => {

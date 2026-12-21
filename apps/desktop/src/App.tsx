@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { CSSProperties, ReactNode } from "react";
 import {
-  Activity, AlertTriangle, Check, ChevronDown, CircleHelp, Gamepad2, Gauge,
+  Swords, Crosshair, Activity, AlertTriangle, Check, ChevronDown, CircleHelp, Gamepad2, Gauge,
   Moon, Network, Radio, Settings, ShieldCheck, Sun, Wifi, Zap, Clock3,
   ChartNoAxesCombined, UserRound, RefreshCw, Power
 } from "lucide-react";
@@ -43,13 +43,15 @@ function App() {
   const sample = serviceStatus && !serviceStatus.trafficRedirected &&
     lastTest?.gameId === selectedGame && lastTest.regionId === regionId ? lastTest : null;
   const scope = sample ? sample.scope + " only. Game server latency is excluded." :
-    "Test a provisioned relay while disconnected. No game traffic is sent.";
+    view.routed ? "Relay tests pause during a session." : "Test a signed relay to measure round-trip time, jitter and loss.";
   useEffect(() => { setLastTest(null); }, [selectedGame, regionId, serviceStatus?.trafficRedirected]);
-  const cards = sample && <div className="overview-grid">
+  const cards = sample && <><div className="overview-grid">
     <Metric icon={<Gauge size={17}/>} label="Median RTT" value={sample.rtt + " ms"} tone="green" caption={sample.scope} />
     <Metric icon={<Activity size={17}/>} label="Jitter" value={sample.jitter} tone="blue" caption="95th percentile of RTT changes" />
     <Metric icon={<Network size={17}/>} label="Probe loss" value={sample.loss} tone="blue" caption={sample.replies} />
-  </div>;
+  </div>
+  <ProbeChart sent={sample.sent} received={sample.received} />
+  </>;
   const [detectedGames, setDetectedGames] = useState<DetectedGame[]>([]);
   const sessionConnected = nativeApp
     ? Boolean(serviceStatus?.trafficRedirected)
@@ -256,9 +258,9 @@ function App() {
   };
 
   return (
-    <div className={`app-shell ${theme}`} dir={language === "ar" ? "rtl" : "ltr"}>
+    <div data-routed={view.routed} className={`app-shell ${theme}`} dir={language === "ar" ? "rtl" : "ltr"}>
       <header className="titlebar">
-        <div className="brand"><span className="brand-mark"><Zap size={17} fill="currentColor" /></span><span>NoLag</span><span className="version">BETA FOUNDATION</span></div>
+        <div className="brand"><span className="brand-mark"><Zap size={17} fill="currentColor" /></span><span>NoLag</span><span className="version">BETA</span></div>
         <div className="window-actions">{nativeApp ? <>
           <button type="button" className="window-control" aria-label="Minimize window" title="Minimize" onClick={() => { void handleWindowAction("minimize"); }}>−</button>
           <button type="button" className="window-control" aria-label="Maximize or restore window" title="Maximize / restore" onClick={() => { void handleWindowAction("toggle-maximize"); }}>□</button>
@@ -275,14 +277,14 @@ function App() {
           <div className="nav-label">WORKSPACE</div>
           <nav>
             {nav.map(({ id, label, icon: Icon }) => (
-              <button key={id} className={`nav-item ${page === id ? "selected" : ""}`} onClick={() => setPage(id)}>
+              <button key={id} aria-label={label} aria-current={page === id ? "page" : undefined} title={label} className={`nav-item ${page === id ? "selected" : ""}`} onClick={() => setPage(id)}>
                 <Icon size={17} strokeWidth={1.8} /><span>{label}</span>{id === "live" && sessionConnected && <i className="nav-live" />}
               </button>
             ))}
           </nav>
           <div className="sidebar-bottom">
             <div className="connection-summary"><span className="summary-icon"><Wifi size={15} /></span><div><strong>{nativeApp ? view.label : (sessionConnected ? "Session simulated" : "Not connected")}</strong><small>{nativeApp ? view.detail : (connected ? "VALORANT · Frankfurt" : "Ready for demo")}</small></div></div>
-            <div className="profile-row"><div className="avatar">N</div><div><strong>Local demo</strong><small>Free plan · Mock</small></div><ChevronDown size={15} /></div>
+            <div className="profile-row"><div className="avatar">N</div><div><strong>{nativeApp ? "Local profile" : "Local demo"}</strong><small>{nativeApp ? "This PC" : "Mock"}</small></div><ChevronDown size={15} /></div>
           </div>
         </aside>
 
@@ -297,26 +299,31 @@ function App() {
           </div>
 
           {page === "games" && <section className="page">
-            <div className="page-heading"><div><div className="eyebrow">YOUR LIBRARY</div><h1>Choose your game</h1><p>Optimize the route for the game you’re playing.</p></div><button className="subtle-button" onClick={handleScanGames}><RefreshCw size={15} /> Scan games</button></div>
+            <div className="page-heading"><div><div className="eyebrow">YOUR LIBRARY</div><h1>{view.routed ? "Active session" : "Choose your game"}</h1><p>{view.routed ? view.detail : "Select a game and test your relay before connecting."}</p></div><button className="subtle-button" onClick={handleScanGames}><RefreshCw size={15} /> Scan games</button></div>
             <div className="game-grid">
               {(["league-of-legends", "valorant", "counter-strike-2"] as GameId[]).map((id, index) => {
                 const item = selectedGameDetails(id);
                 const detected = detectedGames.find((entry) => entry.gameId === id);
+                const isActive = view.routed && serviceStatus?.activeGameId === id;
                 const isPresent = nativeApp ? Boolean(detected) : item.installed;
-                return <button key={id} className={`game-card ${selectedGame === id ? "active" : ""}`} disabled={locked} onClick={() => selectGame(id)} style={{ "--game-accent": item.accent } as CSSProperties}>
-                  <div className={`game-art art-${index}`}><div className="art-orbit" /><div className="art-symbol">{index === 0 ? "L" : index === 1 ? "V" : "2"}</div><span className="art-grid" /></div>
-                  <div className="game-info"><div className="game-title-row"><h3>{item.name}</h3>{isPresent ? <span className="status-tag installed"><Check size={11} /> {nativeApp ? "Running" : "Installed"}</span> : <span className="status-tag">{nativeApp ? "Not running" : "Not detected"}</span>}</div><p>{item.subtitle}</p><div className="game-meta"><span>{nativeApp ? (detected ? detected.processName : "Process not running") : item.lastRegion}</span><span>{nativeApp ? (detected ? `${detected.udpEndpoints.length} local UDP endpoints` : "Live scan required") : item.lastResult}</span></div></div>
+                return <button key={id} aria-pressed={view.routed ? isActive : selectedGame === id} data-routed={isActive} className={`game-card ${!view.routed && selectedGame === id ? "active" : ""}`} disabled={locked} onClick={() => selectGame(id)} style={{ "--game-accent": item.accent } as CSSProperties}>
+                  <div className={`game-art art-${index}`}><div className="art-orbit" /><div className="art-symbol" aria-hidden="true">{index === 0 ? <Swords/> : index === 1 ? <Crosshair/> : <ShieldCheck/>}</div><span className="art-grid" /></div>
+                  <div className="game-info"><div className="game-title-row"><h3>{item.name}</h3>{isActive ? <span className="status-tag installed"><Radio size={12}/> Routed</span> : isPresent ? <span className="status-tag installed"><Check size={11} /> {nativeApp ? "Running" : "Installed"}</span> : <span className="status-tag">{nativeApp ? "Not running" : "Not detected"}</span>}</div><p>{item.subtitle}</p><div className="game-meta"><span>{nativeApp ? (isActive ? view.region : detected ? detected.processName : "No process detected") : item.lastRegion}</span><span>{nativeApp ? (isActive ? "Active session" : detected ? `${detected.udpEndpoints.length} local UDP endpoints` : "Live scan required") : item.lastResult}</span></div></div>
                 </button>;
               })}
             </div>
             <div className="section-heading"><div><h2>Route overview</h2><p>{nativeApp ? scope : `Example measurements for ${game.name}`}</p></div><span className="simulated-note">{nativeApp ? (sample ? "LAST TEST" : "NO SAMPLE") : "SIMULATED DATA"}</span></div>
-            {nativeApp ? cards : (<div className="overview-grid">
+            {nativeApp ? (cards ?? <div className="route-empty">
+              <Network size={20} aria-hidden="true"/>
+              <div><strong>{view.routed ? view.detail : testing ? "Waiting for relay replies" : "No relay sample"}</strong>
+              <p>{view.routed ? "Traffic is routed. Live network metrics are unavailable." : "The test measures this PC to the relay only. It sends no game traffic."}</p></div>
+            </div>) : (<div className="overview-grid">
               <Metric icon={<Gauge size={17}/>} label="Best estimated ping" value={`${bestRoute?.pingMs ?? 0} ms`} tone="green" caption={"Relay estimate · mock"} />
               <Metric icon={<Activity size={17}/>} label="Jitter" value={`${bestRoute?.jitterMs ?? 0} ms`} tone="blue" caption={"Variation in latency"} />
               <Metric icon={<Network size={17}/>} label="Packet loss" value={`${bestRoute?.lossPercent ?? 0}%`} tone="green" caption={"Simulated packet loss"} />
             </div>)}
             <div className="callout"><ShieldCheck size={18}/><div><strong>Built to keep your other apps untouched</strong><p>{nativeApp
-                ? "The Windows service includes a single-path, exact-flow UDP bridge. Traffic is redirected only when the verified WinDivert package, a matching signed session, a running relay and a verified game UDP allowlist are all configured. Browser preview mode never changes network traffic."
+                ? "Connecting requires a verified driver, signed session and approved game endpoints. Other traffic stays on its normal route."
                 : "NoLag is designed to redirect only the selected game’s UDP traffic. This demo does not modify your network."}</p></div></div>
           </section>}
 
@@ -354,10 +361,10 @@ function App() {
           {page === "settings" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PREFERENCES</div><h1>Settings</h1><p>Configure how NoLag behaves.</p></div></div><div className="settings-panel"><div className="setting-row"><div><strong>Language</strong><small>Choose the application language.</small></div><select value={language} onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "ar")}><option value="en">English</option><option value="fr">Français</option><option value="ar">العربية</option></select></div><div className="setting-row"><div><strong>Appearance</strong><small>Switch between dark and light themes.</small></div><button className="subtle-button" onClick={toggleTheme}>{theme === "dark" ? <Sun size={15}/> : <Moon size={15}/>} {theme === "dark" ? "Light theme" : "Dark theme"}</button></div><div className="setting-row"><div><strong>Capture backend</strong><small>WinDivert availability is reported by the Windows service. A verified driver package is required before connecting.</small></div><span className="status-tag">{nativeApp ? (serviceStatus?.captureAvailable ? "Available" : "Unavailable") : "Native app only"}</span></div><div className="setting-row"><div><strong>Telemetry</strong><small>Optional anonymous aggregate diagnostics. Off by default.</small></div><span className="status-tag">Off</span></div></div></section>}
           {page === "account" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PROFILE & LICENSE</div><h1>Account</h1><p>Manage your NoLag plan and license.</p></div></div><div className="account-card"><div className="account-avatar"><UserRound size={24}/></div><div><h2>Local demo account</h2><p>No account connected · Authentication is planned for the coordinator milestone.</p></div><span className="status-tag">Free · Mock</span></div></section>}
 
-          <footer className="page-footer"><span><span className="footer-dot" /> {nativeApp ? view.label : "Mock environment · no traffic is being redirected"}</span><span>NO LAG FOUNDATION · 0.1.0</span></footer>
+          <footer className="page-footer"><span><span className="footer-dot" /> {nativeApp ? view.label : "Mock environment · no traffic is being redirected"}</span><span>NOLAG · 0.1.0</span></footer>
         </main>
       </div>
-      <div className="toast" role="status">{nativeApp && session.pending ? view.label : session.error ?? notice}</div>
+      <div className="toast" role="status" tabIndex={0}>{nativeApp && session.pending ? view.label : session.error ?? notice}</div>
       <div className="bottom-connect">
         <div className="connect-game"><div className="mini-game-icon">{(view.routed ? view.game : game.name).slice(0,1)}</div><div><strong>{view.routed ? view.game : game.name}</strong><small>{nativeApp ? (view.region ?? view.label) : (sessionConnected ? "Mock session running" : "Ready to optimize")}</small></div><ChevronDown size={14}/></div>
         <div className="connect-controls"><label>{nativeApp ? "Relay location" : "Region"} <select disabled={locked} value={view.region ?? selectedRegion} onChange={(e) => setRegion(e.target.value)}>{view.routed ? <option>{view.region}</option> : <><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></>}</select></label><label>Mode <select disabled={locked} value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">Auto / Smart</option><option value="single-best">Single best</option><option value="always-multipath" disabled>Always multipath (not available)</option><option value="manual" disabled={nativeApp}>Manual{nativeApp ? " (requires multiple configured paths)" : ""}</option></select></label></div>
@@ -365,6 +372,17 @@ function App() {
       </div>
     </div>
   );
+}
+
+function ProbeChart({ sent, received }: { sent: number; received: number }) {
+  const lost = sent - received;
+  return <figure className="probe-chart">
+    <figcaption><strong>Probe delivery</strong><span>{received} received / {lost} lost</span></figcaption>
+    <div className="probe-track" aria-hidden="true">
+      <span style={{ width: (100 * received / sent) + "%" }} />
+    </div>
+    <div className="probe-scale" aria-hidden="true"><span>0%</span><span>50%</span><span>100%</span></div>
+  </figure>;
 }
 
 function Metric({ icon, label, value, tone, caption }: { icon: ReactNode; label: string; value: string; tone: string; caption: string }) {

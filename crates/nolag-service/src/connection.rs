@@ -155,6 +155,66 @@ mod tests {
         }
     }
 
+    async fn local_endpoint(id: u8) -> (ProvisionedConnection, tokio::net::UdpSocket) {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut p = provision();
+        p.local_binds = vec!["127.0.0.1:0".parse().unwrap()];
+        p.relay_addr = socket.local_addr().unwrap();
+        p.session_id = id.into();
+        p.psk = [id; 32];
+        (p, socket)
+    }
+
+    async fn serve_probes(socket: tokio::net::UdpSocket, id: u8) {
+        use nolag_crypto::{HandshakeServer, crypto::{open, seal, Direction}};
+        use nolag_proto::{PacketKind, TunnelHeader, HEADER_LEN};
+        let handshake = HandshakeServer::new(std::collections::HashMap::from([(id as u64, [id; 32])]));
+        let mut buf = [0u8; 2048];
+        let (len, peer) = socket.recv_from(&mut buf).await.unwrap();
+        assert!(peer.ip().is_loopback());
+        let accepted = handshake.accept(id as u64, &buf[HEADER_LEN..len]).unwrap();
+        let mut hello = TunnelHeader::default();
+        hello.kind = PacketKind::HandshakeReply;
+        hello.session_id = id as u64;
+        let mut reply = hello.encode().to_vec();
+        reply.extend_from_slice(&accepted.reply_payload);
+        socket.send_to(&reply, peer).await.unwrap();
+        for sequence in 1..=5 {
+            let (len, addr) = socket.recv_from(&mut buf).await.unwrap();
+            assert_eq!(addr, peer);
+            let (mut header, payload) = open(&accepted.session_key, &buf[..len], Direction::ClientToRelay).unwrap();
+            assert_eq!(header.kind, PacketKind::Probe);
+            header.kind = PacketKind::ProbeReply;
+            header.sequence = sequence;
+            let reply = seal(&accepted.session_key, &header, &payload, Direction::RelayToClient).unwrap();
+            socket.send_to(&reply, peer).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn independent_relays_and_silent_peer() {
+        for silent in [false, true] {
+            let (a, first) = local_endpoint(1).await;
+            let (b, second) = local_endpoint(2).await;
+            let task = tokio::spawn(serve_probes(first, 1));
+            let mut second = Some(second);
+            let other = (!silent).then(|| tokio::spawn(serve_probes(second.take().unwrap(), 2)));
+            let [left, right] = windows::compare_local([a, b]).await.unwrap();
+            assert_eq!(left.unwrap().received, 5);
+            assert_eq!(right.map(|s| s.received), (!silent).then_some(5));
+            task.await.unwrap();
+            if let Some(other) = other { other.await.unwrap(); }
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_reused_candidate_before_measurement() {
+        let (a, _first) = local_endpoint(1).await;
+        let (mut b, _second) = local_endpoint(2).await;
+        b.relay_addr = a.relay_addr;
+        assert!(windows::compare_local([a, b]).await.is_err());
+    }
+
     #[test]
     fn accepts_a_valid_single_path_session_provision() {
         assert!(provision().validate().is_ok());
@@ -243,6 +303,31 @@ pub mod windows {
             jitter_p95_us: (stats.received >= 2)
                 .then(|| (stats.jitter_p95_ms * 1000.0).round() as u64),
         })
+    }
+
+    /// Only dedicated IPv4 loopback provisions can enter this comparison.
+    /// Validate both before opening either socket. No active tunnel is borrowed.
+    pub async fn compare_local(
+        [a, b]: [ProvisionedConnection; 2],
+    ) -> Result<[Option<crate::protocol::RelaySample>; 2], ConnectionError> {
+        for p in [&a, &b] {
+            p.validate()?;
+            if p.relay_addr.ip() != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                || p.local_binds.as_slice() != [std::net::SocketAddr::from(([127, 0, 0, 1], 0))]
+            {
+                return Err(ConnectionError::InvalidProvision("comparison requires loopback"));
+            }
+        }
+        if a.game_id != b.game_id || a.region_id != b.region_id ||
+            a.relay_addr == b.relay_addr || a.session_id == b.session_id || a.psk == b.psk {
+            return Err(ConnectionError::InvalidProvision("expected two independent local sessions"));
+        }
+        async fn candidate(p: ProvisionedConnection) -> Option<crate::protocol::RelaySample> {
+            timeout(Duration::from_secs(4), measure(p)).await.ok()?.ok()
+                .filter(|s| s.sent == 5 && s.received > 0)
+        }
+        let (first, second) = tokio::join!(candidate(a), candidate(b));
+        Ok([first, second])
     }
 
     pub struct ActiveConnection {

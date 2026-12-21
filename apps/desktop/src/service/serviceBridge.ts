@@ -8,6 +8,7 @@ export type ServiceCommand =
   | { type: "get_status" }
   | { type: "disconnect" }
   | { type: "connect"; gameId: string; regionId: string; routingMode: RoutingMode }
+  | { type: "compare_local"; gameId: string; regionId: string }
   | { type: "probe"; gameId: string; regionId: string };
 
 export interface UdpEndpoint {
@@ -33,6 +34,9 @@ export interface ObservedGameDestination {
 
 export interface ServiceStatus {
   relaySample?: RelaySample;
+  pairIdentity?: string;
+  probeIdentity?: string;
+  localSamples?: [RelaySample | null, RelaySample | null];
   serviceVersion: string;
   serviceState: string;
   captureBackend: string;

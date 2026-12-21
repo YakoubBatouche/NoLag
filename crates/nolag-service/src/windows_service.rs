@@ -117,6 +117,9 @@ impl ServiceRuntime {
             capture_available,
             traffic_redirected: redirected,
             relay_sample: None,
+            probe_identity: provision_identity(&[PRIMARY]),
+            pair_identity: provision_identity(&LOCAL_PAIR),
+            local_samples: None,
             flow_observer_active,
             flow_observer_message,
             observed_game_destinations,
@@ -124,6 +127,29 @@ impl ServiceRuntime {
             active_region_id: region_id,
             message,
         }
+    }
+
+    async fn compare_local(&self, game: &str, region: &str)
+        -> Result<[Option<crate::protocol::RelaySample>; 2], String>
+    {
+        let _guard = self.connect_lock.try_lock().map_err(|_| "Connection operation in progress.")?;
+        if self.active_connection.lock().await.is_some() {
+            return Err("Disconnect before comparing local relays.".to_owned());
+        }
+        let now = unix_now().ok_or("Invalid system clock.")?;
+        let load = |name| -> Result<_, String> {
+            let (signed, key) = load_provision(name)?;
+            if signed.claims.game_id != game || signed.claims.region_id != region
+                || signed.claims.expires_at_unix <= now.saturating_add(4) {
+                return Err("Local comparison needs two current matching provisions.".to_owned());
+            }
+            crate::connection::ProvisionedConnection::from_signed(
+                signed, &key, now, vec![std::net::SocketAddr::from(([127, 0, 0, 1], 0))],
+                RouteMode::SingleBest, None,
+            ).map_err(|_| "Invalid signed local comparison provision.".to_owned())
+        };
+        let pair = [load(LOCAL_PAIR[0])?, load(LOCAL_PAIR[1])?];
+        crate::connection::windows::compare_local(pair).await.map_err(|e| e.to_string())
     }
 
     async fn measure(&self, game: &str, region: &str) -> Result<crate::protocol::RelaySample, String> {
@@ -296,9 +322,34 @@ impl ServiceRuntime {
     }
 }
 
+const PRIMARY: &str = "SignedSessionProvisionJson";
+const LOCAL_PAIR: [&str; 2] = ["LocalProbeAJson", "LocalProbeBJson"];
+
+fn unix_now() -> Option<u64> {
+    Some(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs())
+}
+
+// Signed bytes bind the complete claims and secret. Return only an opaque digest.
+// Re-evaluate on status refresh so replacement or expiry invalidates old samples.
+fn provision_identity(names: &[&str]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let now = unix_now()?;
+    let mut digest = Sha256::new();
+    for name in names {
+        let (signed, key) = load_provision(name).ok()?;
+        signed.verify_with_public_key_bytes(&key, now).ok()?;
+        digest.update(key);
+        digest.update(signed.signature_bytes());
+    }
+    Some(format!("{:x}", digest.finalize()))
+}
+
 fn load_signed_session_provision() -> Result<(SignedSessionProvision, [u8; 32]), String> {
+    load_provision(PRIMARY)
+}
+
+fn load_provision(name: &str) -> Result<(SignedSessionProvision, [u8; 32]), String> {
     const PUBLIC_KEY_VALUE: &str = "CoordinatorPublicKey";
-    const PROVISION_VALUE: &str = "SignedSessionProvisionJson";
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let key = hklm.open_subkey(REGISTRY_KEY).map_err(|_| {
         "No signed relay session is installed. Configure HKLM\\SOFTWARE\\NoLag with a coordinator public key and a fresh signed session provision.".to_owned()
@@ -306,7 +357,10 @@ fn load_signed_session_provision() -> Result<(SignedSessionProvision, [u8; 32]),
     let public_key_hex: String = key.get_value(PUBLIC_KEY_VALUE).map_err(|_| {
         "The coordinator verification key is missing from HKLM\\SOFTWARE\\NoLag\\CoordinatorPublicKey.".to_owned()
     })?;
-    let provision_json: String = key.get_value(PROVISION_VALUE).map_err(|_| {
+    let provision_json: String = key.get_value(name).map_err(|_| {
+        if name != PRIMARY {
+            return "Two signed local diagnostic provisions are required.".to_owned();
+        }
         "The signed relay session is missing from HKLM\\SOFTWARE\\NoLag\\SignedSessionProvisionJson.".to_owned()
     })?;
 
@@ -394,15 +448,41 @@ async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime) -> IpcRes
             runtime.disconnect().await;
             runtime_response(request_id, true, runtime.status().await, None)
         }
+        IpcCommand::CompareLocal { game_id, region_id } => {
+            let mut response = handle_request(line);
+            if response.error.as_ref().map(|e| e.code.as_str()) != Some("probe_backend_unavailable") {
+                response.status = status;
+                return response;
+            }
+            let result = runtime.compare_local(&game_id, &region_id).await;
+            let mut current = runtime.status().await;
+            match result {
+                Ok(samples) if current.pair_identity.is_some() && current.pair_identity == status.pair_identity => {
+                    current.local_samples = Some(samples);
+                    runtime_response(request_id, true, current, None)
+                }
+                other => runtime_response(request_id, false, current, Some(IpcError {
+                    code: "comparison_unavailable".to_owned(),
+                    message: other.err().unwrap_or_else(|| "Local provisions changed during testing.".to_owned()),
+                })),
+            }
+        }
         IpcCommand::Probe { game_id, region_id } => {
             let mut response = handle_request(line);
             response.status = status;
             if response.error.as_ref().map(|e| e.code.as_str()) != Some("probe_backend_unavailable") {
                 return response;
             }
+            let expected = response.status.probe_identity.clone();
             match runtime.measure(&game_id, &region_id).await {
                 Ok(sample) => {
                     let mut status = runtime.status().await;
+                    if expected.is_none() || expected != status.probe_identity {
+                        return runtime_response(request_id, false, status, Some(IpcError {
+                            code: "probe_changed".to_owned(),
+                            message: "Relay provision changed during testing.".to_owned(),
+                        }));
+                    }
                     status.relay_sample = Some(sample);
                     runtime_response(request_id, true, status, None)
                 }

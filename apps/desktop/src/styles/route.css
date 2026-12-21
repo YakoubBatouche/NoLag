@@ -158,3 +158,10 @@
 }
 .light .connect-controls select:disabled { color: var(--muted); opacity: 1; }
 .light .subtle-button:disabled { opacity: 1; color: var(--muted); }
+
+.compare-button { margin-bottom: 12px; }
+.comparison { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.comparison table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.comparison :is(caption, th, td) { text-align: start; padding: 12px; }
+.comparison :is(th, td) { border-top: 1px solid var(--border); }
+.comparison :is(caption, thead) { font-size: 12px; color: var(--muted); }

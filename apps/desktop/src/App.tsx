@@ -1,5 +1,5 @@
 import { createSession, initialSession, sessionView } from "./service/session";
-import { measureRelay } from "./service/measureRelay";
+import { compareLocal, freshness, measureRelay, type Measurement } from "./service/measureRelay";
 import { useEffect, useMemo, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { CSSProperties, ReactNode } from "react";
@@ -39,13 +39,30 @@ function App() {
   const view = sessionView(session);
   const locked = nativeApp && (view.routed || !!session.pending || testing);
   const regionId = selectedRegion.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  const [lastTest, setLastTest] = useState<Awaited<ReturnType<typeof measureRelay>> | null>(null);
-  const sample = serviceStatus && !serviceStatus.trafficRedirected &&
-    lastTest?.gameId === selectedGame && lastTest.regionId === regionId ? lastTest : null;
+  const [lastTest, setLastTest] = useState<Measurement | null>(null);
+  const [expired, setExpired] = useState<Measurement | null>(null);
+  useEffect(() => {
+    if (!lastTest) return;
+    const delay = Math.max(0, 30000 - (performance.now() - lastTest.sampledAt));
+    const timer = window.setTimeout(() => setExpired(lastTest), delay);
+    return () => window.clearTimeout(timer);
+  }, [lastTest]);
+  const selected = lastTest?.gameId === selectedGame && lastTest.regionId === regionId ? lastTest : null;
+  const stale = selected && (selected === expired || freshness(selected, serviceStatus) !== "fresh");
+  const sample = stale ? null : selected;
   const scope = sample ? sample.scope + " only. Game server latency is excluded." :
     view.routed ? "Relay tests pause during a session." : "Test a signed relay to measure round-trip time, jitter and loss.";
   useEffect(() => { setLastTest(null); }, [selectedGame, regionId, serviceStatus?.trafficRedirected]);
-  const cards = sample && <><div className="overview-grid">
+  const cards = sample?.kind === "pair" ? <div className="comparison">
+    <table><caption>PC to relay / loopback only / 5 probes per endpoint</caption>
+      <thead><tr><th>Relay</th><th>Median RTT</th><th>p95 jitter</th><th>Probe loss</th><th>Replies</th></tr></thead>
+      <tbody>{sample.rows.map(({label, metrics}) => <tr key={label}>
+        <th scope="row">{label}</th>
+        {metrics ? <><td>{metrics.rtt} ms</td><td>{metrics.jitter}</td><td>{metrics.loss}</td><td>{metrics.replies}</td></>
+          : <td colSpan={4}>Unavailable / no verified sample</td>}
+      </tr>)}</tbody>
+    </table>
+  </div> : sample && <><div className="overview-grid">
     <Metric icon={<Gauge size={17}/>} label="Median RTT" value={sample.rtt + " ms"} tone="green" caption={sample.scope} />
     <Metric icon={<Activity size={17}/>} label="Jitter" value={sample.jitter} tone="blue" caption="95th percentile of RTT changes" />
     <Metric icon={<Network size={17}/>} label="Probe loss" value={sample.loss} tone="blue" caption={sample.replies} />
@@ -153,13 +170,13 @@ function App() {
     ];
   }, [nativeApp, serviceStatus, detectedGames]);
 
-  const runRetest = async () => {
+  const runRetest = async (pair = false) => {
     if (nativeApp) {
       if (locked || view.blocked) return;
       setTesting(true);
       setLastTest(null);
       try {
-        const result = await measureRelay(sendServiceCommand, selectedGame, regionId);
+        const result = await (pair ? compareLocal : measureRelay)(sendServiceCommand, selectedGame, regionId);
         setLastTest(result);
         setNotice(result.scope + " test complete. " + result.replies + ".");
       } catch (error) {
@@ -312,10 +329,12 @@ function App() {
                 </button>;
               })}
             </div>
-            <div className="section-heading"><div><h2>Route overview</h2><p>{nativeApp ? scope : `Example measurements for ${game.name}`}</p></div><span className="simulated-note">{nativeApp ? (sample ? "LAST TEST" : "NO SAMPLE") : "SIMULATED DATA"}</span></div>
+            <div className="section-heading"><div><h2>Route overview</h2><p>{nativeApp ? scope : `Example measurements for ${game.name}`}</p></div><span className="simulated-note">{nativeApp ? (stale ? "STALE" : sample ? "LAST TEST" : "NO SAMPLE") : "SIMULATED DATA"}</span></div>
+            {nativeApp && <button className="subtle-button compare-button" disabled={locked || view.blocked}
+              onClick={() => runRetest(true)}>Compare local relays</button>}
             {nativeApp ? (cards ?? <div className="route-empty">
               <Network size={20} aria-hidden="true"/>
-              <div><strong>{view.routed ? view.detail : testing ? "Waiting for relay replies" : "No relay sample"}</strong>
+              <div><strong>{view.routed ? view.detail : testing ? "Waiting for relay replies" : stale ? "Sample expired or provision changed. Test again." : "No relay sample"}</strong>
               <p>{view.routed ? "Traffic is routed. Live network metrics are unavailable." : "The test measures this PC to the relay only. It sends no game traffic."}</p></div>
             </div>) : (<div className="overview-grid">
               <Metric icon={<Gauge size={17}/>} label="Best estimated ping" value={`${bestRoute?.pingMs ?? 0} ms`} tone="green" caption={"Relay estimate · mock"} />
@@ -368,7 +387,7 @@ function App() {
       <div className="bottom-connect">
         <div className="connect-game"><div className="mini-game-icon">{(view.routed ? view.game : game.name).slice(0,1)}</div><div><strong>{view.routed ? view.game : game.name}</strong><small>{nativeApp ? (view.region ?? view.label) : (sessionConnected ? "Mock session running" : "Ready to optimize")}</small></div><ChevronDown size={14}/></div>
         <div className="connect-controls"><label>{nativeApp ? "Relay location" : "Region"} <select disabled={locked} value={view.region ?? selectedRegion} onChange={(e) => setRegion(e.target.value)}>{view.routed ? <option>{view.region}</option> : <><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></>}</select></label><label>Mode <select disabled={locked} value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">Auto / Smart</option><option value="single-best">Single best</option><option value="always-multipath" disabled>Always multipath (not available)</option><option value="manual" disabled={nativeApp}>Manual{nativeApp ? " (requires multiple configured paths)" : ""}</option></select></label></div>
-        <div className="connect-actions"><button className="subtle-button retest" onClick={runRetest} disabled={testing || (nativeApp && (view.blocked || sessionConnected))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
+        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && (view.blocked || sessionConnected))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
       </div>
     </div>
   );

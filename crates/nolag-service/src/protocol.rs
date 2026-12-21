@@ -31,6 +31,12 @@ pub enum IpcCommand {
         routing_mode: String,
     },
     Disconnect,
+    CompareLocal {
+        #[serde(rename = "gameId")]
+        game_id: String,
+        #[serde(rename = "regionId")]
+        region_id: String,
+    },
     Probe {
         #[serde(rename = "regionId")]
         region_id: String,
@@ -54,6 +60,12 @@ pub struct RelaySample {
 pub struct ServiceStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_sample: Option<RelaySample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_samples: Option<[Option<RelaySample>; 2]>,
     pub service_version: String,
     pub service_state: String,
     pub capture_backend: String,
@@ -72,6 +84,9 @@ impl Default for ServiceStatus {
     fn default() -> Self {
         Self {
             relay_sample: None,
+            probe_identity: None,
+            pair_identity: None,
+            local_samples: None,
             service_version: SERVICE_VERSION.to_owned(),
             service_state: "ready".to_owned(),
             capture_backend: "unavailable".to_owned(),
@@ -216,6 +231,7 @@ pub fn handle_request(line: &[u8]) -> IpcResponse {
                 "NoLag cannot connect yet because the signed Windows packet-capture backend is not installed. No Windows routes or filters were changed.",
             )
         }
+        IpcCommand::CompareLocal { game_id, region_id } |
         IpcCommand::Probe { game_id, region_id } => {
             if !valid_slug(&game_id) || !valid_slug(&region_id) {
                 return IpcResponse::failure(

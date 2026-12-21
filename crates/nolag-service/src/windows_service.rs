@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{PipeMode, NamedPipeServer, ServerOptions};
 use tokio::sync::mpsc;
-use tokio::sync::{Mutex as AsyncMutex, Semaphore};
+use tokio::sync::{watch, Mutex as AsyncMutex, Semaphore};
 use tokio::time::timeout;
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus as ScmServiceStatus,
@@ -47,6 +47,7 @@ struct ServiceRuntime {
     observer: Option<Arc<crate::windivert_observer::WinDivertFlowObserver>>,
     observer_status: FlowObserverStatus,
     connect_lock: AsyncMutex<()>,
+    connect_cancel: watch::Sender<u64>,
     active_connection: AsyncMutex<Option<crate::connection::windows::ActiveConnection>>,
 }
 
@@ -55,10 +56,12 @@ impl ServiceRuntime {
         observer: Option<Arc<crate::windivert_observer::WinDivertFlowObserver>>,
         observer_status: FlowObserverStatus,
     ) -> Self {
+        let (connect_cancel, _) = watch::channel(0_u64);
         Self {
             observer,
             observer_status,
             connect_lock: AsyncMutex::new(()),
+            connect_cancel,
             active_connection: AsyncMutex::new(None),
         }
     }
@@ -97,6 +100,11 @@ impl ServiceRuntime {
     }
 
     async fn disconnect(&self) {
+        // Signal before waiting for the connection mutex so an attempt waiting for
+        // game-flow metadata is cancelled promptly instead of blocking shutdown.
+        self.connect_cancel.send_modify(|generation| {
+            *generation = generation.wrapping_add(1);
+        });
         let _connect_guard = self.connect_lock.lock().await;
         let mut active = self.active_connection.lock().await;
         if let Some(mut connection) = active.take() {
@@ -111,6 +119,8 @@ impl ServiceRuntime {
         routing_mode: &str,
     ) -> Result<(), (String, String)> {
         let _connect_guard = self.connect_lock.lock().await;
+        let mut cancellation = self.connect_cancel.subscribe();
+        let _started_generation = *cancellation.borrow_and_update();
         if self.active_connection.lock().await.is_some() {
             return Err((
                 "already_connected".to_owned(),
@@ -138,7 +148,10 @@ impl ServiceRuntime {
         let route_mode = match routing_mode {
             "smart" => RouteMode::Smart,
             "single_best" => RouteMode::SingleBest,
-            "always_multipath" => RouteMode::AlwaysMultipath,
+            "always_multipath" => return Err((
+                "multipath_not_available".to_owned(),
+                "This build currently binds one local UDP interface. Choose Smart or Single Best until multi-interface binding is available.".to_owned(),
+            )),
             // The current desktop IPC does not include a path selector. For manual
             // mode, choose the only provisioned path (path 0) rather than guessing
             // between multiple interfaces.
@@ -177,15 +190,25 @@ impl ServiceRuntime {
             format!("The signed relay session could not be validated: {error}"),
         ))?;
 
-        let connection = crate::connection::windows::connect(
+        let connect_future = crate::connection::windows::connect(
             observer,
             provision,
             Duration::from_secs(3),
             Duration::from_secs(30),
-        ).await.map_err(|error| (
-            "connection_failed".to_owned(),
-            format!("NoLag could not establish the authenticated game route: {error}. Normal Windows routing remains in place."),
-        ))?;
+        );
+        let connection = tokio::select! {
+            result = connect_future => result.map_err(|error| (
+                "connection_failed".to_owned(),
+                format!("NoLag could not establish the authenticated game route: {error}. Normal Windows routing remains in place."),
+            ))?,
+            changed = cancellation.changed() => {
+                let _ = changed;
+                return Err((
+                    "connection_cancelled".to_owned(),
+                    "The connection attempt was cancelled. NoLag closed the pending tunnel and left normal Windows routing in place.".to_owned(),
+                ));
+            }
+        };
 
         let mut active = self.active_connection.lock().await;
         *active = Some(connection);

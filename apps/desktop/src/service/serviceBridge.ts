@@ -1,3 +1,4 @@
+import type { RelaySample } from "./measureRelay";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
 export type RoutingMode = "smart" | "single_best" | "always_multipath" | "manual";
@@ -7,7 +8,7 @@ export type ServiceCommand =
   | { type: "get_status" }
   | { type: "disconnect" }
   | { type: "connect"; gameId: string; regionId: string; routingMode: RoutingMode }
-  | { type: "probe"; gameId: string };
+  | { type: "probe"; gameId: string; regionId: string };
 
 export interface UdpEndpoint {
   localAddress: string;
@@ -31,6 +32,7 @@ export interface ObservedGameDestination {
 }
 
 export interface ServiceStatus {
+  relaySample?: RelaySample;
   serviceVersion: string;
   serviceState: string;
   captureBackend: string;

@@ -116,6 +116,7 @@ impl ServiceRuntime {
             capture_backend: if capture_available { "WinDivert".to_owned() } else { "unavailable".to_owned() },
             capture_available,
             traffic_redirected: redirected,
+            relay_sample: None,
             flow_observer_active,
             flow_observer_message,
             observed_game_destinations,
@@ -123,6 +124,29 @@ impl ServiceRuntime {
             active_region_id: region_id,
             message,
         }
+    }
+
+    async fn measure(&self, game: &str, region: &str) -> Result<crate::protocol::RelaySample, String> {
+        // A new handshake replaces the relay state for this provision's session ID.
+        // Serialize with Connect and refuse even an unhealthy pending game session.
+        let _guard = self.connect_lock.try_lock().map_err(|_| "Connection operation in progress.")?;
+        if self.active_connection.lock().await.is_some() {
+            return Err("Disconnect before testing the relay.".to_owned());
+        }
+        let (signed, public_key) = load_signed_session_provision()?;
+        if signed.claims.game_id != game || signed.claims.region_id != region {
+            return Err("Select the game and region from your signed relay session.".to_owned());
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)
+            .map_err(|_| "Invalid system clock.")?.as_secs();
+        let bind = if signed.claims.relay_addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        let provision = crate::connection::ProvisionedConnection::from_signed(
+            signed, &public_key, now, vec![bind.parse().expect("valid UDP bind")],
+            RouteMode::SingleBest, None,
+        ).map_err(|_| "Invalid or expired signed relay session.")?;
+        timeout(Duration::from_secs(4), crate::connection::windows::measure(provision))
+            .await.map_err(|_| "Relay measurement timed out.")?
+            .map_err(|_| "Could not authenticate or measure the provisioned relay.".to_owned())
     }
 
     async fn disconnect(&self) {
@@ -370,10 +394,21 @@ async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime) -> IpcRes
             runtime.disconnect().await;
             runtime_response(request_id, true, runtime.status().await, None)
         }
-        IpcCommand::Probe { .. } => {
+        IpcCommand::Probe { game_id, region_id } => {
             let mut response = handle_request(line);
             response.status = status;
-            response
+            if response.error.as_ref().map(|e| e.code.as_str()) != Some("probe_backend_unavailable") {
+                return response;
+            }
+            match runtime.measure(&game_id, &region_id).await {
+                Ok(sample) => {
+                    let mut status = runtime.status().await;
+                    status.relay_sample = Some(sample);
+                    runtime_response(request_id, true, status, None)
+                }
+                Err(message) => runtime_response(request_id, false, runtime.status().await,
+                    Some(IpcError { code: "probe_unavailable".to_owned(), message })),
+            }
         }
     }
 }

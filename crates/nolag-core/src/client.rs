@@ -347,6 +347,17 @@ impl TunnelSession {
         self.paths.get(&path_id).map(|path| path.local_addr)
     }
 
+    /// Finish the initial authenticated sample before starting the game receiver.
+    /// Includes the first successful path probe. Never run on a forwarding session.
+    pub async fn startup_sample(&mut self, path_id: u8) -> Result<ProbeStats, TunnelClientError> {
+        let mut stats = ProbeStats::default();
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            stats = self.probe_path(path_id, Duration::from_millis(500)).await?;
+        }
+        Ok(stats)
+    }
+
     pub fn path_snapshot(
         &mut self, path_id: u8, now: Instant, timeout: Duration, stability_penalty: f64,
     ) -> Result<PathSnapshot, TunnelClientError> {
@@ -469,6 +480,8 @@ mod tests {
             "127.0.0.1:0".parse().unwrap(), 1, Duration::from_millis(500),
         ).await.unwrap();
         assert_eq!(second.received, 1);
+        let sample = client.startup_sample(0).await.unwrap();
+        assert_eq!((sample.sent, sample.received, sample.lost), (5, 5, 0));
         assert_eq!(client.path_ids(), vec![0, 1]);
         assert_ne!(client.local_addr(0), client.local_addr(1));
 

@@ -1,3 +1,4 @@
+import { measureRelay } from "./service/measureRelay";
 import { useEffect, useMemo, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { CSSProperties, ReactNode } from "react";
@@ -32,6 +33,18 @@ function App() {
     : "Mock mode is active. All route values are simulated.");
   const [testing, setTesting] = useState(false);
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null);
+  const regionId = selectedRegion.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const [lastTest, setLastTest] = useState<Awaited<ReturnType<typeof measureRelay>> | null>(null);
+  const sample = serviceStatus && !serviceStatus.trafficRedirected &&
+    lastTest?.gameId === selectedGame && lastTest.regionId === regionId ? lastTest : null;
+  const scope = sample ? sample.scope + " only. Game server latency is excluded." :
+    "Test a provisioned relay while disconnected. No game traffic is sent.";
+  useEffect(() => { setLastTest(null); }, [selectedGame, regionId, serviceStatus?.trafficRedirected]);
+  const cards = sample && <div className="overview-grid">
+    <Metric icon={<Gauge size={17}/>} label="Median RTT" value={sample.rtt + " ms"} tone="green" caption={sample.scope} />
+    <Metric icon={<Activity size={17}/>} label="Jitter" value={sample.jitter} tone="blue" caption="95th percentile of RTT changes" />
+    <Metric icon={<Network size={17}/>} label="Probe loss" value={sample.loss} tone="blue" caption={sample.replies} />
+  </div>;
   const [detectedGames, setDetectedGames] = useState<DetectedGame[]>([]);
   const sessionConnected = nativeApp
     ? Boolean(serviceStatus?.trafficRedirected)
@@ -139,9 +152,20 @@ function App() {
     ];
   }, [nativeApp, serviceStatus, detectedGames]);
 
-  const runRetest = () => {
+  const runRetest = async () => {
     if (nativeApp) {
-      setNotice("Live route probing is not connected to the Windows capture backend yet. No synthetic values were changed.");
+      if (testing || sessionConnected) return;
+      setTesting(true);
+      setLastTest(null);
+      try {
+        const result = await measureRelay(sendServiceCommand, selectedGame, regionId);
+        setLastTest(result);
+        setNotice(result.scope + " test complete. " + result.replies + ".");
+      } catch (error) {
+        setNotice(String(error));
+      } finally {
+        setTesting(false);
+      }
       return;
     }
     setTesting(true);
@@ -225,7 +249,7 @@ function App() {
       const result = await sendServiceCommand({
         type: "connect",
         gameId: selectedGame,
-        regionId: selectedRegion.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+        regionId,
         routingMode: routeMode === "single-best"
           ? "single_best"
           : routeMode === "always-multipath"
@@ -313,12 +337,12 @@ function App() {
                 </button>;
               })}
             </div>
-            <div className="section-heading"><div><h2>Route overview</h2><p>{nativeApp ? "Live route measurements are not available in this build." : `Example measurements for ${game.name}`}</p></div><span className="simulated-note">{nativeApp ? "ROUTE METRICS NOT CONNECTED" : "SIMULATED DATA"}</span></div>
-            <div className="overview-grid">
-              <Metric icon={<Gauge size={17}/>} label="Best estimated ping" value={nativeApp ? "—" : `${bestRoute?.pingMs ?? 0} ms`} tone="green" caption={nativeApp ? "Waiting for live relay metrics" : "Relay estimate · mock"} />
-              <Metric icon={<Activity size={17}/>} label="Jitter" value={nativeApp ? "—" : `${bestRoute?.jitterMs ?? 0} ms`} tone="blue" caption={nativeApp ? "Waiting for live path probes" : "Variation in latency"} />
-              <Metric icon={<Network size={17}/>} label="Packet loss" value={nativeApp ? "—" : `${bestRoute?.lossPercent ?? 0}%`} tone="green" caption={nativeApp ? "No live packets measured" : "Simulated packet loss"} />
-            </div>
+            <div className="section-heading"><div><h2>Route overview</h2><p>{nativeApp ? scope : `Example measurements for ${game.name}`}</p></div><span className="simulated-note">{nativeApp ? (sample ? "LAST TEST" : "NO SAMPLE") : "SIMULATED DATA"}</span></div>
+            {nativeApp ? cards : (<div className="overview-grid">
+              <Metric icon={<Gauge size={17}/>} label="Best estimated ping" value={`${bestRoute?.pingMs ?? 0} ms`} tone="green" caption={"Relay estimate · mock"} />
+              <Metric icon={<Activity size={17}/>} label="Jitter" value={`${bestRoute?.jitterMs ?? 0} ms`} tone="blue" caption={"Variation in latency"} />
+              <Metric icon={<Network size={17}/>} label="Packet loss" value={`${bestRoute?.lossPercent ?? 0}%`} tone="green" caption={"Simulated packet loss"} />
+            </div>)}
             <div className="callout"><ShieldCheck size={18}/><div><strong>Built to keep your other apps untouched</strong><p>{nativeApp
                 ? "The Windows service includes a single-path, exact-flow UDP bridge. Traffic is redirected only when the verified WinDivert package, a matching signed session, a running relay and a verified game UDP allowlist are all configured. Browser preview mode never changes network traffic."
                 : "NoLag is designed to redirect only the selected game’s UDP traffic. This demo does not modify your network."}</p></div></div>
@@ -328,7 +352,7 @@ function App() {
             <div className="page-heading"><div><div className="eyebrow">SESSION MONITOR</div><h1>Live performance</h1><p>{game.name} · {selectedRegion} · {nativeApp ? (sessionConnected ? "Windows service session" : "No active relay session") : "simulated session"}</p></div><span className={`connection-pill ${sessionConnected ? "on" : ""}`}><i />{sessionConnected ? (nativeApp ? "Connected" : "Connected (mock)") : "Disconnected"}</span></div>
             <div className="live-hero"><div><span className="eyebrow">ESTIMATED ROUTE PING</span><div className="hero-ping">{nativeApp ? "—" : sessionConnected ? "39" : "--"}<small>ms</small></div><p>{nativeApp ? (sessionConnected ? "Live path measurements are not exposed yet." : "Connect after relay provisioning is available.") : sessionConnected ? "Simulated optimized route" : "Connect to start the mock session"}</p></div>{!nativeApp && <div className="live-comparison"><div><span>NoLag (simulated)</span><strong>39 ms</strong></div><div><span>Direct baseline</span><strong>87 ms</strong></div><div><span>Difference</span><strong className="positive">−48 ms</strong></div></div>}</div>
             <div className="section-heading"><div><h2>{nativeApp ? "Route measurements" : "Active paths"}</h2><p>{nativeApp ? "Live telemetry is not available in this service build." : "Path status is simulated, not measured."}</p></div></div>
-            {nativeApp ? <div className="empty-panel"><Network size={28}/><h2>No live route measurements</h2><p>{sessionConnected ? "The service reports an active capture session, but path metrics are not yet exposed to the desktop interface." : "No optimized session is active. The Windows service currently requires a provisioned relay session and an installed capture backend."}</p></div> : <div className="path-list">{routes.filter((r) => r.kind === "direct" || r.kind === "relay").map((r) => <div className="path-row" key={r.id}><span className={`path-status ${sessionConnected && r.id === "frankfurt" ? "active" : ""}`} /><strong>{r.label}</strong><span>{r.pingMs} ms</span><span>{r.lossPercent}% loss</span><span className="path-state">{sessionConnected && r.id === "frankfurt" ? "Active path" : r.kind === "direct" ? "Baseline" : "Standby"}</span></div>)}</div>}
+            {nativeApp ? <div className="empty-panel"><Network size={28}/><h2>No live route measurements</h2><p>{sessionConnected ? "Relay tests are disabled during forwarding to avoid interrupting game packets." : "Use Test relay on the Games page to measure the provisioned relay before connecting."}</p></div> : <div className="path-list">{routes.filter((r) => r.kind === "direct" || r.kind === "relay").map((r) => <div className="path-row" key={r.id}><span className={`path-status ${sessionConnected && r.id === "frankfurt" ? "active" : ""}`} /><strong>{r.label}</strong><span>{r.pingMs} ms</span><span>{r.lossPercent}% loss</span><span className="path-state">{sessionConnected && r.id === "frankfurt" ? "Active path" : r.kind === "direct" ? "Baseline" : "Standby"}</span></div>)}</div>}
             {!nativeApp && <div className="callout"><AlertTriangle size={18}/><div><strong>Demo data only</strong><p>These values are generated locally to preview the experience. They are not evidence of an actual latency improvement.</p></div></div>}
           </section>}
 
@@ -365,7 +389,7 @@ function App() {
       <div className="bottom-connect">
         <div className="connect-game"><div className="mini-game-icon">{game.name.slice(0,1)}</div><div><strong>{game.name}</strong><small>{nativeApp ? (sessionConnected ? "Windows session active" : "No active relay session") : (sessionConnected ? "Mock session running" : "Ready to optimize")}</small></div><ChevronDown size={14}/></div>
         <div className="connect-controls"><label>{nativeApp ? "Relay location" : "Region"} <select value={selectedRegion} onChange={(e) => setRegion(e.target.value)}><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></select></label><label>Mode <select value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">Auto / Smart</option><option value="single-best">Single best</option><option value="always-multipath" disabled>Always multipath (not available)</option><option value="manual" disabled={nativeApp}>Manual{nativeApp ? " (requires multiple configured paths)" : ""}</option></select></label></div>
-        <div className="connect-actions"><button className="subtle-button retest" onClick={runRetest} disabled={testing || nativeApp} title={nativeApp ? "Live route probing is not implemented in this native build yet." : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : "Re-test"}</button><button className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{sessionConnected ? "Disconnect" : "Connect"}</button></div>
+        <div className="connect-actions"><button className="subtle-button retest" onClick={runRetest} disabled={testing || (nativeApp && sessionConnected)} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && testing && !sessionConnected} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{sessionConnected ? "Disconnect" : "Connect"}</button></div>
       </div>
     </div>
   );

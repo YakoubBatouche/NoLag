@@ -32,6 +32,8 @@ pub enum IpcCommand {
     },
     Disconnect,
     Probe {
+        #[serde(rename = "regionId")]
+        region_id: String,
         #[serde(rename = "gameId")]
         game_id: String,
     },
@@ -39,7 +41,19 @@ pub enum IpcCommand {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct RelaySample {
+    pub loopback: bool,
+    pub sent: u32,
+    pub received: u32,
+    pub median_rtt_us: u64,
+    pub jitter_p95_us: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ServiceStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_sample: Option<RelaySample>,
     pub service_version: String,
     pub service_state: String,
     pub capture_backend: String,
@@ -57,6 +71,7 @@ pub struct ServiceStatus {
 impl Default for ServiceStatus {
     fn default() -> Self {
         Self {
+            relay_sample: None,
             service_version: SERVICE_VERSION.to_owned(),
             service_state: "ready".to_owned(),
             capture_backend: "unavailable".to_owned(),
@@ -201,13 +216,13 @@ pub fn handle_request(line: &[u8]) -> IpcResponse {
                 "NoLag cannot connect yet because the signed Windows packet-capture backend is not installed. No Windows routes or filters were changed.",
             )
         }
-        IpcCommand::Probe { game_id } => {
-            if !valid_slug(&game_id) {
+        IpcCommand::Probe { game_id, region_id } => {
+            if !valid_slug(&game_id) || !valid_slug(&region_id) {
                 return IpcResponse::failure(
                     request_id,
                     status,
                     "invalid_game_selection",
-                    "The game ID is not valid.",
+                    "The game or region ID is not valid.",
                 );
             }
             IpcResponse::failure(
@@ -320,6 +335,29 @@ mod tests {
         }"#;
         let status: ServiceStatus = serde_json::from_str(legacy).unwrap();
         assert!(status.observed_game_destinations.is_empty());
+        assert!(status.relay_sample.is_none());
+    }
+
+    #[test]
+    fn probe_accepts_only_game_and_region_slugs() {
+        let valid = request(r#"{"type":"probe","gameId":"league-of-legends","regionId":"frankfurt"}"#);
+        assert_eq!(handle_request(&valid).error.unwrap().code, "probe_backend_unavailable");
+        let invalid = request(r#"{"type":"probe","gameId":"league-of-legends","regionId":"bad region"}"#);
+        assert_eq!(handle_request(&invalid).error.unwrap().code, "invalid_game_selection");
+        let extra = request(r#"{"type":"probe","gameId":"league-of-legends","regionId":"frankfurt","address":"127.0.0.1"}"#);
+        assert_eq!(handle_request(&extra).error.unwrap().code, "invalid_request");
+    }
+
+    #[test]
+    fn relay_sample_wire_format() {
+        let mut response = handle_request(&request(r#"{"type":"get_status"}"#));
+        response.status.relay_sample = Some(RelaySample {
+            loopback: true, sent: 5, received: 4, median_rtt_us: 420, jitter_p95_us: Some(70),
+        });
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(json["status"]["relaySample"], serde_json::json!({
+            "loopback": true, "sent": 5, "received": 4, "medianRttUs": 420, "jitterP95Us": 70
+        }));
     }
 
     #[test]

@@ -221,6 +221,30 @@ pub mod windows {
     use tokio::runtime::Handle;
     use tokio::time::{sleep, timeout};
 
+    /// Own a fresh UDP socket and tunnel exclusively for the duration of this test.
+    /// Caller holds the connect lock and checks that no game session is active.
+    pub async fn measure(provision: ProvisionedConnection)
+        -> Result<crate::protocol::RelaySample, ConnectionError>
+    {
+        provision.validate()?;
+        let mut diagnostic = TunnelSession::connect(
+            provision.local_binds[0], provision.relay_addr, provision.session_id,
+            &provision.psk, 0, Duration::from_millis(500),
+        ).await?;
+        let stats = diagnostic.startup_sample(0).await?;
+        Ok(crate::protocol::RelaySample {
+            loopback: match provision.relay_addr.ip() {
+                std::net::IpAddr::V4(ip) => ip.is_loopback(),
+                std::net::IpAddr::V6(ip) => ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v| v.is_loopback()),
+            },
+            sent: stats.sent,
+            received: stats.received,
+            median_rtt_us: (stats.median_rtt_ms * 1000.0).round() as u64,
+            jitter_p95_us: (stats.received >= 2)
+                .then(|| (stats.jitter_p95_ms * 1000.0).round() as u64),
+        })
+    }
+
     pub struct ActiveConnection {
         pub game_id: String,
         pub region_id: String,

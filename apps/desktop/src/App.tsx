@@ -39,22 +39,35 @@ function App() {
   useEffect(() => {
     if (!nativeApp) return;
     let active = true;
-    void sendServiceCommand({ type: "get_status" })
-      .then((response) => {
-        if (active) {
-          setServiceStatus(response.status);
-          setNotice(response.status.message);
-        }
-      })
-      .catch((error: unknown) => {
-        if (active) setNotice(`NoLag service is not reachable: ${String(error)}`);
-      });
+
+    const refreshServiceStatus = async (announce: boolean) => {
+      try {
+        const response = await sendServiceCommand({ type: "get_status" });
+        if (!active) return;
+        setServiceStatus(response.status);
+        if (announce) setNotice(response.status.message);
+      } catch (error: unknown) {
+        if (!active) return;
+        setServiceStatus(null);
+        if (announce) setNotice(`NoLag service is not reachable: ${String(error)}`);
+      }
+    };
+
+    void refreshServiceStatus(true);
+    const statusTimer = window.setInterval(() => {
+      void refreshServiceStatus(false);
+    }, 5000);
+
     void discoverGames()
       .then((games) => { if (active) setDetectedGames(games); })
       .catch((error: unknown) => {
         if (active) setNotice(`Windows game discovery is unavailable: ${String(error)}`);
       });
-    return () => { active = false; };
+
+    return () => {
+      active = false;
+      window.clearInterval(statusTimer);
+    };
   }, [nativeApp]);
 
   const bestRoute = useMemo(() => routes.filter((r) => r.kind === "relay").sort((a, b) => b.score - a.score)[0], [routes]);

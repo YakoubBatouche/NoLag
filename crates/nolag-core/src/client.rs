@@ -5,18 +5,21 @@ use nolag_crypto::handshake::{create_client_hello, verify_server_hello, Handshak
 use nolag_proto::{PacketKind, PathKind, ReplayWindow, RouteSample, TunnelHeader, WireError, HEADER_LEN, PROTOCOL_VERSION};
 use rand::rngs::OsRng;
 use rand::RngCore;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::net::UdpSocket;
+use tokio::sync::mpsc::{self, Receiver, Sender};
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use x25519_dalek::StaticSecret;
 
 pub const MAX_TUNNEL_DATAGRAM: usize = 1400;
 const MAX_RECEIVE_BUFFER: usize = 2048;
 const REKEY_SEQUENCE_LIMIT: u32 = u32::MAX - 1024;
+const INCOMING_CHANNEL_CAPACITY: usize = 1024;
 
 #[derive(Debug, Error)]
 pub enum TunnelClientError {
@@ -34,13 +37,32 @@ pub enum TunnelClientError {
     #[error("game datagram exceeds the no-fragment tunnel payload limit")] PayloadTooLarge,
     #[error("game flow source and destination ports must be non-zero")] InvalidFlowTuple,
     #[error("path list is empty or contains duplicate path IDs")] InvalidPathList,
+    #[error("timed out waiting for a game UDP packet")] ReceiveTimeout,
+    #[error("all relay path receivers have stopped")] ReceiverClosed,
 }
 
-struct RelayPath { socket: UdpSocket, local_addr: SocketAddr, relay_addr: SocketAddr, measurements: ProbeWindow }
+struct RelayPath {
+    socket: std::sync::Arc<UdpSocket>,
+    local_addr: SocketAddr,
+    relay_addr: SocketAddr,
+    measurements: ProbeWindow,
+    reader_task: JoinHandle<()>,
+}
 
-/// A single authenticated relay session can be reached through several interface-bound UDP sockets.
-/// This bootstrap provides handshake, path probing and outbound datagram duplication. Inbound game
-/// packet delivery is a separate service integration step and is not implemented here yet.
+struct IncomingDatagram {
+    path_id: u8,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceivedGamePacket {
+    pub header: TunnelHeader,
+    pub payload: Vec<u8>,
+}
+
+/// One authenticated relay session reached through multiple source-bound UDP paths.
+/// The caller supplies original game UDP datagrams and receives authenticated replies here.
+/// A Windows packet-capture/service layer still needs to connect this API to real game sockets.
 pub struct TunnelSession {
     session_id: u64,
     session_key: [u8; 32],
@@ -48,6 +70,9 @@ pub struct TunnelSession {
     inbound_replay: ReplayWindow,
     paths: HashMap<u8, RelayPath>,
     used_path_ids: HashSet<u8>,
+    incoming_tx: Sender<IncomingDatagram>,
+    incoming_rx: Receiver<IncomingDatagram>,
+    pending_datagrams: VecDeque<IncomingDatagram>,
 }
 
 impl TunnelSession {
@@ -88,13 +113,22 @@ impl TunnelSession {
         }).await.map_err(|_| TunnelClientError::HandshakeTimeout)??;
 
         let local_addr = socket.local_addr()?;
+        let socket = std::sync::Arc::new(socket);
+        let (incoming_tx, incoming_rx) = mpsc::channel(INCOMING_CHANNEL_CAPACITY);
         let mut session = Self {
-            session_id, session_key, next_sequence: 1,
+            session_id,
+            session_key,
+            next_sequence: 1,
             inbound_replay: ReplayWindow::default(),
-            paths: HashMap::new(), used_path_ids: HashSet::from([path_id]),
+            paths: HashMap::new(),
+            used_path_ids: HashSet::from([path_id]),
+            incoming_tx,
+            incoming_rx,
+            pending_datagrams: VecDeque::new(),
         };
+        let reader_task = session.spawn_path_reader(path_id, socket.clone());
         session.paths.insert(path_id, RelayPath {
-            socket, local_addr, relay_addr, measurements: ProbeWindow::default(),
+            socket, local_addr, relay_addr, measurements: ProbeWindow::default(), reader_task,
         });
         let stats = session.probe_path(path_id, request_timeout).await?;
         if stats.received == 0 { return Err(TunnelClientError::ProbeTimeout); }
@@ -111,28 +145,153 @@ impl TunnelSession {
         let socket = UdpSocket::bind(local_bind).await?;
         socket.connect(relay_addr).await?;
         let local_addr = socket.local_addr()?;
-        let mut candidate = RelayPath {
-            socket, local_addr, relay_addr, measurements: ProbeWindow::default(),
-        };
-        let sequence = self.allocate_sequence()?;
-        let stats = probe_on_socket(
-            self.session_id, &self.session_key, sequence, path_id, &candidate.socket,
-            &mut candidate.measurements, &mut self.inbound_replay, request_timeout,
-        ).await?;
-        if stats.received == 0 { return Err(TunnelClientError::ProbeTimeout); }
-        self.paths.insert(path_id, candidate);
-        Ok(stats)
+        let socket = std::sync::Arc::new(socket);
+        let reader_task = self.spawn_path_reader(path_id, socket.clone());
+        self.paths.insert(path_id, RelayPath {
+            socket, local_addr, relay_addr, measurements: ProbeWindow::default(), reader_task,
+        });
+        match self.probe_path(path_id, request_timeout).await {
+            Ok(stats) if stats.received > 0 => Ok(stats),
+            Ok(_) => {
+                if let Some(path) = self.paths.remove(&path_id) { path.reader_task.abort(); }
+                Err(TunnelClientError::ProbeTimeout)
+            }
+            Err(error) => {
+                if let Some(path) = self.paths.remove(&path_id) { path.reader_task.abort(); }
+                Err(error)
+            }
+        }
     }
 
     pub async fn probe_path(&mut self, path_id: u8, request_timeout: Duration)
         -> Result<ProbeStats, TunnelClientError>
     {
         let sequence = self.allocate_sequence()?;
+        let payload = sequence.to_be_bytes();
+        let (socket, _) = {
+            let path = self.paths.get_mut(&path_id).ok_or(TunnelClientError::UnknownPath)?;
+            let sent_at = Instant::now();
+            if !path.measurements.record_sent(sequence, sent_at) {
+                return Err(TunnelClientError::ProbeSequenceCollision);
+            }
+            (path.socket.clone(), sent_at)
+        };
+        let mut header = TunnelHeader::default();
+        header.kind = PacketKind::Probe;
+        header.session_id = self.session_id;
+        header.path_id = path_id;
+        header.sequence = sequence;
+        header.sent_at_micros = monotonic_micros();
+        let frame = seal(&self.session_key, &header, &payload, Direction::ClientToRelay)?;
+        socket.send(&frame).await?;
+
+        let mut deferred = VecDeque::new();
+        let expected_session = self.session_id;
+        let key = self.session_key;
+        let expected_body = payload.to_vec();
+        let inbound_replay = &mut self.inbound_replay;
+        let incoming_rx = &mut self.incoming_rx;
+        let response = timeout(request_timeout, async {
+            loop {
+                let event = incoming_rx.recv().await.ok_or(TunnelClientError::ReceiverClosed)?;
+                if event.path_id != path_id || event.bytes.len() < HEADER_LEN + 16
+                    || event.bytes.len() > MAX_TUNNEL_DATAGRAM {
+                    deferred.push_back(event);
+                    continue;
+                }
+                let outer = match TunnelHeader::decode(&event.bytes[..HEADER_LEN]) {
+                    Ok(value) => value,
+                    Err(_) => continue,
+                };
+                if outer.kind != PacketKind::ProbeReply || outer.session_id != expected_session
+                    || outer.path_id != path_id {
+                    deferred.push_back(event);
+                    continue;
+                }
+                let Ok((verified, body)) = open(&key, &event.bytes, Direction::RelayToClient) else {
+                    continue;
+                };
+                if verified.kind != PacketKind::ProbeReply || verified.path_id != path_id
+                    || body != expected_body || !inbound_replay.accept(verified.sequence) {
+                    continue;
+                }
+                return Ok::<Instant, TunnelClientError>(Instant::now());
+            }
+        }).await;
+        self.pending_datagrams.extend(deferred);
+        match response {
+            Ok(Ok(reply_at)) => {
+                if let Some(path) = self.paths.get_mut(&path_id) {
+                    let _ = path.measurements.record_reply(sequence, reply_at);
+                }
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {}
+        }
         let path = self.paths.get_mut(&path_id).ok_or(TunnelClientError::UnknownPath)?;
-        probe_on_socket(
-            self.session_id, &self.session_key, sequence, path_id, &path.socket,
-            &mut path.measurements, &mut self.inbound_replay, request_timeout,
-        ).await
+        Ok(path.measurements.snapshot(Instant::now(), request_timeout))
+    }
+
+    /// Receive one authenticated game response. Duplicate copies arriving on different
+    /// paths are discarded by the shared relay-to-client replay window.
+    pub async fn recv_game_packet(
+        &mut self,
+        receive_timeout: Duration,
+    ) -> Result<ReceivedGamePacket, TunnelClientError> {
+        let receive = async {
+            loop {
+                let event = if let Some(queued) = self.pending_datagrams.pop_front() {
+                    queued
+                } else {
+                    self.incoming_rx.recv().await.ok_or(TunnelClientError::ReceiverClosed)?
+                };
+                if event.bytes.len() < HEADER_LEN + 16 || event.bytes.len() > MAX_TUNNEL_DATAGRAM {
+                    continue;
+                }
+                let outer = match TunnelHeader::decode(&event.bytes[..HEADER_LEN]) {
+                    Ok(value) => value,
+                    Err(_) => continue,
+                };
+                if outer.session_id != self.session_id || outer.path_id != event.path_id
+                    || outer.kind != PacketKind::Data || !self.paths.contains_key(&event.path_id) {
+                    continue;
+                }
+                let Ok((header, payload)) = open(
+                    &self.session_key, &event.bytes, Direction::RelayToClient
+                ) else { continue; };
+                if header.kind != PacketKind::Data || header.session_id != self.session_id
+                    || header.path_id != event.path_id || header.source_port == 0
+                    || header.destination_port == 0 || !self.inbound_replay.accept(header.sequence) {
+                    continue;
+                }
+                return Ok::<ReceivedGamePacket, TunnelClientError>(ReceivedGamePacket { header, payload });
+            }
+        };
+        timeout(receive_timeout, receive).await.map_err(|_| TunnelClientError::ReceiveTimeout)?
+    }
+
+    fn spawn_path_reader(
+        &self,
+        path_id: u8,
+        socket: std::sync::Arc<UdpSocket>,
+    ) -> JoinHandle<()> {
+        let sender = self.incoming_tx.clone();
+        tokio::spawn(async move {
+            let mut buffer = [0_u8; MAX_RECEIVE_BUFFER];
+            loop {
+                let length = match socket.recv(&mut buffer).await {
+                    Ok(length) => length,
+                    Err(_) => break,
+                };
+                if length > MAX_TUNNEL_DATAGRAM { continue; }
+                if sender.send(IncomingDatagram {
+                    path_id,
+                    bytes: buffer[..length].to_vec(),
+                }).await.is_err() {
+                    break;
+                }
+            }
+        })
     }
 
     pub async fn probe_all_paths(&mut self, request_timeout: Duration)
@@ -202,45 +361,6 @@ impl TunnelSession {
     }
 }
 
-async fn probe_on_socket(
-    session_id: u64, key: &[u8; 32], sequence: u32, path_id: u8, socket: &UdpSocket,
-    measurements: &mut ProbeWindow, inbound_replay: &mut ReplayWindow, request_timeout: Duration,
-) -> Result<ProbeStats, TunnelClientError> {
-    let sent_at = Instant::now();
-    if !measurements.record_sent(sequence, sent_at) { return Err(TunnelClientError::ProbeSequenceCollision); }
-    let payload = sequence.to_be_bytes();
-    let mut header = TunnelHeader::default();
-    header.kind = PacketKind::Probe;
-    header.session_id = session_id;
-    header.path_id = path_id;
-    header.sequence = sequence;
-    header.sent_at_micros = monotonic_micros();
-    socket.send(&seal(key, &header, &payload, Direction::ClientToRelay)?).await?;
-
-    let mut buffer = [0_u8; MAX_RECEIVE_BUFFER];
-    let response = timeout(request_timeout, async {
-        loop {
-            let length = socket.recv(&mut buffer).await?;
-            if length < HEADER_LEN + 16 || length > MAX_TUNNEL_DATAGRAM { continue; }
-            let response_header = match TunnelHeader::decode(&buffer[..HEADER_LEN]) {
-                Ok(value) => value, Err(_) => continue,
-            };
-            if response_header.kind != PacketKind::ProbeReply
-                || response_header.session_id != session_id || response_header.path_id != path_id { continue; }
-            let Ok((verified, body)) = open(key, &buffer[..length], Direction::RelayToClient) else { continue; };
-            if verified.kind != PacketKind::ProbeReply || body.as_slice() != payload.as_slice()
-                || !inbound_replay.accept(verified.sequence) { continue; }
-            return Ok::<Instant, io::Error>(Instant::now());
-        }
-    }).await;
-    match response {
-        Ok(Ok(at)) => { let _ = measurements.record_reply(sequence, at); }
-        Ok(Err(error)) => return Err(TunnelClientError::Io(error)),
-        Err(_) => {}
-    }
-    Ok(measurements.snapshot(Instant::now(), request_timeout))
-}
-
 fn monotonic_micros() -> u64 {
     use std::sync::OnceLock;
     static START: OnceLock<Instant> = OnceLock::new();
@@ -264,8 +384,10 @@ mod tests {
         let server_task = tokio::spawn(async move {
             let mut session_key: Option<[u8; 32]> = None;
             let mut tx_sequence = 1_u32;
+            let mut client_paths: HashMap<u8, SocketAddr> = HashMap::new();
             let mut buffer = [0_u8; 2048];
             let mut received_data = 0;
+            let mut last_game_header: Option<TunnelHeader> = None;
             while received_data < 2 {
                 let (length, peer) = server_socket.recv_from(&mut buffer).await.unwrap();
                 let header = TunnelHeader::decode(&buffer[..HEADER_LEN]).unwrap();
@@ -273,6 +395,7 @@ mod tests {
                     PacketKind::HandshakeInit => {
                         let accepted = handshake.accept(header.session_id, &buffer[HEADER_LEN..length]).unwrap();
                         session_key = Some(accepted.session_key);
+                        client_paths.insert(header.path_id, peer);
                         let mut reply_header = TunnelHeader::default();
                         reply_header.kind = PacketKind::HandshakeReply;
                         reply_header.session_id = session_id;
@@ -284,6 +407,7 @@ mod tests {
                     PacketKind::Probe => {
                         let key = session_key.as_ref().unwrap();
                         let (verified, payload) = open(key, &buffer[..length], Direction::ClientToRelay).unwrap();
+                        client_paths.insert(verified.path_id, peer);
                         let mut reply_header = verified;
                         reply_header.kind = PacketKind::ProbeReply;
                         reply_header.sequence = tx_sequence;
@@ -294,11 +418,38 @@ mod tests {
                     PacketKind::Data => {
                         let key = session_key.as_ref().unwrap();
                         let (verified, _) = open(key, &buffer[..length], Direction::ClientToRelay).unwrap();
+                        last_game_header = Some(verified.clone());
                         data_tx.send((verified.path_id, verified.sequence)).await.unwrap();
                         received_data += 1;
                     }
                     _ => panic!("unexpected packet type"),
                 }
+            }
+
+            // Simulate one game response duplicated to both registered client paths.
+            let game = last_game_header.expect("at least one game packet");
+            for path_id in [0_u8, 1_u8] {
+                let reply_header = TunnelHeader {
+                    version: PROTOCOL_VERSION,
+                    kind: PacketKind::Data,
+                    session_id,
+                    path_id,
+                    flags: 0,
+                    sequence: tx_sequence,
+                    flow_id: game.flow_id,
+                    sent_at_micros: 10,
+                    source_ip: game.destination_ip,
+                    destination_ip: game.source_ip,
+                    source_port: game.destination_port,
+                    destination_port: game.source_port,
+                };
+                let reply = seal(
+                    session_key.as_ref().unwrap(),
+                    &reply_header,
+                    b"server-reply",
+                    Direction::RelayToClient,
+                ).unwrap();
+                server_socket.send_to(&reply, client_paths.get(&path_id).unwrap()).await.unwrap();
             }
         });
 
@@ -322,6 +473,23 @@ mod tests {
         let second = data_rx.recv().await.unwrap();
         assert_eq!(first.1, second.1);
         assert_ne!(first.0, second.0);
+
+        let received = client.recv_game_packet(Duration::from_millis(500)).await.unwrap();
+        assert_eq!(received.payload, b"server-reply");
+        assert_eq!(received.header.flow_id, 7);
+        // The relay's duplicate copy has the same logical sequence, so it must be discarded.
+        assert!(matches!(
+            client.recv_game_packet(Duration::from_millis(50)).await,
+            Err(TunnelClientError::ReceiveTimeout)
+        ));
         server_task.await.unwrap();
+    }
+}
+
+impl Drop for TunnelSession {
+    fn drop(&mut self) {
+        for path in self.paths.values() {
+            path.reader_task.abort();
+        }
     }
 }

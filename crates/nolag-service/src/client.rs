@@ -1,7 +1,7 @@
 //! Client-side transport for the local NoLag Windows service.
 //! The protocol types stay cross-platform; only the named-pipe transport is Windows-only.
 
-use crate::protocol::{IpcRequest, IpcResponse, IPC_PROTOCOL_VERSION, MAX_IPC_LINE_BYTES};
+use crate::protocol::{IpcRequest, IpcResponse, MAX_IPC_LINE_BYTES};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -42,6 +42,7 @@ pub async fn send_request(request: IpcRequest) -> Result<IpcResponse, IpcClientE
 #[cfg(windows)]
 mod windows_pipe {
     use super::*;
+    use crate::protocol::IPC_PROTOCOL_VERSION;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::windows::named_pipe::ClientOptions;

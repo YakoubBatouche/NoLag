@@ -174,12 +174,12 @@ mod tests {
         let local = if is_ipv6 {
             "2001:db8::10".parse::<IpAddr>().unwrap()
         } else {
-            Ipv6Addr::from([0,0,0,0,0,0,0,0,0,0,0xff,0xff,192,168,1,10])
+            IpAddr::V6(Ipv6Addr::from([0,0,0,0,0,0,0,0,0,0,0xff,0xff,192,168,1,10]))
         };
         let remote = if is_ipv6 {
             "2001:db8:1::42".parse::<IpAddr>().unwrap()
         } else {
-            Ipv6Addr::from([0,0,0,0,0,0,0,0,0,0,0xff,0xff,203,0,113,42])
+            IpAddr::V6(Ipv6Addr::from([0,0,0,0,0,0,0,0,0,0,0xff,0xff,203,0,113,42]))
         };
         write_address(&mut record, 36, local);
         write_address(&mut record, 52, remote);

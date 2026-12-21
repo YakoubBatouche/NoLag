@@ -21,18 +21,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use thiserror::Error;
 use windows_sys::Win32::Foundation::{GetLastError, HWND};
-use windows_sys::Win32::Security::WinTrust::{
-    WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2,
-    WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
-    WTD_CHOICE_FILE, WTD_DISABLE_MD2_MD4, WTD_REVOKE_WHOLECHAIN,
-    WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
-    WTD_UICONTEXT_INSTALL,
-};
 
 const WINDIVERT_LAYER_FLOW: i32 = 2;
 const WINDIVERT_FLAG_SNIFF: u64 = 1;
 const WINDIVERT_FLAG_RECV_ONLY: u64 = 4;
-const WINDIVERT_SHUTDOWN_RECV: u32 = 0;
+const WINDIVERT_SHUTDOWN_RECV: u32 = 1;
 const WINDIVERT_ADDRESS_SIZE: usize = 80;
 const WINDIVERT_ERROR_NO_DATA: u32 = 232;
 const WINDIVERT_ERROR_OPERATION_ABORTED: u32 = 995;
@@ -138,11 +131,20 @@ impl WinDivertFlowObserver {
         let dll_path = driver_dir.join("WinDivert.dll");
         let sys_path = driver_dir.join("WinDivert64.sys");
 
+        // Verify both files before loading any code or asking Windows to install a driver.
         for path in [&dll_path, &sys_path] {
             verify_installed_driver_file(path)?;
         }
 
+        // The package directory must be ACL-protected by the installer. Safe DLL search
+        // flags prevent loading dependencies from the current directory or PATH.
         let api = Arc::new(WinDivertApi::load(&dll_path)?);
+
+        // Snapshot supported game PIDs before opening the driver handle; if discovery fails,
+        // the function exits without an open handle to leak.
+        let tracker = Arc::new(Mutex::new(GameFlowTracker::default()));
+        refresh_process_snapshot(&tracker)?;
+
         let filter = CString::new("udp").expect("fixed FLOW filter is valid");
         let handle = unsafe {
             (api.open)(
@@ -156,50 +158,56 @@ impl WinDivertFlowObserver {
             return Err(FlowObserverError::OpenFailed(unsafe { GetLastError() }));
         }
 
-        let tracker = Arc::new(Mutex::new(GameFlowTracker::default()));
-        refresh_process_snapshot(&tracker)?;
         let stop = Arc::new(AtomicBool::new(false));
         let shared_handle = Arc::new(AtomicUsize::new(handle as usize));
 
-        let worker = {
-            let api = api.clone();
-            let tracker = tracker.clone();
-            let stop = stop.clone();
-            let shared_handle = shared_handle.clone();
-            let handle_value = handle as usize;
-            thread::Builder::new()
-                .name("NoLag-WinDivert-FLOW".to_owned())
-                .spawn(move || {
-                    receive_flow_events(api, handle_value, tracker, stop, shared_handle);
-                })
-                .map_err(|error| {
-                    unsafe { (api.close)(handle); }
-                    FlowObserverError::WorkerStart(error.to_string())
-                })?
+        let worker_api = api.clone();
+        let worker_tracker = tracker.clone();
+        let worker_stop = stop.clone();
+        let worker_shared_handle = shared_handle.clone();
+        let handle_value = handle as usize;
+        let worker = match thread::Builder::new()
+            .name("NoLag-WinDivert-FLOW".to_owned())
+            .spawn(move || {
+                receive_flow_events(
+                    worker_api,
+                    handle_value,
+                    worker_tracker,
+                    worker_stop,
+                    worker_shared_handle,
+                );
+            })
+        {
+            Ok(worker) => worker,
+            Err(error) => {
+                unsafe { (api.close)(handle); }
+                return Err(FlowObserverError::WorkerStart(error.to_string()));
+            }
         };
 
-        let process_refresher = {
-            let tracker = tracker.clone();
-            let stop = stop.clone();
-            thread::Builder::new()
-                .name("NoLag-Game-Process-Refresh".to_owned())
-                .spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        thread::sleep(PROCESS_REFRESH_INTERVAL);
-                        if stop.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        if let Err(error) = refresh_process_snapshot(&tracker) {
-                            eprintln!("NoLag game process refresh failed: {error}");
-                        }
+        let refresh_tracker = tracker.clone();
+        let refresh_stop = stop.clone();
+        let process_refresher = match thread::Builder::new()
+            .name("NoLag-Game-Process-Refresh".to_owned())
+            .spawn(move || {
+                while !refresh_stop.load(Ordering::Acquire) {
+                    thread::park_timeout(PROCESS_REFRESH_INTERVAL);
+                    if refresh_stop.load(Ordering::Acquire) {
+                        break;
                     }
-                })
-                .map_err(|error| {
-                    stop.store(true, Ordering::Relaxed);
-                    let _ = unsafe { (api.shutdown)(handle, WINDIVERT_SHUTDOWN_RECV) };
-                    let _ = worker.join();
-                    FlowObserverError::WorkerStart(error.to_string())
-                })?
+                    if let Err(error) = refresh_process_snapshot(&refresh_tracker) {
+                        eprintln!("NoLag game process refresh failed: {error}");
+                    }
+                }
+            })
+        {
+            Ok(refresher) => refresher,
+            Err(error) => {
+                stop.store(true, Ordering::Release);
+                let _ = unsafe { (api.shutdown)(handle, WINDIVERT_SHUTDOWN_RECV) };
+                let _ = worker.join();
+                return Err(FlowObserverError::WorkerStart(error.to_string()));
+            }
         };
 
         Ok(Self {
@@ -220,8 +228,9 @@ impl WinDivertFlowObserver {
         if self.stop.swap(true, Ordering::AcqRel) {
             return;
         }
-        let handle = self.handle.load(Ordering::Acquire) as *mut c_void;
-        if !handle.is_null() {
+        let handle_value = self.handle.swap(0, Ordering::AcqRel);
+        let handle = handle_value as *mut c_void;
+        if handle_value != 0 {
             // FLOW layer is SNIFF | RECV_ONLY; shutdown only stops future receive events.
             let _ = unsafe { (self.api.shutdown)(handle, WINDIVERT_SHUTDOWN_RECV) };
         }
@@ -229,9 +238,9 @@ impl WinDivertFlowObserver {
             let _ = worker.join();
         }
         if let Some(refresher) = self.process_refresher.take() {
+            refresher.thread().unpark();
             let _ = refresher.join();
         }
-        self.handle.store(0, Ordering::Release);
     }
 }
 
@@ -312,16 +321,18 @@ fn receive_flow_events(
             Err(error) => eprintln!("NoLag ignored malformed WinDivert FLOW event: {error}"),
         }
     }
+    // Publish the closed state before CloseHandle so Stop cannot race a stale handle.
+    shared_handle.store(0, Ordering::Release);
     unsafe {
         (api.close)(handle);
     }
-    shared_handle.store(0, Ordering::Release);
 }
 
 fn verify_installed_driver_file(path: &Path) -> Result<(), FlowObserverError> {
     use std::os::windows::ffi::OsStrExt;
     use std::mem::size_of;
     use windows_sys::Win32::Security::WinTrust::{
+        WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2,
         WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
         WTD_CHOICE_FILE, WTD_DISABLE_MD2_MD4, WTD_REVOKE_WHOLECHAIN,
         WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,

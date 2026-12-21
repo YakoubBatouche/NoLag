@@ -44,6 +44,8 @@ pub enum ProvisionError {
     InvalidSecret,
     #[error("session provision signature verification failed")]
     InvalidSignature,
+    #[error("the coordinator verification key is malformed")]
+    InvalidPublicKey,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,6 +97,16 @@ impl SignedSessionProvision {
         verifying_key
             .verify_strict(&message, &Signature::from_bytes(&self.signature))
             .map_err(|_| ProvisionError::InvalidSignature)
+    }
+
+    pub fn verify_with_public_key_bytes(
+        &self,
+        public_key_bytes: &[u8; 32],
+        now_unix: u64,
+    ) -> Result<(), ProvisionError> {
+        let verifying_key = VerifyingKey::from_bytes(public_key_bytes)
+            .map_err(|_| ProvisionError::InvalidPublicKey)?;
+        self.verify(&verifying_key, now_unix)
     }
 
     pub fn psk(&self) -> &[u8; 32] {

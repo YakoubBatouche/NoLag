@@ -15,6 +15,7 @@ thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 nolag-core = { path = "../nolag-core" }
+nolag-crypto = { path = "../nolag-crypto" }
 nolag-proto = { path = "../nolag-proto" }
 zeroize.workspace = true
 windows-service = "0.8.1"

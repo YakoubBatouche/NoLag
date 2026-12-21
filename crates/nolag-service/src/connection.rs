@@ -10,21 +10,55 @@ use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use thiserror::Error;
 use zeroize::Zeroize;
+use nolag_crypto::provision::SignedSessionProvision;
 
 pub const MAX_PROVISIONED_PATHS: usize = 3;
 
 pub struct ProvisionedConnection {
-    pub game_id: String,
-    pub region_id: String,
-    pub relay_addr: SocketAddr,
-    pub session_id: u64,
-    pub psk: [u8; 32],
-    pub local_binds: Vec<SocketAddr>,
-    pub routing_mode: RouteMode,
-    pub manual_path_id: Option<u8>,
+    game_id: String,
+    region_id: String,
+    relay_addr: SocketAddr,
+    session_id: u64,
+    psk: [u8; 32],
+    local_binds: Vec<SocketAddr>,
+    routing_mode: RouteMode,
+    manual_path_id: Option<u8>,
 }
 
 impl ProvisionedConnection {
+    /// Convert an untrusted coordinator response into a service-only connection object.
+    /// The public key is pinned in the service release; local interface and route choices
+    /// remain local settings and are validated separately.
+    pub fn from_signed(
+        signed: SignedSessionProvision,
+        coordinator_public_key: &[u8; 32],
+        now_unix: u64,
+        local_binds: Vec<SocketAddr>,
+        routing_mode: RouteMode,
+        manual_path_id: Option<u8>,
+    ) -> Result<Self, ConnectionError> {
+        signed
+            .verify_with_public_key_bytes(coordinator_public_key, now_unix)
+            .map_err(|_| ConnectionError::InvalidProvision("coordinator signature or validity check failed"))?;
+
+        if local_binds.len() > signed.claims.max_paths as usize {
+            return Err(ConnectionError::InvalidProvision("local interface count exceeds the signed relay path limit"));
+        }
+
+        let provision = Self {
+            game_id: signed.claims.game_id.clone(),
+            region_id: signed.claims.region_id.clone(),
+            relay_addr: signed.claims.relay_addr,
+            session_id: signed.claims.session_id,
+            psk: *signed.psk(),
+            local_binds,
+            routing_mode,
+            manual_path_id,
+        };
+        provision.validate()?;
+        Ok(provision)
+    }
+
     pub fn validate(&self) -> Result<(), ConnectionError> {
         if !matches!(self.game_id.as_str(), "league-of-legends" | "valorant" | "counter-strike-2") {
             return Err(ConnectionError::InvalidProvision("unsupported game ID"));

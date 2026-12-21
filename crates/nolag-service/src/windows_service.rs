@@ -118,7 +118,7 @@ impl ServiceRuntime {
             traffic_redirected: redirected,
             relay_sample: None,
             probe_identity: provision_identity(&[PRIMARY]),
-            pair_identity: provision_identity(&LOCAL_PAIR),
+            pair_identity: load_pair().ok().map(|(_, _, identity)| identity),
             local_samples: None,
             flow_observer_active,
             flow_observer_message,
@@ -137,18 +137,17 @@ impl ServiceRuntime {
             return Err("Disconnect before comparing local relays.".to_owned());
         }
         let now = unix_now().ok_or("Invalid system clock.")?;
-        let load = |name| -> Result<_, String> {
-            let (signed, key) = load_provision(name)?;
-            if signed.claims.game_id != game || signed.claims.region_id != region
-                || signed.claims.expires_at_unix <= now.saturating_add(4) {
-                return Err("Local comparison needs two current matching provisions.".to_owned());
+        let ([first, second], key, _) = load_pair()?;
+        let load = |signed: SignedSessionProvision| -> Result<_, String> {
+            if signed.claims.game_id != game || signed.claims.region_id != region {
+                return Err("Select the game and region matching the signed pair.".to_owned());
             }
             crate::connection::ProvisionedConnection::from_signed(
                 signed, &key, now, vec![std::net::SocketAddr::from(([127, 0, 0, 1], 0))],
                 RouteMode::SingleBest, None,
             ).map_err(|_| "Invalid signed local comparison provision.".to_owned())
         };
-        let pair = [load(LOCAL_PAIR[0])?, load(LOCAL_PAIR[1])?];
+        let pair = [load(first)?, load(second)?];
         crate::connection::windows::compare_local(pair).await.map_err(|e| e.to_string())
     }
 
@@ -335,7 +334,7 @@ impl ServiceRuntime {
 }
 
 const PRIMARY: &str = "SignedSessionProvisionJson";
-const LOCAL_PAIR: [&str; 2] = ["LocalProbeAJson", "LocalProbeBJson"];
+const LOCAL_PAIR: &str = "LocalProbePairJson";
 
 fn unix_now() -> Option<u64> {
     Some(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs())
@@ -360,7 +359,7 @@ fn load_signed_session_provision() -> Result<(SignedSessionProvision, [u8; 32]),
     load_provision(PRIMARY)
 }
 
-fn load_provision(name: &str) -> Result<(SignedSessionProvision, [u8; 32]), String> {
+fn coordinator() -> Result<(RegKey, [u8; 32]), String> {
     const PUBLIC_KEY_VALUE: &str = "CoordinatorPublicKey";
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let key = hklm.open_subkey(REGISTRY_KEY).map_err(|_| {
@@ -369,6 +368,21 @@ fn load_provision(name: &str) -> Result<(SignedSessionProvision, [u8; 32]), Stri
     let public_key_hex: String = key.get_value(PUBLIC_KEY_VALUE).map_err(|_| {
         "The coordinator verification key is missing from HKLM\\SOFTWARE\\NoLag\\CoordinatorPublicKey.".to_owned()
     })?;
+    let public_key_hex = public_key_hex.trim();
+    if public_key_hex.len() != 64 || !public_key_hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("CoordinatorPublicKey must be exactly 64 hexadecimal characters (32 bytes).".to_owned());
+    }
+    let mut public_key = [0_u8; 32];
+    for (index, pair) in public_key_hex.as_bytes().chunks_exact(2).enumerate() {
+        let pair = std::str::from_utf8(pair).map_err(|_| "CoordinatorPublicKey is not valid hexadecimal.".to_owned())?;
+        public_key[index] = u8::from_str_radix(pair, 16)
+            .map_err(|_| "CoordinatorPublicKey is not valid hexadecimal.".to_owned())?;
+    }
+    Ok((key, public_key))
+}
+
+fn registry_material(name: &str) -> Result<(zeroize::Zeroizing<String>, [u8; 32]), String> {
+    let (key, public_key) = coordinator()?;
     let provision_json: String = key.get_value(name).map_err(|_| {
         if name != PRIMARY {
             return "Two signed local diagnostic provisions are required.".to_owned();
@@ -376,23 +390,57 @@ fn load_provision(name: &str) -> Result<(SignedSessionProvision, [u8; 32]), Stri
         "The signed relay session is missing from HKLM\\SOFTWARE\\NoLag\\SignedSessionProvisionJson.".to_owned()
     })?;
 
-    let public_key_hex = public_key_hex.trim();
-    if public_key_hex.len() != 64 || !public_key_hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("CoordinatorPublicKey must be exactly 64 hexadecimal characters (32 bytes).".to_owned());
-    }
-    if provision_json.len() > MAX_IPC_LINE_BYTES {
+    let json = zeroize::Zeroizing::new(provision_json);
+    if json.len() > MAX_IPC_LINE_BYTES {
         return Err("The signed session provision exceeds the supported 16 KiB limit.".to_owned());
     }
+    Ok((json, public_key))
+}
 
-    let mut public_key = [0_u8; 32];
-    for (index, pair) in public_key_hex.as_bytes().chunks_exact(2).enumerate() {
-        let pair = std::str::from_utf8(pair).map_err(|_| "CoordinatorPublicKey is not valid hexadecimal.".to_owned())?;
-        public_key[index] = u8::from_str_radix(pair, 16)
-            .map_err(|_| "CoordinatorPublicKey is not valid hexadecimal.".to_owned())?;
+fn load_provision(name: &str) -> Result<(SignedSessionProvision, [u8; 32]), String> {
+    let (json, key) = registry_material(name)?;
+    let signed = serde_json::from_str(&json)
+        .map_err(|_| "Invalid signed provision JSON.".to_owned())?;
+    Ok((signed, key))
+}
+
+type VerifiedPair = ([SignedSessionProvision; 2], [u8; 32], String);
+
+fn load_pair() -> Result<VerifiedPair, String> {
+    let (json, key) = registry_material(LOCAL_PAIR)?;
+    verify_pair(json.as_bytes(), key)
+}
+
+fn verify_pair(bytes: &[u8], key: [u8; 32]) -> Result<VerifiedPair, String> {
+    use sha2::{Digest, Sha256};
+    if bytes.len() > MAX_IPC_LINE_BYTES {
+        return Err("Pair is too large.".to_owned());
     }
-    let signed: SignedSessionProvision = serde_json::from_str(&provision_json)
-        .map_err(|_| "SignedSessionProvisionJson is not valid NoLag signed-provision JSON.".to_owned())?;
-    Ok((signed, public_key))
+    let pair: [SignedSessionProvision; 2] = serde_json::from_slice(bytes)
+        .map_err(|_| "Invalid signed pair JSON.".to_owned())?;
+    let now = unix_now().ok_or("Invalid system clock.")?;
+    nolag_crypto::provision::verify_league_loopback_pair(&pair, &key, now)
+        .map_err(|_| "Invalid, expired or non-independent local pair.".to_owned())?;
+    let mut digest = Sha256::new();
+    digest.update(key);
+    for item in &pair {
+        digest.update(item.signature_bytes());
+    }
+    Ok((pair, key, format!("{:x}", digest.finalize())))
+}
+
+/// Operator preflight only. Read bounded input from stdin and use the same
+/// signed pair verifier as the running service. Never echo the provision.
+pub fn check_pair_stdin() -> Result<(), String> {
+    use std::io::Read;
+    use sha2::{Digest, Sha256};
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    std::io::stdin().take((MAX_IPC_LINE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes).map_err(|_| "Could not read pair.")?;
+    let (_, key) = coordinator()?;
+    verify_pair(&bytes, key)?;
+    println!("VERIFIED {:x}", Sha256::digest(&*bytes));
+    Ok(())
 }
 
 fn valid_runtime_request_id(value: &str) -> bool {

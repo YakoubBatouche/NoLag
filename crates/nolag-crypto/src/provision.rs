@@ -223,6 +223,29 @@ fn append_string(message: &mut Vec<u8>, value: &str) {
     message.extend_from_slice(bytes);
 }
 
+/// Both entries are independently signed by the already pinned coordinator.
+/// The order defines slots A and B, never which relay carries game traffic.
+pub fn verify_league_loopback_pair(
+    pair: &[SignedSessionProvision; 2], key: &[u8; 32], now: u64,
+) -> Result<(), ProvisionError> {
+    use subtle::ConstantTimeEq;
+    for entry in pair {
+        entry.verify_with_public_key_bytes(key, now)?;
+        let c = &entry.claims;
+        if c.game_id != "league-of-legends" || c.max_paths != 1 ||
+            c.relay_addr.ip() != IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) ||
+            c.issued_at_unix > now || c.expires_at_unix <= now.saturating_add(4) {
+            return Err(ProvisionError::InvalidClaims);
+        }
+    }
+    let [a, b] = pair;
+    if a.claims.region_id != b.claims.region_id || a.claims.session_id == b.claims.session_id ||
+        a.claims.relay_addr == b.claims.relay_addr || bool::from(a.psk().as_slice().ct_eq(b.psk().as_slice())) {
+        return Err(ProvisionError::InvalidClaims);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +265,32 @@ mod tests {
 
     fn key() -> SigningKey {
         SigningKey::from_bytes(&[0x39; 32])
+    }
+
+    #[test]
+    fn league_pair_requires_two_fresh_independent_signatures() {
+        let now = 1_800_000_100;
+        let signer = key();
+        let public = signer.verifying_key().to_bytes();
+        let issue = |port: u16, session_id: u64, secret: u8| {
+            let mut c = claims();
+            c.game_id = "league-of-legends".to_owned();
+            c.max_paths = 1;
+            c.session_id = session_id;
+            c.relay_addr = SocketAddr::from(([127, 0, 0, 1], port));
+            SignedSessionProvision::sign(c, [secret; 32], &signer, now).unwrap()
+        };
+        let check = |b| verify_league_loopback_pair(&[issue(4434, 1, 11), b], &public, now);
+        assert!(check(issue(4435, 2, 12)).is_ok());
+        assert!(check(issue(4434, 2, 12)).is_err());
+        assert!(check(issue(4435, 1, 12)).is_err());
+        assert!(check(issue(4435, 2, 11)).is_err());
+        let mut changed = issue(4435, 2, 12);
+        changed.claims.region_id = "paris".to_owned();
+        assert!(check(changed).is_err());
+        let pair = [issue(4434, 1, 11), issue(4435, 2, 12)];
+        assert!(verify_league_loopback_pair(&pair, &public, now + 3500).is_err());
+        assert!(verify_league_loopback_pair(&pair, &[0; 32], now).is_err());
     }
 
     #[test]

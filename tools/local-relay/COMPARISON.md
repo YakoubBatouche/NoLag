@@ -1,6 +1,14 @@
 # Local comparison checkpoint
 
-League > Compare local relays sends only game and region IDs. The Windows service reads two dedicated signed provision JSON values, LocalProbeAJson and LocalProbeBJson, from the existing protected NoLag machine key. The coordinator public key must verify both. The normal game provision stays separate. No importer for the pair is included yet.
+League > Compare local relays sends only game and region IDs. The Windows service reads LocalProbePairJson, a single JSON array of two signed League provisions in the existing protected NoLag machine key. Array order selects which diagnostic identity is A and which is B. Both must verify against the same existing coordinator pin. The importer cannot change that pin or the normal game provision.
+
+## Import and verification
+
+The operator tool is tools/provision/Import-NoLagLocalPair.ps1. RelayA and RelayB take absolute local file paths. Protect the inputs as credentials. InspectOnly checks input structure without elevation and never writes settings or authenticates entries. The full import requires an administrator, a protected registry key owned by SYSTEM or Administrators, and the matching service verifier in the default per-machine NoLag installation. Replace is required to replace a previous pair.
+
+The importer passes the original bytes as a bounded JSON array on stdin. The installed verifier authenticates both signatures, time windows, loopback scope, one-path limits, matching regions and independent credentials. Its receipt binds the checked bytes. Only then can the importer write one registry value. The service revalidates on each comparison and status refresh. No user-supplied endpoint or key is accepted over desktop IPC.
+
+The Windows fixture tools/provision/check_local_pair.py takes the trusted relay tools directory as its sole argument. It starts two disposable relays on loopback, uses the real provisioner for two one-minute sessions, checks rejection of a modified endpoint and invokes InspectOnly. It leaves the machine registry alone. This does not exercise installed verifier execution or protected persistence.
 
 An operator fixture must supply two separate relay processes on 127.0.0.1 with distinct ports, session IDs and PSKs for the same game and region. Each measurement uses a new authenticated tunnel with its own loopback socket. A single relay with multiple ports cannot be distinguished by address alone. No endpoint is inferred from a city label.
 

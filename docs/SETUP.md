@@ -18,7 +18,7 @@ Run `cargo test --workspace`, `pnpm --filter @nolag/desktop typecheck`, and `pnp
 
 ## Not part of this milestone
 
-Do not install a packet driver or alter Windows routes for this milestone. Real routing requires the completed client engine, service, capture backend, relay and signed game profiles. Do not use sample profile discovery markers as production relay allowlists.
+Do not install a packet driver or alter Windows routes from this development checkout. The route selector, tunnel crypto/client primitives, inbound decoder, receive-only WinDivert FLOW observer and explicit NETWORK bridge are present in the repository. However, the product Connect command is not wired to the bridge, there is no coordinator provisioning flow, no bundled signed WinDivert package, and no installer/rollback acceptance test. Do not use sample profile discovery markers as production relay allowlists, and do not treat the current desktop UI as a working game optimizer.
 
 ## Route measurement (diagnostic UDP echo only)
 
@@ -58,4 +58,4 @@ The native desktop's **Scan games** action asks the service to snapshot supporte
 
 The Windows UDP table provides local address/port ownership. It does not give NoLag the remote server IP, so the UI reports only local endpoint counts and does not invent remote regions or game-server destinations. A game can show no UDP endpoints if it has not bound a UDP socket yet; start a match and scan again.
 
-This is passive discovery, not packet capture. Connect remains blocked until a signed capture backend and a tested rollback path are implemented.
+This is passive discovery, not packet capture. Although a NETWORK-layer bridge implementation exists behind an explicit API, the service IPC Connect command still fails closed because coordinator provisioning, signed driver packaging and tested rollback/recovery are not integrated.

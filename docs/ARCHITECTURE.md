@@ -74,3 +74,14 @@ The product must display direct-path baselines beside optimized measurements. Se
 The service runtime is in `crates/nolag-service`. It supports a dedicated SCM entry point, Stop/Shutdown handling, and local named-pipe server instances. The pipe uses byte mode, rejects remote clients, caps concurrent connections, enforces a 16 KiB line limit and applies a protected DACL granting access to SYSTEM and the SID written by the elevated installer. The shared JSON contract has protocol-version and request-ID validation plus tests.
 
 The service intentionally refuses Connect until a capture backend is installed. WinDivert and Wintun integration, flow discovery, reinjection, crash watchdog, and verified under-one-second network restoration are still outstanding.
+
+
+## Network-layer tunnel bridge (Windows, explicit opt-in API)
+
+The service contains a separate WinDivert NETWORK-layer bridge. It cannot start from the desktop UI by itself: its constructor requires a FLOW observer with a selected supported game and registered UDP flow tuples, an already authenticated TunnelSession with at least one active relay path, and an explicit active-path list from route selection.
+
+The bridge opens a filter generated from the selected game's exact bidirectional UDP 5-tuples. It does not install default routes or capture all UDP traffic. Unmatched, unsupported, stale, ambiguous or malformed packets are reinjected unchanged. Outbound packets are sent through the authenticated tunnel; only after at least one relay-path send succeeds is the original packet withheld. Inbound direct copies are suppressed while the tunnel owns the flow. Authenticated tunnel replies are rebuilt as UDP/IP packets, checksummed, and injected on the interface/subinterface cached from the original outbound packet.
+
+If a tunnel send or reply injection fails, that flow enters a five-second direct-fallback window for both outbound and inbound packets. Changing the OS endpoint tuple clears the cached interface and fallback state. Shutdown drains queued captured packets and reinjects them directly before closing the Network handle.
+
+The bridge uses a snapshot of the current flow filter. It must be restarted when the selected game's active FLOW set changes. It is not yet wired to the user-facing Connect command because the product still lacks a production session/key provisioner and deployed relay registry. The public Connect command therefore remains fail-closed. No signed driver package is bundled.

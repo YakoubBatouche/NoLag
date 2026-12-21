@@ -34,3 +34,6 @@ The simulator output is synthetic. It can validate expected behavior under contr
 ## Still required before production
 
 End-to-end tunnel integration against a fake game and relay; coordinator-issued key lifecycle; profile signing and expiry; Windows service recovery and network restoration tests; WinDivert/Wintun capture verification; multi-interface path binding; actual dual-uplink measurements; relay load and 24-hour soak tests; Playwright flows; Windows installer/signing verification; and clean Windows 10/11 acceptance. None of those are claimed complete.
+
+- Windows Network bridge metadata tests: layer/direction/interface index decoding, IPv4/IPv6 inbound injection flags, and interface/subinterface preservation. These are pure address-layout tests; driver-backed packet capture and injection still require an installed signed WinDivert package and Windows hardware tests.
+- Packet-flow direct-fallback tests: tunnel-send/injection failure keeps both directions on the original route for five seconds, and a changed endpoint tuple clears stale interface/fallback metadata.

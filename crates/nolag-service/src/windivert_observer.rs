@@ -1,9 +1,9 @@
 //! Receive-only WinDivert FLOW observer.
 //!
-//! This module does not open the NETWORK layer and cannot capture, drop or inject
-//! game packets. It only observes flow establishment/deletion events so the
-//! process-owned 5-tuple tracker can be populated. Connect remains unavailable
-//! until a separate, reviewed Network-layer tunnel worker exists.
+//! This module provides a receive-only FLOW observer plus an explicit-opt-in
+//! Network-layer tunnel bridge. The bridge is never started by the service unless
+//! the caller supplies an authenticated tunnel session and a selected game's exact
+//! UDP flow set. The desktop Connect command remains fail-closed without provisioning.
 
 use crate::discovery::{discover_supported_games, GameDiscoveryError};
 use crate::flow_tracking::GameProcessIdentity;
@@ -67,6 +67,16 @@ pub enum FlowObserverError {
     WorkerStart(String),
     #[error("game process discovery failed: {0}")]
     Discovery(#[from] GameDiscoveryError),
+    #[error("no active selected-game UDP flows are available for network capture")]
+    NoActiveNetworkFlows,
+    #[error("the active tunnel has no usable relay path")]
+    NoActiveRelayPath,
+    #[error("the WinDivert NETWORK handle could not be opened (Windows error {0})")]
+    NetworkOpenFailed(u32),
+    #[error("the WinDivert NETWORK worker could not be started: {0}")]
+    NetworkWorkerStart(String),
+    #[error("the active game flow registry is unavailable: {0}")]
+    NetworkRegistry(String),
 }
 
 struct WinDivertApi {
@@ -232,6 +242,121 @@ impl WinDivertFlowObserver {
             .select_game(game_id)
     }
 
+    /// Start an exact-flow Network-layer bridge for the selected game.
+    ///
+    /// This is intentionally separate from FLOW observation. It requires a previously
+    /// authenticated relay session and an explicit active-path list. The generated filter
+    /// contains only the currently registered game UDP 5-tuples; an empty or ambiguous
+    /// flow set is rejected before a NETWORK handle is opened.
+    pub fn start_network_bridge(
+        &self,
+        session: Arc<TunnelSession>,
+        active_paths: Arc<RwLock<Vec<u8>>>,
+        runtime: Handle,
+    ) -> Result<WinDivertNetworkBridge, FlowObserverError> {
+        let filter = self.tracker
+            .lock()
+            .map_err(|_| FlowObserverError::NetworkRegistry("packet-flow registry lock is poisoned".to_owned()))?
+            .network_filter()
+            .map_err(|error| FlowObserverError::NetworkRegistry(error.to_string()))?;
+        if filter == "false" {
+            return Err(FlowObserverError::NoActiveNetworkFlows);
+        }
+        let path_ids = active_paths
+            .read()
+            .map_err(|_| FlowObserverError::NetworkRegistry("active-path lock is poisoned".to_owned()))?
+            .clone();
+        let valid_paths = session.path_ids();
+        let unique_paths: std::collections::HashSet<u8> = path_ids.iter().copied().collect();
+        if path_ids.is_empty()
+            || path_ids.len() > 3
+            || unique_paths.len() != path_ids.len()
+            || path_ids.iter().any(|path| !valid_paths.contains(path)) {
+            return Err(FlowObserverError::NoActiveRelayPath);
+        }
+
+        let filter_c = CString::new(filter.as_bytes())
+            .map_err(|error| FlowObserverError::NetworkRegistry(error.to_string()))?;
+        let handle = unsafe {
+            (self.api.open)(
+                filter_c.as_ptr(),
+                WINDIVERT_LAYER_NETWORK,
+                0,
+                0,
+            )
+        };
+        if handle.is_null() || handle as isize == -1 {
+            return Err(FlowObserverError::NetworkOpenFailed(unsafe { GetLastError() }));
+        }
+
+        let shared_handle = Arc::new(AtomicUsize::new(handle as usize));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let capture_api = self.api.clone();
+        let capture_registry = self.tracker.clone();
+        let capture_session = session.clone();
+        let capture_paths = active_paths.clone();
+        let capture_runtime = runtime.clone();
+        let capture_handle = handle as usize;
+        let capture_stop = stop.clone();
+        let capture_thread = match thread::Builder::new()
+            .name("NoLag-WinDivert-NETWORK-RX".to_owned())
+            .spawn(move || {
+                capture_network_packets(
+                    capture_api,
+                    capture_handle,
+                    capture_registry,
+                    capture_session,
+                    capture_paths,
+                    capture_runtime,
+                    capture_stop,
+                );
+            }) {
+            Ok(worker) => worker,
+            Err(error) => {
+                unsafe { (self.api.close)(handle); }
+                return Err(FlowObserverError::NetworkWorkerStart(error.to_string()));
+            }
+        };
+
+        let reply_api = self.api.clone();
+        let reply_registry = self.tracker.clone();
+        let reply_session = session.clone();
+        let reply_handle = shared_handle.clone();
+        let reply_stop = stop.clone();
+        let reply_runtime = runtime.clone();
+        let reply_thread = match thread::Builder::new()
+            .name("NoLag-WinDivert-NETWORK-TX".to_owned())
+            .spawn(move || {
+                inject_tunnel_replies(
+                    reply_api,
+                    reply_handle,
+                    reply_registry,
+                    reply_session,
+                    reply_runtime,
+                    reply_stop,
+                );
+            }) {
+            Ok(worker) => worker,
+            Err(error) => {
+                stop.store(true, Ordering::Release);
+                let _ = unsafe { (self.api.shutdown)(handle, WINDIVERT_SHUTDOWN_RECV) };
+                let _ = capture_thread.join();
+                unsafe { (self.api.close)(handle); }
+                return Err(FlowObserverError::NetworkWorkerStart(error.to_string()));
+            }
+        };
+
+        Ok(WinDivertNetworkBridge {
+            api: self.api.clone(),
+            handle: shared_handle,
+            stop,
+            capture_thread: Some(capture_thread),
+            reply_thread: Some(reply_thread),
+            filter,
+        })
+    }
+
     pub fn stop(&mut self) {
         if self.stop.swap(true, Ordering::AcqRel) {
             return;
@@ -395,4 +520,402 @@ fn verify_installed_driver_file(path: &Path) -> Result<(), FlowObserverError> {
         });
     }
     Ok(())
+}
+
+const MAX_NETWORK_PACKET_SIZE: usize = 65_575;
+const NETWORK_RECEIVE_TIMEOUT: Duration = Duration::from_millis(200);
+
+pub struct WinDivertNetworkBridge {
+    api: Arc<WinDivertApi>,
+    handle: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    capture_thread: Option<JoinHandle<()>>,
+    reply_thread: Option<JoinHandle<()>>,
+    filter: String,
+}
+
+impl WinDivertNetworkBridge {
+    pub fn filter(&self) -> &str { &self.filter }
+
+    pub fn stop(&mut self) {
+        if self.stop.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let handle_value = self.handle.load(Ordering::Acquire);
+        if handle_value != 0 {
+            let handle = handle_value as *mut c_void;
+            // Shutdown only receive. The reply worker may finish an in-flight send before
+            // it sees the stop flag and exits; the native handle is closed after both join.
+            let _ = unsafe { (self.api.shutdown)(handle, WINDIVERT_SHUTDOWN_RECV) };
+        }
+        if let Some(worker) = self.capture_thread.take() {
+            let _ = worker.join();
+        }
+        if let Some(worker) = self.reply_thread.take() {
+            let _ = worker.join();
+        }
+        let handle_value = self.handle.swap(0, Ordering::AcqRel);
+        if handle_value != 0 {
+            unsafe { (self.api.close)(handle_value as *mut c_void); }
+        }
+    }
+}
+
+impl Drop for WinDivertNetworkBridge {
+    fn drop(&mut self) { self.stop(); }
+}
+
+fn network_packet_metadata(address: &[u8]) -> Option<(PacketDirection, NetworkInterface)> {
+    if address.len() < WINDIVERT_ADDRESS_SIZE { return None; }
+    let bitfield = u32::from_le_bytes(address[8..12].try_into().ok()?);
+    let layer = bitfield & 0xff;
+    if layer != WINDIVERT_LAYER_NETWORK as u32 { return None; }
+    let direction = if bitfield & WINDIVERT_OUTBOUND_FLAG != 0 {
+        PacketDirection::Outbound
+    } else {
+        PacketDirection::Inbound
+    };
+    let index = u32::from_le_bytes(address[16..20].try_into().ok()?);
+    let subinterface_index = u32::from_le_bytes(address[20..24].try_into().ok()?);
+    Some((direction, NetworkInterface { index, subinterface_index }))
+}
+
+fn send_captured_packet(
+    api: &WinDivertApi,
+    handle: *mut c_void,
+    packet: &[u8],
+    address: &[u64; WINDIVERT_ADDRESS_SIZE / 8],
+) -> bool {
+    let mut sent = 0_u32;
+    unsafe {
+        (api.send)(
+            handle,
+            packet.as_ptr() as *const c_void,
+            packet.len() as u32,
+            &mut sent,
+            address.as_ptr() as *const c_void,
+        ) != 0 && sent as usize == packet.len()
+    }
+}
+
+fn capture_network_packets(
+    api: Arc<WinDivertApi>,
+    handle_value: usize,
+    registry: Arc<Mutex<PacketFlowRegistry>>,
+    session: Arc<TunnelSession>,
+    active_paths: Arc<RwLock<Vec<u8>>>,
+    runtime: Handle,
+    stop: Arc<AtomicBool>,
+) {
+    let handle = handle_value as *mut c_void;
+    let mut packet = vec![0_u8; MAX_NETWORK_PACKET_SIZE];
+    let mut address = [0_u64; WINDIVERT_ADDRESS_SIZE / 8];
+
+    loop {
+        let mut received = 0_u32;
+        let ok = unsafe {
+            (api.recv)(
+                handle,
+                packet.as_mut_ptr() as *mut c_void,
+                packet.len() as u32,
+                &mut received,
+                address.as_mut_ptr() as *mut c_void,
+            )
+        };
+        if ok == 0 {
+            let error = unsafe { GetLastError() };
+            if stop.load(Ordering::Acquire)
+                && (error == WINDIVERT_ERROR_NO_DATA || error == WINDIVERT_ERROR_OPERATION_ABORTED)
+            {
+                break;
+            }
+            if error == WINDIVERT_ERROR_NO_DATA {
+                continue;
+            }
+            if error == WINDIVERT_ERROR_OPERATION_ABORTED {
+                if stop.load(Ordering::Acquire) { break; }
+                eprintln!("NoLag NETWORK receive was aborted unexpectedly (Windows error {error}).");
+                break;
+            }
+            eprintln!("NoLag NETWORK receive failed with Windows error {error}; stopping capture.");
+            break;
+        }
+        if received == 0 || received as usize > packet.len() {
+            continue;
+        }
+
+        let original = &packet[..received as usize];
+        if stop.load(Ordering::Acquire) {
+            if !send_captured_packet(&api, handle, original, &address) {
+                eprintln!("NoLag could not reinject a queued packet while stopping the tunnel.");
+            }
+            continue;
+        }
+        let Some((direction, interface)) = network_packet_metadata(unsafe {
+            std::slice::from_raw_parts(
+                address.as_ptr() as *const u8,
+                WINDIVERT_ADDRESS_SIZE,
+            )
+        }) else {
+            if !send_captured_packet(&api, handle, original, &address) {
+                eprintln!("NoLag could not reinject a packet with unknown NETWORK metadata.");
+            }
+            continue;
+        };
+
+        let datagram = match parse_udp_datagram(original) {
+            Ok(Some(datagram)) => datagram,
+            Ok(None) | Err(_) => {
+                if !send_captured_packet(&api, handle, original, &address) {
+                    eprintln!("NoLag could not reinject an unsupported or malformed UDP packet.");
+                }
+                continue;
+            }
+        };
+
+        let binding = {
+            match registry.lock() {
+                Ok(mut registry) => registry.resolve_packet(
+                    &datagram,
+                    direction,
+                    interface,
+                    std::time::Instant::now(),
+                ),
+                Err(_) => Err(crate::packet_flow_registry::PacketFlowRegistryError::LockPoisoned),
+            }
+        };
+
+        match (direction, binding) {
+            (PacketDirection::Outbound, Ok(Some(binding))) => {
+                if binding.direct_fallback {
+                    if !send_captured_packet(&api, handle, original, &address) {
+                        eprintln!("NoLag direct fallback reinjection failed while recovery timer was active.");
+                    }
+                    continue;
+                }
+                let paths = active_paths.read().map(|ids| ids.clone()).unwrap_or_default();
+                if paths.is_empty() {
+                    if let Ok(mut registry) = registry.lock() {
+                        let _ = registry.mark_direct_fallback(
+                            binding.flow_id,
+                            std::time::Instant::now() + Duration::from_secs(5),
+                        );
+                    }
+                    if !send_captured_packet(&api, handle, original, &address) {
+                        eprintln!("NoLag direct fallback reinjection failed: no relay paths are active.");
+                    }
+                    continue;
+                }
+                let result = runtime.block_on(session.send_game_packet(
+                    binding.flow_id,
+                    datagram.source_ip,
+                    datagram.source_port,
+                    datagram.destination_ip,
+                    datagram.destination_port,
+                    datagram.payload,
+                    &paths,
+                ));
+                match result {
+                    Ok(sent) if sent > 0 => {
+                        // At least one authenticated relay copy was sent. Do not also
+                        // inject the original packet directly.
+                    }
+                    Ok(_) | Err(_) => {
+                        if let Ok(mut registry) = registry.lock() {
+                            let _ = registry.mark_direct_fallback(
+                                binding.flow_id,
+                                std::time::Instant::now() + Duration::from_secs(5),
+                            );
+                        }
+                        if !send_captured_packet(&api, handle, original, &address) {
+                            eprintln!("NoLag could not restore direct game traffic after tunnel send failure.");
+                        }
+                    }
+                }
+            }
+            (PacketDirection::Inbound, Ok(Some(binding))) => {
+                if binding.direct_fallback {
+                    if !send_captured_packet(&api, handle, original, &address) {
+                        eprintln!("NoLag could not reinject a direct reply during tunnel recovery.");
+                    }
+                }
+                // Otherwise the direct response is suppressed; an authenticated relay reply
+                // is injected by the RX worker below.
+            }
+            (_, Ok(None)) | (_, Err(_)) => {
+                // Unknown, stale, ambiguous or no-longer-selected traffic remains on the
+                // original Windows route, unchanged.
+                if !send_captured_packet(&api, handle, original, &address) {
+                    eprintln!("NoLag could not reinject a packet outside the selected game flow set.");
+                }
+            }
+        }
+    }
+}
+
+fn make_inbound_network_address(interface: NetworkInterface, is_ipv6: bool) -> [u64; WINDIVERT_ADDRESS_SIZE / 8] {
+    let mut address = [0_u64; WINDIVERT_ADDRESS_SIZE / 8];
+    let bytes = unsafe {
+        std::slice::from_raw_parts_mut(
+            address.as_mut_ptr() as *mut u8,
+            WINDIVERT_ADDRESS_SIZE,
+        )
+    };
+    // NETWORK layer, inbound direction, no event flags. IPv6 is a metadata flag;
+    // the IP version is also present in the packet header.
+    let bitfield = if is_ipv6 { WINDIVERT_IPV6_FLAG } else { 0 };
+    bytes[8..12].copy_from_slice(&bitfield.to_le_bytes());
+    bytes[16..20].copy_from_slice(&interface.index.to_le_bytes());
+    bytes[20..24].copy_from_slice(&interface.subinterface_index.to_le_bytes());
+    address
+}
+
+fn inject_tunnel_replies(
+    api: Arc<WinDivertApi>,
+    handle: Arc<AtomicUsize>,
+    registry: Arc<Mutex<PacketFlowRegistry>>,
+    session: Arc<TunnelSession>,
+    runtime: Handle,
+    stop: Arc<AtomicBool>,
+) {
+    while !stop.load(Ordering::Acquire) {
+        let received = runtime.block_on(session.recv_game_packet(NETWORK_RECEIVE_TIMEOUT));
+        let packet = match received {
+            Ok(packet) => packet,
+            Err(TunnelClientError::ReceiveTimeout) => continue,
+            Err(error) => {
+                if stop.load(Ordering::Acquire) { break; }
+                eprintln!("NoLag tunnel reply receiver failed: {error}");
+                continue;
+            }
+        };
+
+        let binding = match registry.lock() {
+            Ok(registry) => registry.binding_for_flow_id(packet.flow_id),
+            Err(_) => None,
+        };
+        let Some(binding) = binding else {
+            // The game process exited or the FLOW endpoint was deleted; never inject a
+            // late tunnel datagram into a reused socket or a different game's traffic.
+            continue;
+        };
+
+        if packet.source_ip != binding.tuple.remote_address
+            || packet.source_port != binding.tuple.remote_port
+            || packet.destination_ip != binding.tuple.local_address
+            || packet.destination_port != binding.tuple.local_port
+        {
+            eprintln!("NoLag rejected a tunnel reply whose tuple no longer matches its game flow.");
+            continue;
+        }
+
+        let mut raw = match build_udp_datagram(
+            packet.source_ip,
+            packet.destination_ip,
+            packet.source_port,
+            packet.destination_port,
+            &packet.payload,
+        ) {
+            Ok(raw) => raw,
+            Err(error) => {
+                eprintln!("NoLag could not construct a returned UDP packet: {error}");
+                continue;
+            }
+        };
+        let mut address = make_inbound_network_address(
+            binding.interface,
+            packet.source_ip.is_ipv6(),
+        );
+        let address_ptr = address.as_mut_ptr() as *mut c_void;
+        let checksums_ok = unsafe {
+            (api.calc_checksums)(
+                raw.as_mut_ptr() as *mut c_void,
+                raw.len() as u32,
+                address_ptr,
+                0,
+            )
+        };
+        if checksums_ok == 0 {
+            if let Ok(mut registry) = registry.lock() {
+                let _ = registry.mark_direct_fallback(
+                    binding.flow_id,
+                    std::time::Instant::now() + Duration::from_secs(5),
+                );
+            }
+            eprintln!("NoLag could not calculate checksums for an inbound tunnel reply.");
+            continue;
+        }
+
+        let handle_value = handle.load(Ordering::Acquire);
+        if handle_value == 0 { break; }
+        let mut sent = 0_u32;
+        let send_ok = unsafe {
+            (api.send)(
+                handle_value as *mut c_void,
+                raw.as_ptr() as *const c_void,
+                raw.len() as u32,
+                &mut sent,
+                address.as_ptr() as *const c_void,
+            )
+        };
+        if send_ok == 0 || sent as usize != raw.len() {
+            if let Ok(mut registry) = registry.lock() {
+                let _ = registry.mark_direct_fallback(
+                    binding.flow_id,
+                    std::time::Instant::now() + Duration::from_secs(5),
+                );
+            }
+            let error = unsafe { GetLastError() };
+            eprintln!("NoLag failed to inject an inbound tunnel reply (Windows error {error}); direct fallback is enabled.");
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod network_bridge_tests {
+    use super::*;
+
+    #[test]
+    fn network_metadata_decodes_layer_direction_and_interface() {
+        let mut address = [0_u8; WINDIVERT_ADDRESS_SIZE];
+        let bits = WINDIVERT_LAYER_NETWORK as u32 | WINDIVERT_OUTBOUND_FLAG;
+        address[8..12].copy_from_slice(&bits.to_le_bytes());
+        address[16..20].copy_from_slice(&12_u32.to_le_bytes());
+        address[20..24].copy_from_slice(&3_u32.to_le_bytes());
+        assert_eq!(network_packet_metadata(&address), Some((
+            PacketDirection::Outbound,
+            NetworkInterface { index: 12, subinterface_index: 3 },
+        )));
+
+        address[8..12].copy_from_slice(&(WINDIVERT_LAYER_NETWORK as u32).to_le_bytes());
+        assert_eq!(network_packet_metadata(&address), Some((
+            PacketDirection::Inbound,
+            NetworkInterface { index: 12, subinterface_index: 3 },
+        )));
+
+        address[8..12].copy_from_slice(&2_u32.to_le_bytes());
+        assert_eq!(network_packet_metadata(&address), None);
+    }
+
+    #[test]
+    fn inbound_injection_address_preserves_interface_and_ip_version() {
+        let ipv6 = make_inbound_network_address(
+            NetworkInterface { index: 41, subinterface_index: 8 }, true
+        );
+        let bytes = unsafe { std::slice::from_raw_parts(ipv6.as_ptr() as *const u8, WINDIVERT_ADDRESS_SIZE) };
+        let bits = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        assert_eq!(bits & 0xff, WINDIVERT_LAYER_NETWORK as u32);
+        assert_eq!(bits & WINDIVERT_OUTBOUND_FLAG, 0);
+        assert_ne!(bits & WINDIVERT_IPV6_FLAG, 0);
+        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 41);
+        assert_eq!(u32::from_le_bytes(bytes[20..24].try_into().unwrap()), 8);
+
+        let ipv4 = make_inbound_network_address(
+            NetworkInterface { index: 7, subinterface_index: 1 }, false
+        );
+        let bytes = unsafe { std::slice::from_raw_parts(ipv4.as_ptr() as *const u8, WINDIVERT_ADDRESS_SIZE) };
+        let bits = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        assert_eq!(bits & WINDIVERT_IPV6_FLAG, 0);
+    }
 }

@@ -24,6 +24,7 @@ pub struct PacketFlowBinding {
     pub endpoint_id: u64,
     pub tuple: UdpFlowTuple,
     pub interface: NetworkInterface,
+    pub direct_fallback: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,7 @@ struct RegisteredPacketFlow {
     tuple: UdpFlowTuple,
     flow_id: u32,
     interface: Option<NetworkInterface>,
+    direct_fallback_until: Option<Instant>,
     last_seen: Instant,
 }
 
@@ -107,6 +109,7 @@ impl PacketFlowRegistry {
                 if let Some(existing) = self.flows.get_mut(&key) {
                     if existing.tuple != event.tuple {
                         existing.interface = None;
+                        existing.direct_fallback_until = None;
                         existing.tuple = event.tuple.clone();
                     }
                     existing.last_seen = now;
@@ -126,6 +129,7 @@ impl PacketFlowRegistry {
                     tuple: event.tuple.clone(),
                     flow_id: self.next_flow_id,
                     interface: None,
+                    direct_fallback_until: None,
                     last_seen: now,
                 });
                 Ok(true)
@@ -173,6 +177,7 @@ impl PacketFlowRegistry {
         if direction == PacketDirection::Outbound { flow.interface = Some(interface); }
         let Some(cached_interface) = flow.interface else { return Ok(None); };
 
+        let direct_fallback = flow.direct_fallback_until.is_some_and(|until| now < until);
         Ok(Some(PacketFlowBinding {
             flow_id: flow.flow_id,
             game_id: flow.game_id.clone(),
@@ -180,6 +185,7 @@ impl PacketFlowRegistry {
             endpoint_id: flow.endpoint_id,
             tuple: flow.tuple.clone(),
             interface: cached_interface,
+            direct_fallback,
         }))
     }
 
@@ -202,6 +208,9 @@ impl PacketFlowRegistry {
             flow.flow_id == flow_id && flow.game_id == selected
         })?;
         let interface = flow.interface?;
+        if flow.direct_fallback_until.is_some_and(|until| Instant::now() < until) {
+            return None;
+        }
         Some(PacketFlowBinding {
             flow_id: flow.flow_id,
             game_id: flow.game_id.clone(),
@@ -209,9 +218,25 @@ impl PacketFlowRegistry {
             endpoint_id: flow.endpoint_id,
             tuple: flow.tuple.clone(),
             interface,
+            direct_fallback: false,
         })
     }
 
+
+    /// Keep both directions on the original route until the recovery deadline.
+    pub fn mark_direct_fallback(&mut self, flow_id: u32, until: Instant) -> bool {
+        let selected_game_id = self.selected_game_id.clone();
+        let Some(flow) = self.flows.values_mut().find(|flow| {
+            flow.flow_id == flow_id
+                && selected_game_id.as_deref() == Some(flow.game_id.as_str())
+        }) else {
+            return false;
+        };
+        flow.direct_fallback_until = Some(
+            flow.direct_fallback_until.map_or(until, |current| current.max(until))
+        );
+        true
+    }
 
     pub fn network_filter(&self) -> Result<String, PacketFlowRegistryError> {
         let Some(selected) = self.selected_game_id.as_deref() else { return Ok("false".to_owned()); };
@@ -374,6 +399,32 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_tuple_change_clears_cached_interface_and_fallback() {
+        let mut registry = PacketFlowRegistry::default();
+        registry.set_process_snapshot(vec![identity(10, "valorant")]);
+        registry.select_game("valorant").unwrap();
+        let now = Instant::now();
+        registry.apply_flow_event(&event(FlowEventKind::Established, 10, 100, tuple()), now).unwrap();
+        let outbound = build_udp_datagram(tuple().local_address, tuple().remote_address,
+            tuple().local_port, tuple().remote_port, b"packet").unwrap();
+        let binding = registry.resolve_packet(&parsed(&outbound), PacketDirection::Outbound,
+            NetworkInterface { index: 4, subinterface_index: 1 }, now).unwrap().unwrap();
+        registry.mark_direct_fallback(binding.flow_id, now + Duration::from_secs(5));
+        let mut replacement = tuple();
+        replacement.remote_port = 27016;
+        registry.apply_flow_event(&event(FlowEventKind::Established, 10, 100, replacement.clone()),
+            now + Duration::from_millis(10)).unwrap();
+        assert!(registry.binding_for_flow_id(binding.flow_id).is_none());
+        let packet = build_udp_datagram(replacement.local_address, replacement.remote_address,
+            replacement.local_port, replacement.remote_port, b"new tuple").unwrap();
+        let updated = registry.resolve_packet(&parsed(&packet), PacketDirection::Outbound,
+            NetworkInterface { index: 5, subinterface_index: 2 }, now + Duration::from_millis(20))
+            .unwrap().unwrap();
+        assert!(!updated.direct_fallback);
+        assert_eq!(updated.interface.index, 5);
+    }
+
+    #[test]
     fn duplicate_tuple_ownership_fails_closed() {
         let mut registry = PacketFlowRegistry::default();
         registry.set_process_snapshot(vec![identity(10, "valorant"), identity(20, "valorant")]);
@@ -389,6 +440,39 @@ mod tests {
             Err(PacketFlowRegistryError::AmbiguousTuple)
         );
         assert_eq!(registry.network_filter(), Err(PacketFlowRegistryError::AmbiguousTuple));
+    }
+
+    #[test]
+    fn direct_fallback_keeps_outbound_and_inbound_packets_on_original_route() {
+        let mut registry = PacketFlowRegistry::default();
+        registry.set_process_snapshot(vec![identity(10, "valorant")]);
+        registry.select_game("valorant").unwrap();
+        let now = Instant::now();
+        registry.apply_flow_event(&event(FlowEventKind::Established, 10, 100, tuple()), now).unwrap();
+        let outbound = build_udp_datagram(tuple().local_address, tuple().remote_address,
+            tuple().local_port, tuple().remote_port, b"packet").unwrap();
+        let interface = NetworkInterface { index: 7, subinterface_index: 2 };
+        let binding = registry.resolve_packet(&parsed(&outbound), PacketDirection::Outbound, interface, now)
+            .unwrap().unwrap();
+        assert!(!binding.direct_fallback);
+        assert!(registry.mark_direct_fallback(binding.flow_id, now + Duration::from_secs(5)));
+
+        let outbound_fallback = registry.resolve_packet(&parsed(&outbound), PacketDirection::Outbound, interface,
+            now + Duration::from_secs(1)).unwrap().unwrap();
+        assert!(outbound_fallback.direct_fallback);
+
+        let inbound = build_udp_datagram(tuple().remote_address, tuple().local_address,
+            tuple().remote_port, tuple().local_port, b"reply").unwrap();
+        let inbound_fallback = registry.resolve_packet(&parsed(&inbound), PacketDirection::Inbound,
+            NetworkInterface { index: 0, subinterface_index: 0 }, now + Duration::from_secs(1))
+            .unwrap().unwrap();
+        assert!(inbound_fallback.direct_fallback);
+        assert!(registry.binding_for_flow_id(binding.flow_id).is_none());
+
+        let recovered = registry.resolve_packet(&parsed(&outbound), PacketDirection::Outbound, interface,
+            now + Duration::from_secs(6)).unwrap().unwrap();
+        assert!(!recovered.direct_fallback);
+        assert!(registry.binding_for_flow_id(binding.flow_id).is_some());
     }
 
     #[test]

@@ -17,12 +17,6 @@ const nav = [
   { id: "account", label: "Account", icon: UserRound }
 ] as const;
 
-function qualityClass(value: number, type: "ping" | "jitter" | "loss") {
-  if (type === "ping") return value < 60 ? "good" : value <= 110 ? "warn" : "bad";
-  if (type === "jitter") return value < 8 ? "good" : value <= 20 ? "warn" : "bad";
-  return value < 0.5 ? "good" : value <= 2 ? "warn" : "bad";
-}
-
 function App() {
   const {
     selectedGame, selectedRegion, routeMode, routes, connected, page, language, theme,

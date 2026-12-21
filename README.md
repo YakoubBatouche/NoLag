@@ -17,7 +17,7 @@ NoLag is a Windows game-network optimizer designed to improve the route used by 
 - Shared tunnel crypto and an initial client path session: PSK-authenticated X25519 setup, per-interface source-bound sockets, authenticated path probes and outbound game-packet duplication.
 - Receive-side authenticated packet decoder: verifies return frames, maps the original game flow tuple and suppresses duplicate replies arriving over multiple relay paths. The Windows service now connects this decoder to the exact-flow NETWORK bridge when all external prerequisites are available.
 - Python deterministic network simulator and an authenticated UDP echo probe for PC-to-VPS route measurement.
-- GitHub Actions CI for Rust tests, Python tools, desktop typecheck/production build, Windows native service compilation and the relay Docker image build.
+- GitHub Actions CI for Rust tests, Python tools, desktop typecheck/production build, Windows native service compilation and the relay Docker image build. A separate workflow publishes tagged relay images to GHCR; the relay folder includes a hardened Docker Compose VPS deployment script. These automate packaging, not allocation or verification of a live VPS.
 
 ## Run the desktop mock UI
 
@@ -49,7 +49,7 @@ See [tools/probe/README.md](tools/probe/README.md). The probe measures only the 
 
 ## Run the relay bootstrap
 
-See [deploy/relay/README.md](deploy/relay/README.md). The relay refuses to start with the empty example policy. Production use requires verified game destination ranges and ports, a coordinator-managed session/key lifecycle, signed profiles, deploy hardening and load/soak tests. A self-hosted operator provisioner can issue signed short-lived sessions through the loopback relay admin API; it is not a hosted account/licensing service.
+See [deploy/relay/README.md](deploy/relay/README.md). The relay refuses to start with the empty example policy. The repository publishes Docker images to GHCR and contains a hardened Compose deployment script, but the live service still requires a VPS, verified game destination CIDRs and ports, real provisioning secrets and end-to-end testing. A self-hosted operator provisioner can issue signed short-lived sessions through the loopback relay admin API; it is not a hosted account/licensing service.
 
 ## Safety
 

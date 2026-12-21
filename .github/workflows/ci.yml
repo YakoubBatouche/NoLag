@@ -91,9 +91,16 @@ jobs:
       - run: python -m unittest discover -s tools -t . -v
 
   relay-container:
-    name: Relay container image build
+    name: Relay container build and deployment validation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build the production relay image
         run: docker build --pull --file deploy/relay/Dockerfile --tag nolag-relay:ci .
+      - name: Validate Compose configuration and deployment script
+        env:
+          NOLAG_RELAY_ENV_FILE: deploy/relay/.env.example
+          NOLAG_RELAY_IMAGE_TAG: ci
+        run: |
+          bash -n deploy/relay/deploy.sh
+          docker compose --file deploy/relay/compose.yaml config --quiet

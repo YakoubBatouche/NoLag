@@ -1,0 +1,30 @@
+services:
+  relay:
+    image: ghcr.io/yakoubbatouche/nolag-relay:${NOLAG_RELAY_IMAGE_TAG:-main}
+    container_name: nolag-relay
+    user: "65532:65532"
+    network_mode: host
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    pids_limit: 128
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    env_file:
+      - ${NOLAG_RELAY_ENV_FILE:-/etc/nolag/relay.env}
+    environment:
+      NOLAG_RELAY_BIND: "0.0.0.0:4434"
+      NOLAG_RELAY_HEALTH_BIND: "127.0.0.1:8088"
+      NOLAG_RELAY_POLICY: "/etc/nolag/relay-policy.json"
+    volumes:
+      - /etc/nolag/relay-policy.json:/etc/nolag/relay-policy.json:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -311,6 +311,7 @@ impl TunnelSession {
 
         let sequence = self.allocate_sequence()?;
         let mut sent = 0;
+        let mut first_send_error: Option<io::Error> = None;
         for path_id in path_ids {
             let header = TunnelHeader {
                 version: PROTOCOL_VERSION, kind: PacketKind::Data, session_id: self.session_id,
@@ -318,8 +319,21 @@ impl TunnelSession {
                 source_ip, destination_ip, source_port, destination_port,
             };
             let frame = seal(&self.session_key, &header, payload, Direction::ClientToRelay)?;
-            self.paths.get(path_id).ok_or(TunnelClientError::UnknownPath)?.socket.send(&frame).await?;
-            sent += 1;
+            let path = self.paths.get(path_id).ok_or(TunnelClientError::UnknownPath)?;
+            match path.socket.send(&frame).await {
+                Ok(_) => sent += 1,
+                Err(error) => {
+                    // Best-effort multipath send: a partial success must be reported as
+                    // success so the packet-capture layer does not also reinject a direct
+                    // copy and create an unintended duplicate on the original route.
+                    first_send_error.get_or_insert(error);
+                }
+            }
+        }
+        if sent == 0 {
+            return Err(TunnelClientError::Io(first_send_error.unwrap_or_else(|| {
+                io::Error::new(io::ErrorKind::NotConnected, "no relay path accepted the game datagram")
+            })));
         }
         Ok(sent)
     }

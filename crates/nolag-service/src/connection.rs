@@ -331,6 +331,7 @@ pub mod windows {
     }
 
     pub struct ActiveConnection {
+        pub(crate) owner: Option<Arc<()>>,
         pub game_id: String,
         pub region_id: String,
         pub primary_path_id: u8,
@@ -451,6 +452,7 @@ pub mod windows {
             .map_err(|error| ConnectionError::Bridge(error.to_string()))?;
 
         Ok(ActiveConnection {
+            owner: None,
             game_id: provision.game_id.clone(),
             region_id: provision.region_id.clone(),
             primary_path_id: selection.primary.parse().map_err(|_| {

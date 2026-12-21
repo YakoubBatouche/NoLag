@@ -265,6 +265,11 @@ function App() {
     if (result) setNotice(result.error?.message ?? "Connection request completed.");
   };
 
+  const handleCancel = async () => {
+    const result = await controller.cancel();
+    if (result?.ok && !result.status.trafficRedirected) setNotice("Connection cancelled. Routing is off.");
+  };
+
   const handleDisconnect = async () => {
     if (!nativeApp) {
       disconnect();
@@ -387,7 +392,7 @@ function App() {
       <div className="bottom-connect">
         <div className="connect-game"><div className="mini-game-icon">{(view.routed ? view.game : game.name).slice(0,1)}</div><div><strong>{view.routed ? view.game : game.name}</strong><small>{nativeApp ? (view.region ?? view.label) : (sessionConnected ? "Mock session running" : "Ready to optimize")}</small></div><ChevronDown size={14}/></div>
         <div className="connect-controls"><label>{nativeApp ? "Relay location" : "Region"} <select disabled={locked} value={view.region ?? selectedRegion} onChange={(e) => setRegion(e.target.value)}>{view.routed ? <option>{view.region}</option> : <><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></>}</select></label><label>Mode <select disabled={locked} value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">Auto / Smart</option><option value="single-best">Single best</option><option value="always-multipath" disabled>Always multipath (not available)</option><option value="manual" disabled={nativeApp}>Manual{nativeApp ? " (requires multiple configured paths)" : ""}</option></select></label></div>
-        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && (view.blocked || sessionConnected))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
+        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && (view.blocked || sessionConnected))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && session.pending !== "connect" && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={session.pending === "connect" ? handleCancel : sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending === "connect" ? "Cancel" : session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
       </div>
     </div>
   );

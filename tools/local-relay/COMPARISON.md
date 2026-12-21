@@ -9,3 +9,7 @@ Each candidate gets one initial authenticated probe and four follow-ups, 25 ms a
 ## Release gate
 
 The original pipe timeout is six seconds while game-flow observation can wait thirty seconds. A pending connect also disabled Disconnect. Before any installation or League test, verify delayed flow, cancel, transport loss, reconciliation and absence of late capture on Windows. A fixture alone cannot clear this gate.
+
+The cancellation checkpoint limits pipe opening to six seconds, service connection work to 38 seconds and the overall Connect request to 45 seconds. Cancel interrupts the pipe and sends Disconnect. The desktop waits for settlement and checks authoritative status before announcing cancellation. An interrupted server request drops pending work and rolls back only its own active connection on a failed reply.
+
+The desktop state tests cover a delayed Connect completion and timeout reconciliation. Windows-only tests exercise request abandonment with in-memory duplex streams. Real Windows service and driver acceptance remains open.

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createSession, initialSession, sessionView } from "./src/service/session.ts";
 
 const poll = { type: "get_status" };
-const connect = { type: "connect", gameId: "valorant", regionId: "paris", routingMode: "smart" };
+const connect = { type: "connect", gameId: "league-of-legends", regionId: "paris", routingMode: "smart" };
 const disconnect = { type: "disconnect" };
 const idle = { ok: true, status: { trafficRedirected: false } };
 const routed = { ok: true, status: {
@@ -16,7 +16,7 @@ function harness() {
   const controller = createSession(command => new Promise((resolve, reject) => {
     calls.push({ command, resolve, reject });
   }), next => { state = next; });
-  return { calls, request: controller.request, view: () => sessionView(state) };
+  return { calls, cancel: controller.cancel, request: controller.request, view: () => sessionView(state) };
 }
 
 test("service identity wins over selection and stale polls cannot undo connect", async () => {
@@ -86,4 +86,49 @@ test("missing active metadata never borrows the selected game or region", () => 
   const view = sessionView({ ...initialSession, status: { trafficRedirected: true } });
   assert.equal(view.game, "Unknown game");
   assert.equal(view.region, "Unknown region");
+});
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test("cancel waits for delayed flow and reconciles a late successful connect", async () => {
+  const { request, cancel, view, calls } = harness();
+  const initial = request(poll);
+  calls[0].resolve(idle);
+  await initial;
+  const attempt = request(connect);
+  const stopping = cancel();
+  await cancel();
+  assert.equal(view().label, "Cancelling");
+  assert.deepEqual(calls[2].command, disconnect);
+  calls[2].resolve(idle);
+  await tick();
+  assert.equal(view().label, "Cancelling");
+  calls[1].resolve(routed);
+  assert.equal(await attempt, undefined);
+  await tick();
+  assert.deepEqual(calls[3].command, poll);
+  calls[3].resolve(routed);
+  await tick();
+  assert.deepEqual(calls[4].command, disconnect);
+  calls[4].resolve(idle);
+  await tick();
+  calls[5].resolve(idle);
+  await stopping;
+  assert.equal(view().label, "Disconnected");
+});
+
+test("pipe timeout never claims a disconnect before reconciling", async () => {
+  const { request, view, calls } = harness();
+  const initial = request(poll);
+  calls[0].resolve(idle);
+  await initial;
+  const attempt = request(connect);
+  calls[1].reject(new Error("pipe timeout"));
+  await tick();
+  assert.equal(view().label, "Checking routing");
+  assert.deepEqual(calls[2].command, poll);
+  calls[2].resolve(routed);
+  await attempt;
+  assert.equal(view().routed, true);
+  assert.equal(view().blocked, false);
 });

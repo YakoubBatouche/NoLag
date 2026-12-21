@@ -175,6 +175,15 @@ impl ServiceRuntime {
             .map_err(|_| "Could not authenticate or measure the provisioned relay.".to_owned())
     }
 
+    // Roll back only the attempt owned by this server pipe, never a newer session.
+    async fn abandon(&self, owner: &Arc<()>) {
+        let mut active = self.active_connection.lock().await;
+        if active.as_ref().and_then(|c| c.owner.as_ref())
+            .is_some_and(|current| Arc::ptr_eq(current, owner)) {
+            drop(active.take());
+        }
+    }
+
     async fn disconnect(&self) {
         // Signal before waiting for the connection mutex so an attempt waiting for
         // game-flow metadata is cancelled promptly instead of blocking shutdown.
@@ -213,14 +222,13 @@ impl ServiceRuntime {
         game_id: &str,
         region_id: &str,
         routing_mode: &str,
+        owner: Arc<()>,
     ) -> Result<(), (String, String)> {
-        // Subscribe before awaiting the connection lock. If Disconnect arrives
-        // while this request is queued behind another operation, it must not be lost.
-        // subscribe() marks the current value as seen. Do not call borrow_and_update()
-        // here: a Disconnect sent between subscribe() and the first select! must stay
-        // unseen so changed() can cancel this queued attempt.
+        // Never queue an old Connect behind another connection operation.
         let mut cancellation = self.connect_cancel.subscribe();
-        let _connect_guard = self.connect_lock.lock().await;
+        let _connect_guard = self.connect_lock.try_lock().map_err(|_| (
+            "connection_busy".to_owned(), "Another connection operation is in progress.".to_owned(),
+        ))?;
         if self.active_connection.lock().await.is_some() {
             return Err((
                 "already_connected".to_owned(),
@@ -302,21 +310,25 @@ impl ServiceRuntime {
             Duration::from_secs(3),
             Duration::from_secs(30),
         );
-        let connection = tokio::select! {
+        let mut connection = tokio::select! {
+            biased;
+            _ = cancellation.changed() => {
+                return Err(("connection_cancelled".to_owned(), "Connection cancelled.".to_owned()));
+            }
+            _ = tokio::time::sleep(Duration::from_secs(38)) => {
+                return Err(("connection_timeout".to_owned(), "Connection deadline reached.".to_owned()));
+            }
             result = connect_future => result.map_err(|error| (
                 "connection_failed".to_owned(),
                 format!("NoLag could not establish the authenticated game route: {error}. Normal Windows routing remains in place."),
             ))?,
-            changed = cancellation.changed() => {
-                let _ = changed;
-                return Err((
-                    "connection_cancelled".to_owned(),
-                    "The connection attempt was cancelled. NoLag closed the pending tunnel and left normal Windows routing in place.".to_owned(),
-                ));
-            }
         };
 
         let mut active = self.active_connection.lock().await;
+        if cancellation.has_changed().unwrap_or(true) {
+            return Err(("connection_cancelled".to_owned(), "Connection cancelled.".to_owned()));
+        }
+        connection.owner = Some(owner);
         *active = Some(connection);
         Ok(())
     }
@@ -404,7 +416,7 @@ fn runtime_response(
     }
 }
 
-async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime) -> IpcResponse {
+async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime, owner: &Arc<()>) -> IpcResponse {
     let request: IpcRequest = match serde_json::from_slice(line) {
         Ok(request) => request,
         Err(_) => {
@@ -434,7 +446,7 @@ async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime) -> IpcRes
                     return runtime_response(request_id, false, status, Some(error));
                 }
             }
-            match runtime.connect(&game_id, &region_id, &routing_mode).await {
+            match runtime.connect(&game_id, &region_id, &routing_mode, owner.clone()).await {
                 Ok(()) => runtime_response(request_id, true, runtime.status().await, None),
                 Err((code, message)) => runtime_response(
                     request_id,
@@ -734,17 +746,84 @@ async fn handle_connection(
         return Ok(());
     }
 
-    let mut response = handle_runtime_request(&line, &runtime).await;
+    // This pipe accepts one request. EOF or unexpected extra input while
+    // waiting for game flow cancels the future before it can start capture.
+    let owner = Arc::new(());
+    let connecting = matches!(serde_json::from_slice::<IpcRequest>(&line),
+        Ok(IpcRequest { command: IpcCommand::Connect { .. }, .. }));
+    let request = handle_runtime_request(&line, &runtime, &owner);
+    let mut response = if connecting {
+        match while_attached(&mut pipe, request).await {
+            Some(response) => response,
+            None => {
+                runtime.abandon(&owner).await;
+                return Ok(());
+            }
+        }
+    } else {
+        request.await
+    };
 
-    let mut bytes = serde_json::to_vec(&response).unwrap_or_else(|_| {
+    let encoded = serde_json::to_vec(&response);
+    if connecting && encoded.is_err() {
+        runtime.abandon(&owner).await;
+    }
+    let mut bytes = encoded.unwrap_or_else(|_| {
         br#"{"protocolVersion":1,"requestId":null,"ok":false,"status":{"serviceVersion":"0.1.0","serviceState":"error","captureBackend":"unavailable","captureAvailable":false,"trafficRedirected":false,"flowObserverActive":false,"flowObserverMessage":"The service could not serialize its response.","activeGameId":null,"activeRegionId":null,"message":"The service could not serialize its response."},"error":{"code":"serialization_error","message":"The service could not serialize its response."}}"#.to_vec()
     });
     if bytes.len() > MAX_IPC_LINE_BYTES {
-        response = handle_runtime_request(b"{}", &runtime).await;
+        if connecting { runtime.abandon(&owner).await; }
+        response = handle_runtime_request(b"{}", &runtime, &owner).await;
         bytes = serde_json::to_vec(&response).unwrap_or_default();
     }
     bytes.push(b'\n');
-    pipe.write_all(&bytes).await?;
-    pipe.flush().await?;
-    Ok(())
+    let result = timeout(Duration::from_secs(2), async {
+        pipe.write_all(&bytes).await?;
+        pipe.flush().await
+    }).await.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+    if connecting && result.is_err() {
+        runtime.abandon(&owner).await;
+    }
+    result
+}
+
+async fn while_attached<R, F>(reader: &mut R, request: F) -> Option<F::Output>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    F: std::future::Future,
+{
+    let mut extra = [0u8; 1];
+    tokio::select! {
+        biased;
+        _ = reader.read(&mut extra) => None,
+        response = request => Some(response),
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn closing_pipe_discards_delayed_flow() {
+        let (client, mut service) = tokio::io::duplex(64);
+        let (flow, ready) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            while_attached(&mut service, async { ready.await.unwrap(); true }).await
+        });
+        tokio::task::yield_now().await;
+        drop(client);
+        assert_eq!(timeout(Duration::from_secs(1), task).await.unwrap().unwrap(), None);
+        assert!(flow.send(()).is_err());
+    }
+
+    #[tokio::test]
+    async fn attached_client_can_wait_for_flow() {
+        let (_client, mut service) = tokio::io::duplex(64);
+        let result = while_attached(&mut service, async {
+            tokio::task::yield_now().await;
+            true
+        }).await;
+        assert_eq!(result, Some(true));
+    }
 }

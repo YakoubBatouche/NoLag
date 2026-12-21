@@ -3,7 +3,7 @@ import type { ServiceCommand, ServiceResponse, ServiceStatus } from "./serviceBr
 type Action = Extract<ServiceCommand, { type: "connect" | "disconnect" }>;
 export interface Session {
   status: ServiceStatus | null;
-  pending: Action["type"] | null;
+  pending: Action["type"] | "cancel" | "reconcile" | null;
   error: string | null;
 }
 
@@ -16,7 +16,9 @@ export function sessionView({ status, pending, error }: Session) {
     id === "valorant" ? "VALORANT" : id === "counter-strike-2" ? "Counter-Strike 2" :
     id || "Unknown game";
   const region = routed ? status?.activeRegionId || "Unknown region" : null;
-  const label = pending === "connect" ? "Connecting" :
+  const label = pending === "cancel" ? "Cancelling" :
+    pending === "reconcile" ? "Checking routing" :
+    pending === "connect" ? "Connecting" :
     pending === "disconnect" ? "Disconnecting" :
     !status ? "Service unavailable" :
     error ? (routed ? "Error · still connected" : "Error") :
@@ -36,6 +38,7 @@ export function createSession(
 ) {
   let state = initialSession;
   let revision = 0;
+  let connecting: Promise<ServiceResponse> | null = null;
   function update(next: Session) {
     state = next;
     publish(next);
@@ -50,15 +53,50 @@ export function createSession(
       update({ ...state, pending: command.type, error: null });
     }
     try {
-      const result = await send(command);
+      const operation = send(command);
+      if (command.type === "connect") connecting = operation;
+      const result = await operation;
       if (ticket !== revision) return;
       const error = result.ok ? null : result.error?.message || "Service request failed.";
       update({ status: result.status, pending: null, error });
       return result;
     } catch (cause) {
       if (ticket !== revision) return;
+      if (action) return reconcile(String(cause), false);
       update({ status: null, pending: null, error: String(cause) });
+    } finally {
+      if (command.type === "connect") connecting = null;
     }
   }
-  return { request };
+
+  async function reconcile(reason: string, cancelled: boolean) {
+    update({ ...state, pending: "reconcile", error: null });
+    try {
+      let result = await send({ type: "get_status" });
+      if (!result.ok) throw new Error("Status request failed.");
+      if (cancelled && result.status.trafficRedirected) {
+        // A late Connect may have reached the pipe after the first Disconnect.
+        await send({ type: "disconnect" });
+        result = await send({ type: "get_status" });
+        if (!result.ok) throw new Error("Could not confirm disconnect.");
+      }
+      const error = cancelled && !result.status.trafficRedirected ? null : reason;
+      update({ status: result.status, pending: null, error });
+      return result;
+    } catch (cause) {
+      update({ status: null, pending: null, error: "Routing state unknown. " + String(cause) });
+    }
+  }
+
+  async function cancel() {
+    if (state.pending !== "connect" || !connecting) return;
+    ++revision;
+    const pending = connecting;
+    update({ ...state, pending: "cancel", error: null });
+    // Never announce cancellation until the original attempt settles and the
+    // service confirms it is no longer forwarding.
+    await Promise.allSettled([pending, send({ type: "disconnect" })]);
+    return reconcile("Cancellation could not be confirmed.", true);
+  }
+  return { request, cancel };
 }

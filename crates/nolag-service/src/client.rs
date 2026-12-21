@@ -12,6 +12,8 @@ pub enum IpcClientError {
     Json(#[from] serde_json::Error),
     #[error("service IPC transport failed: {0}")]
     Io(#[from] std::io::Error),
+    #[error("connection attempt cancelled")]
+    Cancelled,
     #[error("timed out waiting for the NoLag service pipe")]
     Timeout,
     #[error("service IPC message exceeded the 16 KiB limit")]
@@ -30,7 +32,7 @@ pub async fn send_request(request: IpcRequest) -> Result<IpcResponse, IpcClientE
 
     #[cfg(windows)]
     {
-        windows_pipe::send(encoded, request_id).await
+        windows_pipe::send(encoded, request_id, &request.command).await
     }
     #[cfg(not(windows))]
     {
@@ -49,16 +51,26 @@ mod windows_pipe {
     use tokio::time::{sleep, timeout};
 
     const PIPE_NAME: &str = r"\\.\pipe\NoLag.Control.v1";
-    const TOTAL_TIMEOUT: Duration = Duration::from_secs(6);
+    const IPC_TIMEOUT: Duration = Duration::from_secs(6);
+    const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
+    static CANCEL: std::sync::OnceLock<tokio::sync::watch::Sender<u64>> = std::sync::OnceLock::new();
 
     pub async fn send(
         encoded_request: Vec<u8>,
         expected_request_id: String,
+        command: &crate::protocol::IpcCommand,
     ) -> Result<IpcResponse, IpcClientError> {
+        use crate::protocol::IpcCommand;
+        let cancel = CANCEL.get_or_init(|| tokio::sync::watch::channel(0).0);
+        if matches!(command, IpcCommand::Disconnect) {
+            cancel.send_modify(|n| *n = n.wrapping_add(1));
+        }
+        let connecting = matches!(command, IpcCommand::Connect { .. });
+        let mut cancelled = cancel.subscribe();
         let operation = async {
-            let mut pipe = loop {
+            let mut pipe = timeout(IPC_TIMEOUT, async { loop {
                 match ClientOptions::new().open(PIPE_NAME) {
-                    Ok(pipe) => break pipe,
+                    Ok(pipe) => break Ok::<_, IpcClientError>(pipe),
                     Err(error)
                         if error.kind() == std::io::ErrorKind::NotFound
                             || error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY as i32) =>
@@ -67,7 +79,7 @@ mod windows_pipe {
                     }
                     Err(error) => return Err(IpcClientError::Io(error)),
                 }
-            };
+            }}).await.map_err(|_| IpcClientError::Timeout)??;
 
             pipe.write_all(&encoded_request).await?;
             pipe.flush().await?;
@@ -101,8 +113,12 @@ mod windows_pipe {
             Ok(decoded)
         };
 
-        timeout(TOTAL_TIMEOUT, operation)
-            .await
-            .map_err(|_| IpcClientError::Timeout)?
+        // A disconnect also drops a connect still waiting to open its pipe.
+        let deadline = if connecting { CONNECT_TIMEOUT } else { IPC_TIMEOUT };
+        tokio::select! {
+            biased;
+            _ = cancelled.changed(), if connecting => Err(IpcClientError::Cancelled),
+            result = timeout(deadline, operation) => result.map_err(|_| IpcClientError::Timeout)?,
+        }
     }
 }

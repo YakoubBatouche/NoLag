@@ -1,17 +1,26 @@
 // Run only from the desktop_webview_smoke integration test on a disposable runner.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { mkdtemp } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
 assert.equal(process.platform, "win32");
 const profile = await mkdtemp(join(process.env.RUNNER_TEMP, "nolag-qa-"));
+// WebView2 does not reliably create DevToolsActivePort when passed port 0.
+const reservation = createServer();
+await new Promise((ok, fail) => {
+  reservation.once("error", fail);
+  reservation.listen(0, "127.0.0.1", ok);
+});
+const {port} = reservation.address();
+await new Promise(ok => reservation.close(ok));
 const app = spawn(resolve("apps/desktop/src-tauri/target/debug/nolag-desktop.exe"), [], {
   windowsHide: true, stdio: "ignore",
   env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile,
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=0" }
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" + port }
 });
 let socket;
 async function until(label, test, limit = 12000) {
@@ -26,18 +35,17 @@ async function until(label, test, limit = 12000) {
 }
 const watchdog = setTimeout(() => { app.kill(); process.exit(1); }, 75000);
 try {
-  const port = await until("private WebView2 debugging port", async () => {
-    for (const sub of ["EBWebView", ""]) {
-      const text = await readFile(join(profile, sub, "DevToolsActivePort"), "utf8").catch(() => "");
-      const value = Number(text.split("\n")[0]);
-      if (Number.isInteger(value) && value > 0 && value < 65536) return value;
-    }
-  }, 25000);
+  let seen = false;
   const page = await until("embedded Tauri page", async () => {
     const pages = await fetch("http://127.0.0.1:" + port + "/json/list", {redirect: "error"})
       .then(r => r.json()).catch(() => []);
+    if (!seen && pages.length) {
+      seen = true;
+      console.log("WebView2 target types", pages.map(p => p.type));
+    }
     return pages.find(p => p.type === "page" && /^https?:\/\/tauri\.localhost\//.test(p.url));
-  });
+  }, 25000);
+  console.log("PASS embedded Tauri origin in WebView2");
   const endpoint = new URL(page.webSocketDebuggerUrl);
   assert.equal(endpoint.protocol, "ws:");
   assert.equal(Number(endpoint.port), port);

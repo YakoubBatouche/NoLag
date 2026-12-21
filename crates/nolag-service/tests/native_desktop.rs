@@ -37,6 +37,7 @@ async fn desktop_webview_smoke() {
             let mut error = None;
             match request.command {
                 IpcCommand::GetStatus => {
+                    println!("Fixture: status");
                     if initial {
                         error = Some(IpcError {
                             code: "fixture".into(), message: "QA fixture: service error".into(),
@@ -47,6 +48,7 @@ async fn desktop_webview_smoke() {
                 }
                 IpcCommand::Probe { game_id, .. } => {
                     assert_eq!(game_id, "league-of-legends");
+                    println!("Fixture: League probe");
                     sampled = true;
                     status.relay_sample = Some(RelaySample {
                         loopback: true, sent: 5, received: 4, median_rtt_us: 1234, jitter_p95_us: Some(100),

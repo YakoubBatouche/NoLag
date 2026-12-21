@@ -286,6 +286,20 @@ mod tests {
     }
 
     #[test]
+    fn late_delete_for_reused_tuple_cannot_remove_new_endpoint() {
+        let now = Instant::now();
+        let mut tracker = GameFlowTracker::default();
+        tracker.set_process_snapshot(vec![identity(10, "valorant", "VALORANT-Win64-Shipping.exe")]);
+        let tuple = v4_tuple();
+        assert!(tracker.flow_established_with_endpoint(10, 100, tuple.clone(), now).unwrap());
+        assert!(tracker.flow_established_with_endpoint(10, 200, tuple.clone(), now + Duration::from_millis(5)).unwrap());
+        assert!(!tracker.flow_deleted_with_endpoint(10, 100, &tuple));
+        assert_eq!(tracker.flow_count_for_game("valorant"), 1);
+        assert!(tracker.flow_deleted_with_endpoint(10, 200, &tuple));
+        assert_eq!(tracker.flow_count_for_game("valorant"), 0);
+    }
+
+    #[test]
     fn process_exit_flow_deletion_and_expiry_remove_filters() {
         let now = Instant::now();
         let mut tracker = GameFlowTracker::default();

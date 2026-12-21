@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio::time::timeout;
 use windows_service::service::{
-    ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
+    ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus as ScmServiceStatus,
     ServiceType,
 };
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
@@ -311,8 +311,8 @@ fn service_main(_arguments: Vec<OsString>) {
     }
 }
 
-fn service_status(state: ServiceState, accept_stop: bool, exit_code: u32) -> ServiceStatus {
-    ServiceStatus {
+fn service_status(state: ServiceState, accept_stop: bool, exit_code: u32) -> ScmServiceStatus {
+    ScmServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
         current_state: state,
         controls_accepted: if accept_stop {

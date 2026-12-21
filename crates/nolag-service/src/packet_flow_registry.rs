@@ -37,6 +37,8 @@ pub enum PacketFlowRegistryError {
     FlowIdExhausted,
     #[error("the selected game is not present in the latest process snapshot")]
     SelectedGameUnavailable,
+    #[error("the packet-flow registry lock is poisoned")]
+    LockPoisoned,
     #[error("the same UDP tuple is owned by more than one process; refusing ambiguous routing")]
     AmbiguousTuple,
     #[error("the packet-flow filter would exceed the safe tuple or byte limit")]
@@ -192,6 +194,26 @@ impl PacketFlowRegistry {
         self.flows.values().filter(|flow| flow.game_id == game_id).count()
     }
 
+    /// Resolve a tunnel reply to the original game flow and its outbound interface.
+    /// A reply is not injected if the flow is no longer active or its interface has not
+    /// yet been learned from an outbound packet.
+    pub fn binding_for_flow_id(&self, flow_id: u32) -> Option<PacketFlowBinding> {
+        let selected = self.selected_game_id.as_deref()?;
+        let flow = self.flows.values().find(|flow| {
+            flow.flow_id == flow_id && flow.game_id == selected
+        })?;
+        let interface = flow.interface?;
+        Some(PacketFlowBinding {
+            flow_id: flow.flow_id,
+            game_id: flow.game_id.clone(),
+            process_id: flow.process_id,
+            endpoint_id: flow.endpoint_id,
+            tuple: flow.tuple.clone(),
+            interface,
+        })
+    }
+
+
     pub fn network_filter(&self) -> Result<String, PacketFlowRegistryError> {
         let Some(selected) = self.selected_game_id.as_deref() else { return Ok("false".to_owned()); };
         let mut tuples: Vec<UdpFlowTuple> = Vec::new();
@@ -288,6 +310,38 @@ mod tests {
         assert_eq!(reply.flow_id, matched.flow_id);
         assert_eq!(reply.interface, iface);
         assert_eq!(reply.process_id, 10);
+    }
+
+    #[test]
+    fn tunnel_reply_requires_active_selected_flow_and_cached_interface() {
+        let mut registry = PacketFlowRegistry::default();
+        registry.set_process_snapshot(vec![identity(10, "valorant")]);
+        registry.select_game("valorant").unwrap();
+        let now = Instant::now();
+        let flow_event = event(FlowEventKind::Established, 10, 100, tuple());
+        registry.apply_flow_event(&flow_event, now).unwrap();
+
+        assert!(registry.binding_for_flow_id(1).is_none());
+        let outbound = build_udp_datagram(
+            tuple().local_address, tuple().remote_address,
+            tuple().local_port, tuple().remote_port, b"game",
+        ).unwrap();
+        registry.resolve_packet(
+            &parsed(&outbound),
+            PacketDirection::Outbound,
+            NetworkInterface { index: 7, subinterface_index: 2 },
+            now,
+        ).unwrap();
+
+        let binding = registry.binding_for_flow_id(1).unwrap();
+        assert_eq!(binding.process_id, 10);
+        assert_eq!(binding.interface, NetworkInterface { index: 7, subinterface_index: 2 });
+
+        registry.apply_flow_event(
+            &event(FlowEventKind::Deleted, 10, 100, tuple()),
+            now,
+        ).unwrap();
+        assert!(registry.binding_for_flow_id(1).is_none());
     }
 
     #[test]

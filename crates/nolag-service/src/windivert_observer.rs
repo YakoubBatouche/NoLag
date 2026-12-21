@@ -6,7 +6,8 @@
 //! until a separate, reviewed Network-layer tunnel worker exists.
 
 use crate::discovery::{discover_supported_games, GameDiscoveryError};
-use crate::flow_tracking::{GameFlowTracker, GameProcessIdentity};
+use crate::flow_tracking::GameProcessIdentity;
+use crate::packet_flow_registry::PacketFlowRegistry;
 use crate::windivert_flow::decode_flow_event;
 use libloading::os::windows::{
     Library,
@@ -110,7 +111,7 @@ pub struct WinDivertFlowObserver {
     api: Arc<WinDivertApi>,
     handle: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
-    tracker: Arc<Mutex<GameFlowTracker>>,
+    tracker: Arc<Mutex<PacketFlowRegistry>>,
     worker: Option<JoinHandle<()>>,
     process_refresher: Option<JoinHandle<()>>,
 }
@@ -142,7 +143,7 @@ impl WinDivertFlowObserver {
 
         // Snapshot supported game PIDs before opening the driver handle; if discovery fails,
         // the function exits without an open handle to leak.
-        let tracker = Arc::new(Mutex::new(GameFlowTracker::default()));
+        let tracker = Arc::new(Mutex::new(PacketFlowRegistry::default()));
         refresh_process_snapshot(&tracker)?;
 
         let filter = CString::new("udp").expect("fixed FLOW filter is valid");
@@ -220,8 +221,15 @@ impl WinDivertFlowObserver {
         })
     }
 
-    pub fn tracker(&self) -> Arc<Mutex<GameFlowTracker>> {
+    pub fn packet_flow_registry(&self) -> Arc<Mutex<PacketFlowRegistry>> {
         self.tracker.clone()
+    }
+
+    pub fn select_game(&self, game_id: &str) -> Result<(), crate::packet_flow_registry::PacketFlowRegistryError> {
+        self.tracker
+            .lock()
+            .map_err(|_| crate::packet_flow_registry::PacketFlowRegistryError::LockPoisoned)?
+            .select_game(game_id)
     }
 
     pub fn stop(&mut self) {
@@ -251,7 +259,7 @@ impl Drop for WinDivertFlowObserver {
 }
 
 fn refresh_process_snapshot(
-    tracker: &Arc<Mutex<GameFlowTracker>>,
+    tracker: &Arc<Mutex<PacketFlowRegistry>>,
 ) -> Result<(), FlowObserverError> {
     let games = discover_supported_games()?;
     let processes = games
@@ -271,7 +279,7 @@ fn refresh_process_snapshot(
 fn receive_flow_events(
     api: Arc<WinDivertApi>,
     handle_value: usize,
-    tracker: Arc<Mutex<GameFlowTracker>>,
+    tracker: Arc<Mutex<PacketFlowRegistry>>,
     stop: Arc<AtomicBool>,
     shared_handle: Arc<AtomicUsize>,
 ) {
@@ -309,8 +317,8 @@ fn receive_flow_events(
         match decode_flow_event(bytes) {
             Ok(Some(event)) => {
                 if let Ok(mut tracker) = tracker.lock() {
-                    if let Err(error) = event.apply_to(
-                        &mut tracker,
+                    if let Err(error) = tracker.apply_flow_event(
+                        &event,
                         std::time::Instant::now(),
                     ) {
                         eprintln!("NoLag rejected game UDP flow event: {error}");

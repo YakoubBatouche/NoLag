@@ -30,6 +30,8 @@ export interface ServiceStatus {
   captureBackend: string;
   captureAvailable: boolean;
   trafficRedirected: boolean;
+  flowObserverActive: boolean;
+  flowObserverMessage: string;
   activeGameId: string | null;
   activeRegionId: string | null;
   message: string;

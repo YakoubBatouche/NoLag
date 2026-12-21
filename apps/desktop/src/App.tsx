@@ -131,7 +131,7 @@ function App() {
       </header>
       <div className="workspace">
         <aside className="sidebar">
-          <div className="mode-card"><div className="mode-icon"><Radio size={16} /></div><div><strong>{nativeApp ? "Windows service" : "Simulation mode"}</strong><span>{nativeApp ? (serviceStatus?.captureAvailable ? "Capture available" : "Capture unavailable") : "Driver not installed"}</span></div><span className="live-dot" /></div>
+          <div className="mode-card"><div className="mode-icon"><Radio size={16} /></div><div><strong>{nativeApp ? "Windows service" : "Simulation mode"}</strong><span>{nativeApp ? (serviceStatus?.flowObserverActive ? "Flow observer active · routing off" : "Flow observer unavailable") : "Driver not installed"}</span></div><span className="live-dot" /></div>
           <div className="nav-label">WORKSPACE</div>
           <nav>
             {nav.map(({ id, label, icon: Icon }) => (
@@ -141,7 +141,7 @@ function App() {
             ))}
           </nav>
           <div className="sidebar-bottom">
-            <div className="connection-summary"><span className="summary-icon"><Wifi size={15} /></span><div><strong>{nativeApp ? (serviceStatus?.trafficRedirected ? "Traffic routed" : "No active capture") : (connected ? "Session simulated" : "Not connected")}</strong><small>{nativeApp ? (serviceStatus?.message ?? "Checking service status") : (connected ? "VALORANT · Frankfurt" : "Ready for demo")}</small></div></div>
+            <div className="connection-summary"><span className="summary-icon"><Wifi size={15} /></span><div><strong>{nativeApp ? (serviceStatus?.trafficRedirected ? "Traffic routed" : "No active capture") : (connected ? "Session simulated" : "Not connected")}</strong><small>{nativeApp ? (serviceStatus?.flowObserverMessage ?? serviceStatus?.message ?? "Checking service status") : (connected ? "VALORANT · Frankfurt" : "Ready for demo")}</small></div></div>
             <div className="profile-row"><div className="avatar">N</div><div><strong>Local demo</strong><small>Free plan · Mock</small></div><ChevronDown size={15} /></div>
           </div>
         </aside>

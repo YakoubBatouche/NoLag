@@ -4,7 +4,7 @@
 
 The `nolag-service` crate implements a Windows Service Control Manager process and a versioned JSON named-pipe API. It runs separately from the Tauri UI. The named pipe has a protected DACL with full access for SYSTEM and read/write access only for the installer user's SID. Remote pipe clients are rejected.
 
-**Packet capture is deliberately unavailable in this milestone.** The service reports that state and rejects Connect requests without changing Windows routes, filters, adapters or traffic. This is safer than pretending a connection is active. The DivertBackend and TunBackend remain to be implemented and validated on Windows 10/11 with the appropriate signed driver packages.
+**Packet redirection is deliberately unavailable in this milestone.** When a verified WinDivert package is installed, the service may start a receive-only FLOW observer to collect process-bound UDP flow metadata. That is not packet interception or routing. The service reports observer state separately and still rejects Connect without changing Windows routes, filters, adapters or traffic. This is safer than pretending a connection is active. The DivertBackend and TunBackend remain to be implemented and validated on Windows 10/11 with the appropriate signed driver packages.
 
 ## Registry value required by the service
 
@@ -46,3 +46,6 @@ cargo test -p nolag-service
 ```
 
 On Windows, build the service binary with the target platform toolchain and test it under the Service Control Manager. It requires the registry value above, installed through the elevated installer step. Do not run it manually as an ordinary console process to infer that SCM registration works.
+
+
+The control pipe now enforces a 5-second request read deadline, a 16 KiB request bound, 32 active clients plus one listening instance, and closes excess clients without blocking the listener. The FLOW observer state is returned separately from `captureAvailable` and `trafficRedirected`; an active observer never means packet routing is active.

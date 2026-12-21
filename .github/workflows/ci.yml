@@ -33,13 +33,21 @@ jobs:
       - run: pnpm --filter @nolag/desktop build
 
   windows-service:
-    name: Windows service compile and protocol tests
+    name: Windows service and native desktop validation
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm --filter @nolag/desktop build
       - run: cargo test --workspace
+      - name: Compile the native Tauri Windows shell
+        run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
 
   python-tools:
     name: Network tools tests

@@ -270,7 +270,7 @@ async fn handle_connection(
     response.status.flow_observer_active = observer_status.active;
     response.status.flow_observer_message = observer_status.message.clone();
     if observer_status.active {
-        response.status.message = observer_status.message;
+        response.status.message = observer_status.message.clone();
     }
 
     let mut bytes = serde_json::to_vec(&response).unwrap_or_else(|_| {
@@ -279,7 +279,7 @@ async fn handle_connection(
     if bytes.len() > MAX_IPC_LINE_BYTES {
         response = handle_request(b"{}");
         response.status.flow_observer_active = observer_status.active;
-        response.status.flow_observer_message = observer_status.message;
+        response.status.flow_observer_message = observer_status.message.clone();
         bytes = serde_json::to_vec(&response).unwrap_or_default();
     }
     bytes.push(b'\n');

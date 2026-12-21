@@ -96,6 +96,8 @@ pub enum FlowObserverError {
     MissingExport(&'static str),
     #[error("WinDivert FLOW observer could not open its receive-only handle (Windows error {0})")]
     OpenFailed(u32),
+    #[error("WinDivert FLOW observer stopped unexpectedly")]
+    ObserverUnavailable,
     #[error("WinDivert FLOW observer worker could not be started: {0}")]
     WorkerStart(String),
     #[error("game process discovery failed: {0}")]

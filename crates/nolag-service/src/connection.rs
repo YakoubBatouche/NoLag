@@ -265,6 +265,11 @@ pub mod windows {
         game_flow_timeout: Duration,
     ) -> Result<ActiveConnection, ConnectionError> {
         provision.validate()?;
+        if !observer.is_active() {
+            return Err(ConnectionError::Registry(
+                "the WinDivert FLOW observer is not running".to_owned(),
+            ));
+        }
         observer
             .select_game(&provision.game_id)
             .map_err(|error| ConnectionError::Registry(error.to_string()))?;

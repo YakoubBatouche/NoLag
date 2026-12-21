@@ -38,7 +38,6 @@ const IPC_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 struct FlowObserverStatus {
-    active: bool,
     message: String,
 }
 
@@ -68,11 +67,21 @@ impl ServiceRuntime {
 
     async fn status(&self) -> ServiceStatus {
         let active = self.active_connection.lock().await;
-        let redirected = active.is_some();
-        let (game_id, region_id) = active.as_ref()
-            .map(|connection| (Some(connection.game_id.clone()), Some(connection.region_id.clone())))
-            .unwrap_or((None, None));
-        let capture_available = self.observer.is_some();
+        let flow_observer_active = self.observer.as_ref()
+            .map(|observer| observer.is_active())
+            .unwrap_or(false);
+        let redirected = active.as_ref()
+            .map(|connection| connection.is_healthy())
+            .unwrap_or(false)
+            && flow_observer_active;
+        let (game_id, region_id) = if redirected {
+            active.as_ref()
+                .map(|connection| (Some(connection.game_id.clone()), Some(connection.region_id.clone())))
+                .unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
+        let capture_available = flow_observer_active;
         let message = if redirected {
             format!(
                 "Game traffic for {} is being redirected through the authenticated NoLag relay in {}.",
@@ -404,12 +413,10 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
     let observer_status = if flow_observer.is_some() {
         FlowObserverStatus {
-            active: true,
             message: "FLOW observer active. It tracks game UDP flow metadata only; no packets are being redirected.".to_owned(),
         }
     } else {
         FlowObserverStatus {
-            active: false,
             message: "FLOW observer unavailable. Install the verified WinDivert package to enable game flow metadata; no packets are being redirected.".to_owned(),
         }
     };

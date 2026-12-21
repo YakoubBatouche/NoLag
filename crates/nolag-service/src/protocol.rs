@@ -288,9 +288,9 @@ mod tests {
         };
         let encoded = serde_json::to_vec(&request).unwrap();
         let text = String::from_utf8(encoded.clone()).unwrap();
-        assert!(text.contains("\\"gameId\\":\\"valorant\\""));
-        assert!(text.contains("\\"regionId\\":\\"frankfurt\\""));
-        assert!(text.contains("\\"routingMode\\":\\"smart\\""));
+        assert!(text.contains(r#""gameId":"valorant""#));
+        assert!(text.contains(r#""regionId":"frankfurt""#));
+        assert!(text.contains(r#""routingMode":"smart""#));
         let decoded: IpcRequest = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(decoded.request_id, "test-002");
         assert!(matches!(decoded.command, IpcCommand::Connect { game_id, .. } if game_id == "valorant"));

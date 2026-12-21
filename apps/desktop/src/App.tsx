@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { CSSProperties, ReactNode } from "react";
 import {
   Activity, AlertTriangle, Check, ChevronDown, CircleHelp, Gamepad2, Gauge,
@@ -153,6 +154,26 @@ function App() {
     }
   };
 
+  const handleWindowAction = async (action: "minimize" | "toggle-maximize" | "close") => {
+    if (!nativeApp) return;
+    try {
+      const appWindow = getCurrentWindow();
+      if (action === "minimize") {
+        await appWindow.minimize();
+      } else if (action === "toggle-maximize") {
+        if (await appWindow.isMaximized()) {
+          await appWindow.unmaximize();
+        } else {
+          await appWindow.maximize();
+        }
+      } else {
+        await appWindow.close();
+      }
+    } catch (error) {
+      setNotice(`Window action failed: ${String(error)}`);
+    }
+  };
+
   const handleRunDiagnostics = async () => {
     if (!nativeApp) {
       setNotice("Browser preview checks completed. Windows service, packet capture and relay checks require the installed native app.");
@@ -222,7 +243,13 @@ function App() {
     <div className={`app-shell ${theme}`} dir={language === "ar" ? "rtl" : "ltr"}>
       <header className="titlebar">
         <div className="brand"><span className="brand-mark"><Zap size={17} fill="currentColor" /></span><span>NoLag</span><span className="version">BETA FOUNDATION</span></div>
-        <div className="window-actions"><span className="window-dot" /><span className="window-dot" /><span className="window-dot close" /></div>
+        <div className="window-actions">{nativeApp ? <>
+          <button type="button" className="window-control" aria-label="Minimize window" title="Minimize" onClick={() => { void handleWindowAction("minimize"); }}>−</button>
+          <button type="button" className="window-control" aria-label="Maximize or restore window" title="Maximize / restore" onClick={() => { void handleWindowAction("toggle-maximize"); }}>□</button>
+          <button type="button" className="window-control close" aria-label="Close window" title="Close" onClick={() => { void handleWindowAction("close"); }}>×</button>
+        </> : <>
+          <span className="window-dot" /><span className="window-dot" /><span className="window-dot close" />
+        </>}</div>
       </header>
       <div className="workspace">
         <aside className="sidebar">

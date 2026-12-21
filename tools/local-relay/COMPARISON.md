@@ -21,3 +21,11 @@ The original pipe timeout is six seconds while game-flow observation can wait th
 The cancellation checkpoint limits pipe opening to six seconds, service connection work to 38 seconds and the overall Connect request to 45 seconds. Cancel interrupts the pipe and sends Disconnect. The desktop waits for settlement and checks authoritative status before announcing cancellation. An interrupted server request drops pending work and rolls back only its own active connection on a failed reply.
 
 The desktop state tests cover a delayed Connect completion and timeout reconciliation. Windows-only tests exercise request abandonment with in-memory duplex streams. Real Windows service and driver acceptance remains open.
+
+Use private inputs readable only by the operator and trusted system principals. The importer rejects reparse
+points along either input or verifier path. Use stable local directories controlled by the operator or system.
+Path checks do not lock the entire directory tree. The verifier must reside in the protected installation.
+A machine-wide gate excludes other copies of this importer. The importer checks the previous value and pin
+again before writing. External registry editors do not participate in this lock. Success reports readback,
+without guaranteeing crash durability or an atomic transaction with the pin. After a write, flush or readback
+error, inspect the protected settings before retrying. There is no automatic rollback.

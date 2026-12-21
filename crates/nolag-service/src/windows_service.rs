@@ -865,6 +865,46 @@ mod cancellation_tests {
     use super::*;
 
     #[tokio::test]
+    async fn windows_pipe_disconnect_cancels_pending_league_connect() {
+        use tokio::net::windows::named_pipe::ClientOptions;
+        timeout(Duration::from_secs(5), async {
+            let name = format!(r"\\.\pipe\NoLag.Test.{}.{}",
+                std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+            let mut server = ServerOptions::new().first_pipe_instance(true)
+                .reject_remote_clients(true).create(&name).unwrap();
+            let mut client = ClientOptions::new().open(&name).unwrap();
+            server.connect().await.unwrap();
+            let request = IpcRequest {
+                protocol_version: IPC_PROTOCOL_VERSION,
+                request_id: "cancel-test".into(),
+                command: IpcCommand::Connect {
+                    game_id: "league-of-legends".into(),
+                    region_id: "frankfurt".into(),
+                    routing_mode: "balanced".into(),
+                },
+            };
+            let mut bytes = serde_json::to_vec(&request).unwrap();
+            bytes.push(b'\n');
+            client.write_all(&bytes).await.unwrap();
+            let mut frame = vec![0; bytes.len()];
+            server.read_exact(&mut frame).await.unwrap();
+            let parsed: IpcRequest = serde_json::from_slice(&frame).unwrap();
+            assert!(matches!(parsed.command, IpcCommand::Connect { .. }));
+            let (flow, ready) = tokio::sync::oneshot::channel::<()>();
+            let handler = tokio::spawn(async move {
+                server.write_all(b"pending\n").await.unwrap();
+                while_attached(&mut server, async { ready.await.unwrap(); true }).await
+            });
+            let mut ack = [0; 8];
+            client.read_exact(&mut ack).await.unwrap();
+            assert_eq!(&ack, b"pending\n");
+            drop(client);
+            assert_eq!(handler.await.unwrap(), None);
+            assert!(flow.send(()).is_err());
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn closing_pipe_discards_delayed_flow() {
         let (client, mut service) = tokio::io::duplex(64);
         let (flow, ready) = tokio::sync::oneshot::channel::<()>();

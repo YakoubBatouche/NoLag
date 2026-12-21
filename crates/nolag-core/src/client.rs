@@ -1,7 +1,7 @@
 use crate::measurement::{ProbeStats, ProbeWindow};
 use crate::selector::PathSnapshot;
 use crate::receive::{InboundPacketDecoder, ReceiveError, ReceivedGamePacket};
-use nolag_crypto::crypto::{open, seal, CryptoError, Direction};
+use nolag_crypto::crypto::{seal, CryptoError, Direction};
 use nolag_crypto::handshake::{create_client_hello, verify_server_hello, HandshakeError, HELLO_REPLY_LEN};
 use nolag_proto::{PacketKind, PathKind, RouteSample, TunnelHeader, WireError, HEADER_LEN, PROTOCOL_VERSION};
 use rand::rngs::OsRng;
@@ -463,7 +463,7 @@ mod tests {
 
         let received = client.recv_game_packet(Duration::from_millis(500)).await.unwrap();
         assert_eq!(received.payload, b"server-reply");
-        assert_eq!(received.header.flow_id, 7);
+        assert_eq!(received.flow_id, 7);
         // The relay's duplicate copy has the same logical sequence, so it must be discarded.
         assert!(matches!(
             client.recv_game_packet(Duration::from_millis(50)).await,

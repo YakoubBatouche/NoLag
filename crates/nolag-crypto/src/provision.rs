@@ -4,7 +4,7 @@
 //! validity window and maximum path count. Signatures use a domain-separated,
 //! binary canonical encoding; they never depend on JSON object ordering.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use thiserror::Error;
@@ -48,11 +48,36 @@ pub enum ProvisionError {
     InvalidPublicKey,
 }
 
+mod signature_serde {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S>(signature: &[u8; 64], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        signature.as_slice().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<[u8; 64], D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        bytes.try_into().map_err(|bytes: Vec<u8>| {
+            serde::de::Error::custom(format!(
+                "expected a 64-byte Ed25519 signature, received {} bytes",
+                bytes.len()
+            ))
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SignedSessionProvision {
     pub claims: SessionProvisionClaims,
     psk: [u8; 32],
+    #[serde(with = "signature_serde")]
     signature: [u8; 64],
 }
 

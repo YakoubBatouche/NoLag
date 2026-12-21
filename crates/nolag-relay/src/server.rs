@@ -18,6 +18,8 @@ const RECEIVE_BUFFER_SIZE: usize = 2048;
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(30);
 const KEEPALIVE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_PARALLEL_HANDLERS: usize = 2048;
+const MAX_PATHS_PER_SESSION: usize = 3;
+const TX_SEQUENCE_REKEY_LIMIT: u32 = u32::MAX - 1024;
 
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
@@ -50,6 +52,7 @@ pub struct RelayMetrics {
     pub dropped_replay: AtomicU64,
     pub dropped_flow_limit: AtomicU64,
     pub dropped_overload: AtomicU64,
+    pub dropped_rekey: AtomicU64,
     pub active_sessions: AtomicUsize,
     pub active_flows: AtomicUsize,
 }
@@ -93,6 +96,7 @@ impl RelayMetrics {
             self.dropped_replay.load(Ordering::Relaxed),
             self.dropped_flow_limit.load(Ordering::Relaxed),
             self.dropped_overload.load(Ordering::Relaxed),
+            self.dropped_rekey.load(Ordering::Relaxed),
             self.active_sessions.load(Ordering::Relaxed),
             self.active_flows.load(Ordering::Relaxed),
         )
@@ -120,6 +124,14 @@ impl SessionState {
             next_tx_sequence: AtomicU32::new(1),
             last_seen: Mutex::new(Instant::now()),
         }
+    }
+
+    fn allocate_tx_sequence(&self) -> Option<u32> {
+        self.next_tx_sequence
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                (current < TX_SEQUENCE_REKEY_LIMIT).then_some(current + 1)
+            })
+            .ok()
     }
 
     fn touch(&self) {
@@ -358,6 +370,10 @@ impl RelayServer {
                 self.metrics.dropped_policy.fetch_add(1, Ordering::Relaxed);
                 return Ok(());
             }
+            if !paths.contains_key(&authenticated_header.path_id) && paths.len() >= MAX_PATHS_PER_SESSION {
+                self.metrics.dropped_policy.fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            }
             paths.insert(authenticated_header.path_id, peer);
         }
         session.touch();
@@ -368,7 +384,11 @@ impl RelayServer {
                 reply_header.kind = PacketKind::ProbeReply;
                 // Server-to-client sequence space is independent from client probes and
                 // shared with game replies so a ChaCha20-Poly1305 nonce is never reused.
-                reply_header.sequence = session.next_tx_sequence.fetch_add(1, Ordering::Relaxed);
+                let Some(reply_sequence) = session.allocate_tx_sequence() else {
+                    self.metrics.dropped_rekey.fetch_add(1, Ordering::Relaxed);
+                    return Ok(());
+                };
+                reply_header.sequence = reply_sequence;
                 let reply = seal(&session.key, &reply_header, &payload, Direction::RelayToClient)?;
                 self.socket.send_to(&reply, peer).await?;
                 Ok(())
@@ -478,7 +498,10 @@ async fn pump_game_replies(
                 }
                 flow.touch();
                 session.touch();
-                let sequence = session.next_tx_sequence.fetch_add(1, Ordering::Relaxed);
+                let Some(sequence) = session.allocate_tx_sequence() else {
+                    metrics.dropped_rekey.fetch_add(1, Ordering::Relaxed);
+                    break;
+                };
                 let paths = session.paths.read().await.clone();
                 for (path_id, peer) in paths {
                     let header = TunnelHeader {

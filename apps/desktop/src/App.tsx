@@ -26,7 +26,9 @@ function App() {
   } = useNoLagStore();
   const game = selectedGameDetails(selectedGame);
   const nativeApp = isNativeApp();
-  const [notice, setNotice] = useState("Mock mode is active. All route values are simulated.");
+  const [notice, setNotice] = useState(() => nativeApp
+    ? "Checking Windows service status…"
+    : "Mock mode is active. All route values are simulated.");
   const [testing, setTesting] = useState(false);
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null);
   const [detectedGames, setDetectedGames] = useState<DetectedGame[]>([]);

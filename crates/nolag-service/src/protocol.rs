@@ -47,6 +47,7 @@ pub struct ServiceStatus {
     pub traffic_redirected: bool,
     pub flow_observer_active: bool,
     pub flow_observer_message: String,
+    #[serde(default)]
     pub observed_game_destinations: Vec<ObservedGameDestination>,
     pub active_game_id: Option<String>,
     pub active_region_id: Option<String>,
@@ -301,6 +302,24 @@ mod tests {
         let decoded: IpcRequest = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(decoded.request_id, "test-002");
         assert!(matches!(decoded.command, IpcCommand::Connect { game_id, .. } if game_id == "valorant"));
+    }
+
+    #[test]
+    fn legacy_service_status_without_observed_destinations_deserializes_safely() {
+        let legacy = r#"{
+            "serviceVersion":"0.1.0",
+            "serviceState":"ready",
+            "captureBackend":"unavailable",
+            "captureAvailable":false,
+            "trafficRedirected":false,
+            "flowObserverActive":false,
+            "flowObserverMessage":"observer unavailable",
+            "activeGameId":null,
+            "activeRegionId":null,
+            "message":"ready"
+        }"#;
+        let status: ServiceStatus = serde_json::from_str(legacy).unwrap();
+        assert!(status.observed_game_destinations.is_empty());
     }
 
     #[test]

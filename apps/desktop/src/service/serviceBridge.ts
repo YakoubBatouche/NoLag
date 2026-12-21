@@ -38,7 +38,7 @@ export interface ServiceStatus {
   trafficRedirected: boolean;
   flowObserverActive: boolean;
   flowObserverMessage: string;
-  observedGameDestinations: ObservedGameDestination[];
+  observedGameDestinations?: ObservedGameDestination[];
   activeGameId: string | null;
   activeRegionId: string | null;
   message: string;

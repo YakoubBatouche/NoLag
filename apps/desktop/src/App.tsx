@@ -119,8 +119,15 @@ function App() {
         name: "Supported game process",
         ok: detectedGames.length > 0,
         detail: detectedGames.length > 0
-          ? `${detectedGames.length} supported game process(es) detected.`
+          ? detectedGames.length + " supported game process(es) detected."
           : "No supported game process was detected in the latest scan."
+      },
+      {
+        name: "Observed game UDP destinations",
+        ok: (serviceStatus?.observedGameDestinations?.length ?? 0) > 0,
+        detail: serviceStatus?.observedGameDestinations?.length
+          ? serviceStatus.observedGameDestinations.length + " unique game UDP destination(s) observed."
+          : "No game UDP destinations are currently recorded. Start a supported game and reach its live lobby."
       },
       {
         name: "Relay session",
@@ -326,7 +333,28 @@ function App() {
           </section>}
 
           {page === "night-report" && <section className="page"><div className="page-heading"><div><div className="eyebrow">HISTORICAL ANALYSIS</div><h1>Night report</h1><p>Understand how your connection behaves during peak hours.</p></div></div><div className="empty-panel"><Clock3 size={28}/><h2>No real sessions yet</h2><p>Once local measurement history is implemented, this page will compare Direct and NoLag by hour and day. Mock sessions are not saved as real measurements.</p></div></section>}
-          {page === "diagnostics" && <section className="page"><div className="page-heading"><div><div className="eyebrow">SYSTEM HEALTH</div><h1>Diagnostics</h1><p>Review the client environment and network components.</p></div><button className="primary-button" onClick={handleRunDiagnostics}><Activity size={15}/> {nativeApp ? "Refresh checks" : "Run preview check"}</button></div><div className="diagnostic-list">{diagnosticItems.map((item) => <div className="diagnostic-row" key={item.name}><span className={`diagnostic-icon ${item.ok ? "ok" : "pending"}`}>{item.ok ? <Check size={15}/> : <CircleHelp size={15}/>}</span><div><strong>{item.name}</strong><small>{item.detail}</small></div><span className={`diagnostic-state ${item.ok ? "ok" : ""}`}>{item.ok ? "Ready" : "Unavailable"}</span></div>)}</div></section>}
+          {page === "diagnostics" && <section className="page">
+            <div className="page-heading">
+              <div><div className="eyebrow">SYSTEM HEALTH</div><h1>Diagnostics</h1><p>Review the client environment and network components.</p></div>
+              <button className="primary-button" onClick={handleRunDiagnostics}><Activity size={15}/> {nativeApp ? "Refresh checks" : "Run preview check"}</button>
+            </div>
+            <div className="diagnostic-list">{diagnosticItems.map((item) => <div className="diagnostic-row" key={item.name}><span className={item.ok ? "diagnostic-icon ok" : "diagnostic-icon pending"}>{item.ok ? <Check size={15}/> : <CircleHelp size={15}/>}</span><div><strong>{item.name}</strong><small>{item.detail}</small></div><span className={item.ok ? "diagnostic-state ok" : "diagnostic-state"}>{item.ok ? "Ready" : "Unavailable"}</span></div>)}</div>
+            {nativeApp && <div className="settings-panel">
+              <div className="section-heading">
+                <div><h2>Observed game servers</h2><p>Remote UDP endpoints recorded by the Windows FLOW observer. The local policy exporter keeps only public destinations.</p></div>
+                <span className="status-tag">{serviceStatus?.observedGameDestinations?.length ?? 0} endpoints</span>
+              </div>
+              {(serviceStatus?.observedGameDestinations?.length ?? 0) > 0
+                ? <div className="diagnostic-list">
+                    {serviceStatus?.observedGameDestinations?.map((endpoint) => <div className="diagnostic-row" key={endpoint.gameId + ":" + endpoint.address + ":" + endpoint.port}>
+                      <span className="diagnostic-icon ok"><Network size={15}/></span>
+                      <div><strong>{endpoint.gameId}</strong><small>{endpoint.address}:{endpoint.port} · UDP</small></div>
+                      <span className="diagnostic-state ok">Observed</span>
+                    </div>)}
+                  </div>
+                : <div className="empty-panel"><Network size={24}/><h2>No game servers observed yet</h2><p>Start a supported game and reach its live lobby. NoLag will list the public UDP destinations detected by its Windows service.</p></div>}
+            </div>}
+          </section>}
           {page === "settings" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PREFERENCES</div><h1>Settings</h1><p>Configure how NoLag behaves.</p></div></div><div className="settings-panel"><div className="setting-row"><div><strong>Language</strong><small>Choose the application language.</small></div><select value={language} onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "ar")}><option value="en">English</option><option value="fr">Français</option><option value="ar">العربية</option></select></div><div className="setting-row"><div><strong>Appearance</strong><small>Switch between dark and light themes.</small></div><button className="subtle-button" onClick={toggleTheme}>{theme === "dark" ? <Sun size={15}/> : <Moon size={15}/>} {theme === "dark" ? "Light theme" : "Dark theme"}</button></div><div className="setting-row"><div><strong>Capture backend</strong><small>WinDivert availability is reported by the Windows service. A verified driver package is required before connecting.</small></div><span className="status-tag">{nativeApp ? (serviceStatus?.captureAvailable ? "Available" : "Unavailable") : "Native app only"}</span></div><div className="setting-row"><div><strong>Telemetry</strong><small>Optional anonymous aggregate diagnostics. Off by default.</small></div><span className="status-tag">Off</span></div></div></section>}
           {page === "account" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PROFILE & LICENSE</div><h1>Account</h1><p>Manage your NoLag plan and license.</p></div></div><div className="account-card"><div className="account-avatar"><UserRound size={24}/></div><div><h2>Local demo account</h2><p>No account connected · Authentication is planned for the coordinator milestone.</p></div><span className="status-tag">Free · Mock</span></div></section>}
 

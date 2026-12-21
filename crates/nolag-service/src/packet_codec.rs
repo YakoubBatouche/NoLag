@@ -240,14 +240,20 @@ fn ipv4_udp_checksum(source: Ipv4Addr, destination: Ipv4Addr, udp: &[u8]) -> u16
     if checksum == 0 { 0xffff } else { checksum }
 }
 
-fn ipv6_udp_checksum(source: Ipv6Addr, destination: Ipv6Addr, udp: &[u8]) -> u16 {
+fn ipv6_udp_checksum_raw(source: Ipv6Addr, destination: Ipv6Addr, udp: &[u8]) -> u16 {
     let mut pseudo = Vec::with_capacity(40 + udp.len() + 1);
     pseudo.extend_from_slice(&source.octets());
     pseudo.extend_from_slice(&destination.octets());
     pseudo.extend_from_slice(&(udp.len() as u32).to_be_bytes());
     pseudo.extend_from_slice(&[0, 0, 0, UDP_PROTOCOL]);
     pseudo.extend_from_slice(udp);
-    let checksum = internet_checksum(&pseudo);
+    internet_checksum(&pseudo)
+}
+
+/// Encode a computed checksum for an IPv6 UDP header. A mathematical zero is
+/// transmitted as 0xFFFF because an IPv6 UDP checksum field must not be zero.
+fn ipv6_udp_checksum(source: Ipv6Addr, destination: Ipv6Addr, udp: &[u8]) -> u16 {
+    let checksum = ipv6_udp_checksum_raw(source, destination, udp);
     if checksum == 0 { 0xffff } else { checksum }
 }
 
@@ -302,7 +308,7 @@ mod tests {
         ]);
         let udp_payload = &packet[IPV6_HEADER..];
         assert_eq!(
-            ipv6_udp_checksum(
+            ipv6_udp_checksum_raw(
                 match source { IpAddr::V6(value) => value, _ => unreachable!() },
                 match destination { IpAddr::V6(value) => value, _ => unreachable!() },
                 udp_payload,

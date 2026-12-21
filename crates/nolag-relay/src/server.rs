@@ -1,14 +1,23 @@
 use nolag_crypto::crypto::{open, seal, CryptoError, Direction};
 use nolag_crypto::handshake::{HandshakeServer, HELLO_INIT_LEN};
 use crate::policy::RelayPolicy;
-use axum::{extract::State, http::StatusCode, routing::get, Router};
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, State},
+    http::{header, HeaderMap, StatusCode},
+    routing::{get, post},
+    Json, Router,
+};
 use nolag_proto::{PacketKind, ReplayWindow, TunnelHeader, HEADER_LEN, PROTOCOL_VERSION};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use zeroize::Zeroize;
+use subtle::ConstantTimeEq;
+use zeroize::{Zeroize, Zeroizing};
+use serde::{Deserialize, Serialize};
+use nolag_crypto::provision::SignedSessionProvision;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore};
 use tokio::time::sleep;
@@ -22,12 +31,41 @@ const MAX_PARALLEL_HANDLERS: usize = 2048;
 const MAX_PATHS_PER_SESSION: usize = 3;
 const TX_SEQUENCE_REKEY_LIMIT: u32 = u32::MAX - 1024;
 
+#[derive(Clone)]
+pub struct RelayAdminConfig {
+    pub bind: SocketAddr,
+    pub bearer_token: Zeroizing<String>,
+    pub coordinator_public_key: [u8; 32],
+}
+
+impl std::fmt::Debug for RelayAdminConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RelayAdminConfig")
+            .field("bind", &self.bind)
+            .field("bearer_token", &"[REDACTED]")
+            .field("coordinator_public_key", &"[PINNED KEY]")
+            .finish()
+    }
+}
+
+impl RelayAdminConfig {
+    pub fn new(bind: SocketAddr, bearer_token: String, coordinator_public_key: [u8; 32]) -> Self {
+        Self {
+            bind,
+            bearer_token: Zeroizing::new(bearer_token),
+            coordinator_public_key,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
     pub health_bind: SocketAddr,
     pub max_flows_per_session: usize,
     pub flow_idle_timeout: Duration,
     pub session_idle_timeout: Duration,
+    pub admin: Option<RelayAdminConfig>,
 }
 
 impl Default for RelayConfig {
@@ -37,6 +75,7 @@ impl Default for RelayConfig {
             max_flows_per_session: 4096,
             flow_idle_timeout: Duration::from_secs(120),
             session_idle_timeout: Duration::from_secs(600),
+            admin: None,
         }
     }
 }
@@ -187,6 +226,110 @@ impl FlowState {
 }
 
 #[derive(Clone)]
+struct AdminState {
+    handshake: Arc<HandshakeServer>,
+    sessions: Arc<RwLock<HashMap<u64, Arc<SessionState>>>>,
+    metrics: Arc<RelayMetrics>,
+    bearer_token: Arc<Zeroizing<String>>,
+    coordinator_public_key: [u8; 32],
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RevokeSessionRequest {
+    session_id: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AdminMutationResponse {
+    session_id: u64,
+    updated: bool,
+}
+
+fn admin_authorized(headers: &HeaderMap, expected_token: &str) -> bool {
+    let Some(supplied) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+    else {
+        return false;
+    };
+    supplied.len() == expected_token.len()
+        && bool::from(supplied.as_bytes().ct_eq(expected_token.as_bytes()))
+}
+
+async fn admin_provision_session(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<AdminMutationResponse>, StatusCode> {
+    if !admin_authorized(&headers, state.bearer_token.as_str()) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    let provision: SignedSessionProvision =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    provision
+        .verify_with_public_key_bytes(&state.coordinator_public_key, now_unix)
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+
+    let expired_ids = state
+        .handshake
+        .remove_expired_session_ids(now_unix)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !expired_ids.is_empty() {
+        let mut sessions = state.sessions.write().await;
+        for expired_id in expired_ids {
+            sessions.remove(&expired_id);
+        }
+        state.metrics.active_sessions.store(sessions.len(), Ordering::Relaxed);
+    }
+
+    let session_id = provision.claims.session_id;
+    let expires_at = provision.claims.expires_at_unix;
+    let psk = Zeroizing::new(*provision.psk());
+    state
+        .handshake
+        .insert_session(session_id, *psk, expires_at)
+        .map_err(|_| StatusCode::CONFLICT)?;
+
+    info!(session_id, expires_at, "accepted signed relay session provision");
+    Ok(Json(AdminMutationResponse { session_id, updated: true }))
+}
+
+async fn admin_revoke_session(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Json(request): Json<RevokeSessionRequest>,
+) -> Result<Json<AdminMutationResponse>, StatusCode> {
+    if !admin_authorized(&headers, state.bearer_token.as_str()) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    let revoked = state
+        .handshake
+        .revoke_session(request.session_id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if revoked {
+        state.sessions.write().await.remove(&request.session_id);
+        state.metrics.active_sessions.store(
+            state.sessions.read().await.len(),
+            Ordering::Relaxed,
+        );
+        info!(session_id = request.session_id, "revoked relay session provision");
+    }
+    Ok(Json(AdminMutationResponse {
+        session_id: request.session_id,
+        updated: revoked,
+    }))
+}
+
+#[derive(Clone)]
 struct HealthState {
     metrics: Arc<RelayMetrics>,
 }
@@ -208,6 +351,20 @@ impl RelayServer {
         session_secrets: HashMap<u64, [u8; 32]>,
         config: RelayConfig,
     ) -> std::io::Result<Arc<Self>> {
+        if let Some(admin) = &config.admin {
+            if !admin.bind.ip().is_loopback() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "relay admin API must bind to a loopback address",
+                ));
+            }
+            if admin.bearer_token.len() < 32 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "relay admin bearer token must contain at least 32 bytes",
+                ));
+            }
+        }
         let socket = UdpSocket::bind(bind).await?;
         let actual = socket.local_addr()?;
         info!(%actual, "NoLag relay UDP listener ready");
@@ -228,6 +385,7 @@ impl RelayServer {
 
     pub async fn run(self: Arc<Self>) -> anyhow::Result<()> {
         self.start_health_server().await?;
+        self.start_admin_server().await?;
         self.start_session_cleanup();
 
         let mut buffer = vec![0_u8; RECEIVE_BUFFER_SIZE];
@@ -262,6 +420,33 @@ impl RelayServer {
         tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, app).await {
                 warn!(%error, "relay health server stopped");
+            }
+        });
+        Ok(())
+    }
+
+    async fn start_admin_server(self: &Arc<Self>) -> anyhow::Result<()> {
+        let Some(config) = self.config.admin.clone() else {
+            return Ok(());
+        };
+        let listener = TcpListener::bind(config.bind).await?;
+        let address = listener.local_addr()?;
+        let state = AdminState {
+            handshake: self.handshake.clone(),
+            sessions: self.sessions.clone(),
+            metrics: self.metrics.clone(),
+            bearer_token: Arc::new(config.bearer_token),
+            coordinator_public_key: config.coordinator_public_key,
+        };
+        let app = Router::new()
+            .route("/admin/provision-session", post(admin_provision_session))
+            .route("/admin/revoke-session", post(admin_revoke_session))
+            .layer(DefaultBodyLimit::max(4096))
+            .with_state(state);
+        info!(%address, "NoLag loopback-only session admin API ready");
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(listener, app).await {
+                warn!(%error, "relay session admin API stopped");
             }
         });
         Ok(())
@@ -617,7 +802,8 @@ mod end_to_end_tests {
             max_flows_per_session: 16,
             flow_idle_timeout: Duration::from_secs(2),
             session_idle_timeout: Duration::from_secs(10),
-        };
+                admin: None,
+    };
         let policy = RelayPolicy::allow_loopback_for_test(game_address.port());
         let relay = RelayServer::bind(
             "127.0.0.1:0".parse().unwrap(),
@@ -677,5 +863,34 @@ mod end_to_end_tests {
 
         game_task.await.unwrap();
         relay_task.abort();
+    }
+}
+
+
+#[cfg(test)]
+mod admin_api_tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn admin_bearer_token_is_required_and_compared_exactly() {
+        let expected = "a-long-random-token-value-with-32-bytes-minimum";
+        let mut headers = HeaderMap::new();
+        assert!(!admin_authorized(&headers, expected));
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer a-long-random-token-value-with-32-bytes-minimum"),
+        );
+        assert!(admin_authorized(&headers, expected));
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer a-long-random-token-value-with-32-bytes-minimuN"),
+        );
+        assert!(!admin_authorized(&headers, expected));
+
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic a-long-random-token-value-with-32-bytes-minimum"));
+        assert!(!admin_authorized(&headers, expected));
     }
 }

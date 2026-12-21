@@ -4,9 +4,9 @@
 
 The `nolag-service` crate implements a Windows Service Control Manager process and a versioned JSON named-pipe API. It runs separately from the Tauri UI. The named pipe has a protected DACL with full access for SYSTEM and read/write access only for the installer user's SID. Remote pipe clients are rejected.
 
-**Packet redirection is still unavailable through the product UI.** The Windows-only signed-session orchestration in `crates/nolag-service/src/connection.rs` is part of the service crate and is compiled by the Windows CI job. `windivert_observer.rs` contains a receive-only FLOW observer and a separate explicit NETWORK-layer bridge that accepts an authenticated `TunnelSession`, validated active relay paths and the selected game's exact UDP flow filter. These are implementation components, not proof of a working product connection.
+The IPC `connect` command is now wired to the Windows connection orchestrator. When all prerequisites are present, the service verifies a signed session provision, authenticates the relay tunnel, selects a route, waits for the selected game's UDP flow metadata, then starts the WinDivert NETWORK bridge for that exact flow set. It stores the active connection in service memory, reports the actual session state, stops the bridge on `disconnect`, and stops it again during service shutdown.
 
-The IPC `connect` command is not yet wired to that orchestration: it still returns `capture_backend_unavailable`. There is no coordinator-to-service provisioning flow, no bundled signed WinDivert runtime/driver package, no installer that registers and configures the service, and no end-to-end Windows 10/11 capture/recovery acceptance test. Wintun is not implemented. Until those pieces are completed and tested, the service must continue to reject Connect and must not change Windows routes, filters, adapters or game traffic.
+This is not yet a ready-to-install public product. The service currently reads the coordinator verification key and signed session provision from protected machine registry values; there is not yet a coordinator API/client that obtains and refreshes those values automatically. No signed WinDivert runtime/driver package or installer is bundled, the relay is not deployed, and there is no end-to-end Windows 10/11 capture/recovery acceptance test. Only one wildcard-bound local UDP path is opened today; multiple physical-interface binding and true multipath remain disabled. Wintun is not implemented. Without the verified driver and a valid signed provision matching the chosen game and region, Connect fails closed and makes no routing changes.
 
 ## Registry value required by the service
 
@@ -17,9 +17,20 @@ During the elevated installation step, the installer must write:
 - Type: `REG_SZ`
 - Data: the exact SID of the interactive user who installed NoLag, such as the SID returned by `whoami /user`.
 
-The registry key must be writable only by SYSTEM and Administrators. A standard user must not be able to change the SID after installation, or they could grant another account access to the service pipe. The service validates the SID format and converts the SDDL using the Windows security descriptor API; startup fails closed if the value is missing or invalid.
+The registry key must be writable only by SYSTEM and Administrators. A standard user must not be able to change the SID after installation, or they could grant another account access to the service pipe. Keep the provisioning values described below under the same protected key; do not grant standard users write access to them. The service validates the SID format and converts the SDDL using the Windows security descriptor API; startup fails closed if the value is missing or invalid.
 
 The service pipe DACL is `D:P(A;;GA;;;SY)(A;;GRGW;;;<installer-user-SID>)`. It contains no Users or Everyone ACE. The service additionally enables the named-pipe remote-client rejection option. The option ordering is intentional: set the byte pipe mode first, then enable `reject_remote_clients`, so the setting is not reset by the mode setter.
+
+## Signed session configuration
+
+For a controlled Windows integration test, the service reads these additional `REG_SZ` values from `HKLM\SOFTWARE\NoLag`:
+
+- `CoordinatorPublicKey`: the trusted coordinator Ed25519 public key as exactly 64 hexadecimal characters.
+- `SignedSessionProvisionJson`: compact JSON for a coordinator-signed `SignedSessionProvision`, including its short-lived validity window, selected game/region, concrete relay endpoint, session ID and per-session PSK.
+
+The service validates the signature and expiry before exposing the session to the tunnel client. The signed provision must match the game and region selected in the desktop app. Keep the private signing key on the coordinator only; never put it in the desktop app, Windows registry, or this repository. The registry values must be writable only by SYSTEM and Administrators. The repository does not currently include a coordinator API that issues these values, so a production session cannot be obtained from this app alone.
+
+The current service opens one wildcard-bound local UDP socket. It does not yet bind multiple physical adapters. Manual routing is allowed only when the signed provision advertises a single path; multi-interface selection is intentionally refused until the UI and network binding implementation can identify a user-selected interface.
 
 ## IPC transport
 
@@ -37,7 +48,7 @@ The service is designed for a caller running as the installing user. Do not expo
 
 ## Connect semantics in this release
 
-`connect` returns `capture_backend_unavailable` until a signed, reviewed packet capture backend is installed. It does not silently fall back to Direct while implying that the selected game is routed. `disconnect` is idempotent and confirms that no capture session is active. `ping` and `get_status` return the service's current health snapshot.
+`connect` checks the selected game/region, the installed and verified WinDivert runtime, and the signed registry provision before it starts the tunnel. It does not silently fall back to Direct while implying that the selected game is routed. Connection establishment may wait up to 30 seconds for the selected game's UDP flow to appear. On failure, the service reports a stable error code and leaves normal Windows routing in place. `disconnect` is idempotent and stops the active NETWORK bridge. SCM stop/shutdown also stops the active connection before the service exits. `ping` and `get_status` return a live health/session snapshot.
 
 ## Local development
 

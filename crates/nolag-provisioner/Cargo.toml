@@ -1,0 +1,21 @@
+[package]
+name = "nolag-provisioner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nolag-provisioner"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+nolag-crypto = { path = "../nolag-crypto" }
+rand.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true

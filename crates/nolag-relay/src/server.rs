@@ -872,6 +872,106 @@ mod admin_api_tests {
     use super::*;
     use axum::http::HeaderValue;
 
+    #[tokio::test]
+    async fn signed_session_admin_provisions_handshake_and_revokes_it() {
+        use ed25519_dalek::SigningKey;
+        use nolag_crypto::handshake::{create_client_hello, HandshakeError};
+        use nolag_crypto::provision::{SessionProvisionClaims, SignedSessionProvision};
+        use x25519_dalek::StaticSecret;
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let signing_key = SigningKey::from_bytes(&[0x39; 32]);
+        let session_id = 0x1020_3040_5060_7080;
+        let psk = [0x44; 32];
+        let provision = SignedSessionProvision::sign(
+            SessionProvisionClaims {
+                version: 1,
+                game_id: "valorant".to_owned(),
+                region_id: "frankfurt".to_owned(),
+                relay_addr: "203.0.113.10:4434".parse().unwrap(),
+                session_id,
+                issued_at_unix: now.saturating_sub(1),
+                expires_at_unix: now + 600,
+                max_paths: 3,
+            },
+            psk,
+            &signing_key,
+            now,
+        ).unwrap();
+        let body = serde_json::to_vec(&provision).unwrap();
+
+        let handshake = Arc::new(HandshakeServer::new(HashMap::new()));
+        let sessions = Arc::new(RwLock::new(HashMap::new()));
+        let metrics = Arc::new(RelayMetrics::default());
+        let token = "a-test-admin-token-that-is-at-least-32-bytes-long";
+        let state = AdminState {
+            handshake: handshake.clone(),
+            sessions: sessions.clone(),
+            metrics: metrics.clone(),
+            bearer_token: Arc::new(Zeroizing::new(token.to_owned())),
+            coordinator_public_key: signing_key.verifying_key().to_bytes(),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer a-test-admin-token-that-is-at-least-32-bytes-long"),
+        );
+
+        let provisioned = admin_provision_session(
+            State(state.clone()),
+            headers.clone(),
+            Bytes::from(body),
+        ).await.unwrap();
+        assert_eq!(provisioned.0.session_id, session_id);
+        assert!(provisioned.0.updated);
+
+        let client_secret = StaticSecret::from([0x72; 32]);
+        let hello = create_client_hello(session_id, &psk, &client_secret, [0x15; 16]);
+        assert!(handshake.accept(session_id, &hello).is_ok());
+
+        sessions.write().await.insert(
+            session_id,
+            Arc::new(SessionState::new(session_id, [0x55; 32])),
+        );
+        metrics.active_sessions.store(1, Ordering::Relaxed);
+
+        let revoked = admin_revoke_session(
+            State(state),
+            headers,
+            Json(RevokeSessionRequest { session_id }),
+        ).await.unwrap();
+        assert_eq!(revoked.0.session_id, session_id);
+        assert!(revoked.0.updated);
+        assert!(!sessions.read().await.contains_key(&session_id));
+        assert_eq!(metrics.active_sessions.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            handshake.accept(session_id, &hello).unwrap_err(),
+            HandshakeError::UnknownSession
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_rejects_missing_or_invalid_bearer_token_before_provisioning() {
+        let state = AdminState {
+            handshake: Arc::new(HandshakeServer::new(HashMap::new())),
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            metrics: Arc::new(RelayMetrics::default()),
+            bearer_token: Arc::new(Zeroizing::new("a-test-admin-token-that-is-at-least-32-bytes-long".to_owned())),
+            coordinator_public_key: [0x39; 32],
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer incorrect-token-of-long-enough-size"));
+        let result = admin_provision_session(
+            State(state),
+            headers,
+            Bytes::from_static(b"{}"),
+        ).await;
+        assert_eq!(result.unwrap_err(), StatusCode::UNAUTHORIZED);
+    }
+
     #[test]
     fn admin_bearer_token_is_required_and_compared_exactly() {
         let expected = "a-long-random-token-value-with-32-bytes-minimum";

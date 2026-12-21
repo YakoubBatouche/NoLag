@@ -56,6 +56,51 @@ function App() {
   }, [nativeApp]);
 
   const bestRoute = useMemo(() => routes.filter((r) => r.kind === "relay").sort((a, b) => b.score - a.score)[0], [routes]);
+  const diagnosticItems = useMemo(() => {
+    if (!nativeApp) {
+      return [
+        { name: "Desktop interface", ok: true, detail: "Available in the browser preview." },
+        { name: "Mock data engine", ok: true, detail: "Synthetic measurements are clearly marked." },
+        { name: "Privileged service", ok: false, detail: "Only available in the installed Windows app." },
+        { name: "Packet capture driver", ok: false, detail: "Not available in browser preview." },
+        { name: "Relay connectivity", ok: false, detail: "No live relay session is configured." },
+        { name: "License status", ok: false, detail: "Account and licensing are not implemented yet." }
+      ];
+    }
+
+    return [
+      { name: "Desktop interface", ok: true, detail: "The native desktop interface is running." },
+      {
+        name: "Windows service",
+        ok: serviceStatus !== null,
+        detail: serviceStatus ? `IPC reachable · service ${serviceStatus.serviceState}` : "Service status has not been received."
+      },
+      {
+        name: "FLOW observer",
+        ok: Boolean(serviceStatus?.flowObserverActive),
+        detail: serviceStatus?.flowObserverMessage ?? "No observer status has been received."
+      },
+      {
+        name: "Packet capture and routing",
+        ok: Boolean(serviceStatus?.captureAvailable && serviceStatus.trafficRedirected),
+        detail: serviceStatus?.trafficRedirected ? "The service reports redirected game traffic." : "No game traffic is currently being redirected."
+      },
+      {
+        name: "Supported game process",
+        ok: detectedGames.length > 0,
+        detail: detectedGames.length > 0
+          ? `${detectedGames.length} supported game process(es) detected.`
+          : "No supported game process was detected in the latest scan."
+      },
+      {
+        name: "Relay session",
+        ok: Boolean(serviceStatus?.activeRegionId),
+        detail: serviceStatus?.activeRegionId
+          ? `Session region: ${serviceStatus.activeRegionId}.`
+          : "No provisioned relay session is active."
+      }
+    ];
+  }, [nativeApp, serviceStatus, detectedGames]);
 
   const runRetest = () => {
     if (nativeApp) {
@@ -85,6 +130,32 @@ function App() {
       }
     } catch (error) {
       setNotice(`Windows game discovery failed: ${String(error)}`);
+    }
+  };
+
+  const handleRunDiagnostics = async () => {
+    if (!nativeApp) {
+      setNotice("Browser preview checks completed. Windows service, packet capture and relay checks require the installed native app.");
+      return;
+    }
+
+    try {
+      const [response, games] = await Promise.all([
+        sendServiceCommand({ type: "get_status" }),
+        discoverGames()
+      ]);
+      setServiceStatus(response.status);
+      setDetectedGames(games);
+      const available = [
+        response.ok ? "Service IPC reachable" : "Service IPC reported an error",
+        response.status.flowObserverActive ? "FLOW observer active" : "FLOW observer unavailable",
+        response.status.captureAvailable ? "Capture backend available" : "Capture backend unavailable",
+        response.status.trafficRedirected ? "Game traffic redirected" : "No game traffic redirected",
+        `${games.length} supported game process(es) detected`
+      ];
+      setNotice(available.join(" · "));
+    } catch (error) {
+      setNotice(`Diagnostics could not complete: ${String(error)}`);
     }
   };
 
@@ -191,7 +262,7 @@ function App() {
           </section>}
 
           {page === "night-report" && <section className="page"><div className="page-heading"><div><div className="eyebrow">HISTORICAL ANALYSIS</div><h1>Night report</h1><p>Understand how your connection behaves during peak hours.</p></div></div><div className="empty-panel"><Clock3 size={28}/><h2>No real sessions yet</h2><p>Once local measurement history is implemented, this page will compare Direct and NoLag by hour and day. Mock sessions are not saved as real measurements.</p></div></section>}
-          {page === "diagnostics" && <section className="page"><div className="page-heading"><div><div className="eyebrow">SYSTEM HEALTH</div><h1>Diagnostics</h1><p>Review the client environment and network components.</p></div><button className="primary-button" onClick={() => setNotice("Mock diagnostics passed: UI runtime available. Driver, service and relay checks are not installed in this milestone.")}><Activity size={15}/> Run full check</button></div><div className="diagnostic-list">{["Desktop interface", "Mock data engine", "Privileged service", "Packet capture driver", "Relay connectivity", "License status"].map((item, i) => <div className="diagnostic-row" key={item}><span className={`diagnostic-icon ${i < 2 ? "ok" : "pending"}`}>{i < 2 ? <Check size={15}/> : <CircleHelp size={15}/>}</span><div><strong>{item}</strong><small>{i < 2 ? "Available in this milestone" : "Not part of Milestone 1"}</small></div><span className={`diagnostic-state ${i < 2 ? "ok" : ""}`}>{i < 2 ? "Ready" : "Not installed"}</span></div>)}</div></section>}
+          {page === "diagnostics" && <section className="page"><div className="page-heading"><div><div className="eyebrow">SYSTEM HEALTH</div><h1>Diagnostics</h1><p>Review the client environment and network components.</p></div><button className="primary-button" onClick={handleRunDiagnostics}><Activity size={15}/> {nativeApp ? "Refresh checks" : "Run preview check"}</button></div><div className="diagnostic-list">{diagnosticItems.map((item) => <div className="diagnostic-row" key={item.name}><span className={`diagnostic-icon ${item.ok ? "ok" : "pending"}`}>{item.ok ? <Check size={15}/> : <CircleHelp size={15}/>}</span><div><strong>{item.name}</strong><small>{item.detail}</small></div><span className={`diagnostic-state ${item.ok ? "ok" : ""}`}>{item.ok ? "Ready" : "Unavailable"}</span></div>)}</div></section>}
           {page === "settings" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PREFERENCES</div><h1>Settings</h1><p>Configure how NoLag behaves.</p></div></div><div className="settings-panel"><div className="setting-row"><div><strong>Language</strong><small>Choose the application language.</small></div><select value={language} onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "ar")}><option value="en">English</option><option value="fr">Français</option><option value="ar">العربية</option></select></div><div className="setting-row"><div><strong>Appearance</strong><small>Switch between dark and light themes.</small></div><button className="subtle-button" onClick={toggleTheme}>{theme === "dark" ? <Sun size={15}/> : <Moon size={15}/>} {theme === "dark" ? "Light theme" : "Dark theme"}</button></div><div className="setting-row"><div><strong>Capture backend</strong><small>Driver selection will be available after the service milestone.</small></div><span className="status-tag">Unavailable</span></div><div className="setting-row"><div><strong>Telemetry</strong><small>Optional anonymous aggregate diagnostics. Off by default.</small></div><span className="status-tag">Off</span></div></div></section>}
           {page === "account" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PROFILE & LICENSE</div><h1>Account</h1><p>Manage your NoLag plan and license.</p></div></div><div className="account-card"><div className="account-avatar"><UserRound size={24}/></div><div><h2>Local demo account</h2><p>No account connected · Authentication is planned for the coordinator milestone.</p></div><span className="status-tag">Free · Mock</span></div></section>}
 

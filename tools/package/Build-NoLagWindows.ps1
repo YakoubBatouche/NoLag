@@ -62,6 +62,15 @@ try {
 }
 finally { Pop-Location }
 
+$pnpm = Get-Command pnpm -ErrorAction SilentlyContinue
+if ($null -eq $pnpm) { throw 'pnpm 9+ is required. Install/enable pnpm before running the package builder.' }
+Push-Location $repoRoot
+try {
+    & pnpm install --no-frozen-lockfile
+    if ($LASTEXITCODE -ne 0) { throw 'pnpm dependency installation failed.' }
+}
+finally { Pop-Location }
+
 $serviceExe = Join-Path $repoRoot "target\$target\release\nolag-service.exe"
 if (-not (Test-Path -LiteralPath $serviceExe -PathType Leaf)) { throw "Windows service binary not found: $serviceExe" }
 Copy-Item -LiteralPath $serviceExe -Destination (Join-Path $resources 'nolag-service.exe')
@@ -73,9 +82,9 @@ Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $resources 'windive
 
 $tauriCli = & cargo tauri --version 2>$null
 if ($LASTEXITCODE -ne 0) {
-    Write-Host 'Installing the pinned Tauri CLI 2.13.0...'
-    & cargo install tauri-cli --version 2.13.0 --locked
-    if ($LASTEXITCODE -ne 0) { throw 'Could not install Tauri CLI 2.13.0.' }
+    Write-Host 'Installing the pinned Tauri CLI 2.13.1...'
+    & cargo install tauri-cli --version 2.13.1 --locked
+    if ($LASTEXITCODE -ne 0) { throw 'Could not install Tauri CLI 2.13.1.' }
 }
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { $OutputDirectory = Join-Path $repoRoot 'dist\windows' }
 if (-not [System.IO.Path]::IsPathRooted($OutputDirectory)) { $OutputDirectory = Join-Path $repoRoot $OutputDirectory }

@@ -219,7 +219,7 @@ pub mod windows {
     use std::sync::{Arc, RwLock};
     use std::time::Duration;
     use tokio::runtime::Handle;
-    use tokio::time::{sleep, timeout, Instant};
+    use tokio::time::{sleep, timeout};
 
     pub struct ActiveConnection {
         pub game_id: String,

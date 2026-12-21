@@ -123,9 +123,13 @@ fn validate_admin_url(raw: &str) -> Result<Url> {
     ensure!(url.path() == "/" || url.path().is_empty(), "admin URL must be a base URL without a path");
     let host = url.host_str().unwrap_or_default();
     let normalized_host = host.trim_start_matches('[').trim_end_matches(']');
-    let loopback = host.eq_ignore_ascii_case("localhost")
-        || normalized_host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false);
-    ensure!(loopback, "relay admin URL must use localhost, 127.0.0.1, or ::1");
+    // Do not resolve hostnames for a bearer-token endpoint. A hosts/DNS
+    // override for "localhost" could otherwise send the token off-machine.
+    let loopback = normalized_host
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false);
+    ensure!(loopback, "relay admin URL must use a loopback IP literal (127.0.0.1 or [::1])");
     Ok(url)
 }
 
@@ -239,7 +243,7 @@ mod tests {
     #[test]
     fn admin_url_accepts_only_loopback_http() {
         assert!(validate_admin_url("http://127.0.0.1:8090").is_ok());
-        assert!(validate_admin_url("http://localhost:8090").is_ok());
+        assert!(validate_admin_url("http://localhost:8090").is_err());
         assert!(validate_admin_url("http://[::1]:8090").is_ok());
         assert!(validate_admin_url("https://127.0.0.1:8090").is_err());
         assert!(validate_admin_url("http://192.0.2.10:8090").is_err());

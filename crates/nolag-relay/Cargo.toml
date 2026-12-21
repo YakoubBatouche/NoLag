@@ -26,6 +26,7 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+rand.workspace = true
 ed25519-dalek.workspace = true
 x25519-dalek.workspace = true
 nolag-core = { path = "../nolag-core" }

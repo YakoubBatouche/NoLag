@@ -778,6 +778,9 @@ async fn metrics(State(state): State<HealthState>) -> String {
 
 
 #[cfg(test)]
+mod handover_tests;
+
+#[cfg(test)]
 mod end_to_end_tests {
     use super::*;
     use crate::policy::RelayPolicy;

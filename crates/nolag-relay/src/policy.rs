@@ -34,6 +34,8 @@ pub enum PolicyError {
     EmptyPorts,
     #[error("invalid destination CIDR: {0}")]
     InvalidCidr(String),
+    #[error("default-route destination CIDR is not permitted: {0}")]
+    DefaultRouteCidr(String),
     #[error("invalid UDP port range {start}-{end}")]
     InvalidPortRange { start: u16, end: u16 },
 }
@@ -74,10 +76,16 @@ impl TryFrom<RelayPolicyFile> for RelayPolicy {
         let mut allowed_destinations = Vec::with_capacity(file.allowed_destinations.len());
         for cidr in file.allowed_destinations {
             if cidr == "PROFILE_DISCOVERY_REQUIRED" { return Err(PolicyError::InvalidCidr(cidr)); }
-            allowed_destinations.push(cidr.parse().map_err(|_| PolicyError::InvalidCidr(cidr))?);
+            let network: IpNet = cidr.parse().map_err(|_| PolicyError::InvalidCidr(cidr.clone()))?;
+            if network.prefix_len() == 0 {
+                return Err(PolicyError::DefaultRouteCidr(cidr));
+            }
+            allowed_destinations.push(network);
         }
         for range in &file.allowed_udp_ports {
-            if range.start == 0 || range.end == 0 || range.start > range.end {
+            if range.start == 0 || range.end == 0 || range.start > range.end
+                || (range.start == 1 && range.end == u16::MAX)
+            {
                 return Err(PolicyError::InvalidPortRange { start: range.start, end: range.end });
             }
         }
@@ -124,10 +132,32 @@ mod tests {
 
     #[test]
     fn private_loopback_and_multicast_are_never_authorized() {
-        let policy = RelayPolicy::from_json(r#"{"allowedDestinations":["0.0.0.0/0","::/0"],"allowedUdpPorts":[{"start":1,"end":65535}]}"#).unwrap();
+        let policy = RelayPolicy::from_json(
+            r#"{"allowedDestinations":["127.0.0.0/8","10.0.0.0/8","169.254.0.0/16","224.0.0.0/4","100.64.0.0/10","::1/128","fc00::/7","ff00::/8"],"allowedUdpPorts":[{"start":1,"end":65534}]}"#
+        ).unwrap();
         for address in ["127.0.0.1","10.0.0.1","169.254.1.2","224.0.0.1","100.64.0.1","::1","fc00::1","ff02::1"] {
             assert!(!policy.authorize_udp(address.parse().unwrap(), 27015), "{address}");
         }
+    }
+
+    #[test]
+    fn rejects_default_routes_and_full_udp_port_range() {
+        for cidr in ["0.0.0.0/0", "::/0"] {
+            let json = format!(
+                r#"{{"allowedDestinations":["{cidr}"],"allowedUdpPorts":[{{"start":27000,"end":27015}}]}}"#
+            );
+            assert!(matches!(
+                RelayPolicy::from_json(&json),
+                Err(PolicyError::DefaultRouteCidr(_))
+            ));
+        }
+
+        let full_port_range =
+            r#"{"allowedDestinations":["8.8.8.0/24"],"allowedUdpPorts":[{"start":1,"end":65535}]}"#;
+        assert!(matches!(
+            RelayPolicy::from_json(full_port_range),
+            Err(PolicyError::InvalidPortRange { .. })
+        ));
     }
 
     #[test]

@@ -87,6 +87,14 @@ fn build_admin_config(args: &mut Args) -> anyhow::Result<Option<RelayAdminConfig
     }
 }
 
+fn validate_health_bind(bind: SocketAddr) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        bind.ip().is_loopback(),
+        "NOLAG_RELAY_HEALTH_BIND must be loopback-only"
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -94,6 +102,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let mut args = Args::parse();
+    validate_health_bind(args.health_bind)?;
     let admin = build_admin_config(&mut args)?;
     // Move the bootstrap secret map into a zeroizing buffer before decoding it.
     let raw_secrets = Zeroizing::new(args.session_secrets_json.take().unwrap_or_default());
@@ -138,5 +147,13 @@ mod tests {
         let decoded = parse_session_secrets(raw).unwrap();
         assert_eq!(decoded.get(&42), Some(&[0xaa; 32]));
         assert!(parse_session_secrets(r#"{"42":"abcd"}"#).is_err());
+    }
+
+    #[test]
+    fn health_listener_must_remain_loopback_only() {
+        assert!(validate_health_bind("127.0.0.1:8088".parse().unwrap()).is_ok());
+        assert!(validate_health_bind("[::1]:8088".parse().unwrap()).is_ok());
+        assert!(validate_health_bind("0.0.0.0:8088".parse().unwrap()).is_err());
+        assert!(validate_health_bind("[::]:8088".parse().unwrap()).is_err());
     }
 }

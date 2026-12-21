@@ -1,4 +1,5 @@
 pub mod client;
+pub mod flow_tracking;
 pub mod discovery;
 pub mod protocol;
 
@@ -6,6 +7,7 @@ pub mod protocol;
 pub mod windows_service;
 
 pub use client::{send_request, IpcClientError};
+pub use flow_tracking::{FlowTrackingError, GameFlowTracker, GameProcessIdentity, UdpFlowTuple};
 pub use discovery::{DetectedGame, UdpEndpoint, GameDiscoveryError, discover_supported_games};
 pub use protocol::{
     handle_request, IpcCommand, IpcError, IpcRequest, IpcResponse, ServiceStatus,

@@ -91,16 +91,25 @@ jobs:
       - run: python -m unittest discover -s tools -t . -v
 
   relay-container:
-    name: Relay container build and deployment validation
+    name: Relay container and OCI bootstrap validation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build the production relay image
+      - name: Enable ARM64 emulation
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build the AMD64 production relay image
         run: docker build --pull --file deploy/relay/Dockerfile --tag nolag-relay:ci .
-      - name: Validate Compose configuration and deployment script
+      - name: Build the ARM64 relay image
+        run: docker buildx build --platform linux/arm64 --file deploy/relay/Dockerfile --tag nolag-relay:arm64-ci --load .
+      - name: Validate Compose configuration and deployment scripts
         env:
           NOLAG_RELAY_ENV_FILE: .env.example
           NOLAG_RELAY_IMAGE_TAG: ci
         run: |
           bash -n deploy/relay/deploy.sh
+          bash -n deploy/oci/bootstrap.sh
           docker compose --file deploy/relay/compose.yaml config --quiet

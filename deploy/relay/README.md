@@ -2,15 +2,17 @@
 
 The relay is deliberately fail-closed. It refuses to start unless its policy contains at least one explicit destination CIDR and one explicit UDP port range. The checked-in example policy is empty and cannot forward traffic.
 
+For a free-first Oracle Cloud Ubuntu 24.04 VM setup (including ARM64), see [the OCI deployment guide](../oci/README.md).
+
 ## What CI publishes
 
-The `.github/workflows/relay-publish.yml` workflow builds the same Dockerfile used by CI and publishes:
+The `.github/workflows/relay-publish.yml` workflow builds and publishes a multi-platform Docker image for **linux/amd64 and linux/arm64**:
 
 - `ghcr.io/yakoubbatouche/nolag-relay:main` for pushes to `main`;
 - `ghcr.io/yakoubbatouche/nolag-relay:sha-<commit>` for every published build;
 - `ghcr.io/yakoubbatouche/nolag-relay:vX.Y.Z` for version tags beginning with `v`.
 
-The immutable `sha-` tag is preferred for controlled rollouts. GitHub Container Registry packages may be private by default. Either make the package public in GitHub's package settings after reviewing the image, or authenticate the VPS to GHCR using a token with `read:packages` permission. Never put that token in this repository.
+Each published image includes BuildKit provenance and an SBOM. CI verifies that the immutable commit tag's manifest includes both architectures. The immutable `sha-` tag is preferred for controlled rollouts. GitHub Container Registry packages may be private by default. Either make the package public in GitHub's package settings after reviewing the image, or authenticate the VPS to GHCR using a token with `read:packages` permission. Never put that token in this repository.
 
 ## Required game policy (do not guess)
 

@@ -16,11 +16,16 @@ concurrency:
 
 jobs:
   publish:
-    name: Build and publish relay to GHCR
+    name: Build and publish multi-architecture relay to GHCR
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+
+      - name: Enable ARM64 emulation
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -32,14 +37,25 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push immutable and channel tags
+      - name: Build and push immutable and channel tags (AMD64 + ARM64)
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/relay/Dockerfile
+          platforms: linux/amd64,linux/arm64
           push: true
+          provenance: mode=max
+          sbom: true
           tags: |
             ghcr.io/yakoubbatouche/nolag-relay:sha-${{ github.sha }}
             ${{ startsWith(github.ref, 'refs/tags/') && format('ghcr.io/yakoubbatouche/nolag-relay:{0}', github.ref_name) || 'ghcr.io/yakoubbatouche/nolag-relay:main' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Verify published manifest contains AMD64 and ARM64
+        env:
+          IMAGE: ghcr.io/yakoubbatouche/nolag-relay:sha-${{ github.sha }}
+        run: |
+          docker buildx imagetools inspect "$IMAGE" | tee /tmp/nolag-relay-manifest.txt
+          grep -q 'linux/amd64' /tmp/nolag-relay-manifest.txt
+          grep -q 'linux/arm64' /tmp/nolag-relay-manifest.txt

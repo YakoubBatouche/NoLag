@@ -235,6 +235,10 @@ pub mod windows {
             self.active_paths.read().map(|paths| paths.clone()).unwrap_or_default()
         }
 
+        pub fn is_healthy(&self) -> bool {
+            self.bridge.as_ref().map(WinDivertNetworkBridge::is_active).unwrap_or(false)
+        }
+
         pub fn stop(&mut self) {
             if let Some(mut bridge) = self.bridge.take() {
                 bridge.stop();

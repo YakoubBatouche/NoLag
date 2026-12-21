@@ -118,6 +118,21 @@ impl ServiceRuntime {
         }
     }
 
+    async fn reap_unhealthy_connection(&self) {
+        let _connect_guard = self.connect_lock.lock().await;
+        let mut active = self.active_connection.lock().await;
+        let unhealthy = active.as_ref().map(|connection| !connection.is_healthy()).unwrap_or(false);
+        if unhealthy {
+            if let Some(mut connection) = active.take() {
+                eprintln!(
+                    "NoLag capture worker stopped unexpectedly for {}. Closing the WinDivert handle and returning the flow to the normal Windows network path.",
+                    connection.game_id
+                );
+                connection.stop();
+            }
+        }
+    }
+
     async fn connect(
         &self,
         game_id: &str,
@@ -405,7 +420,17 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .enable_all()
         .build()?;
     let result = async_runtime.block_on(async {
+        let watchdog_runtime = service_runtime.clone();
+        let watchdog = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(250));
+            loop {
+                interval.tick().await;
+                watchdog_runtime.reap_unhealthy_connection().await;
+            }
+        });
+
         let result = serve_named_pipe(stop_rx, service_runtime.clone()).await;
+        watchdog.abort();
         service_runtime.disconnect().await;
         result
     });

@@ -618,10 +618,14 @@ pub struct WinDivertNetworkBridge {
 impl WinDivertNetworkBridge {
     pub fn filter(&self) -> &str { &self.filter }
 
+    pub fn is_active(&self) -> bool {
+        !self.stop.load(Ordering::Acquire) && self.handle.load(Ordering::Acquire) != 0
+    }
+
     pub fn stop(&mut self) {
-        if self.stop.swap(true, Ordering::AcqRel) {
-            return;
-        }
+        // Always perform native cleanup, even when a worker already marked the
+        // bridge unhealthy. The handle must be shut down, joined and closed.
+        self.stop.store(true, Ordering::Release);
         let handle_value = self.handle.load(Ordering::Acquire);
         if handle_value != 0 {
             let handle = handle_value as *mut c_void;
@@ -728,6 +732,7 @@ fn capture_network_packets(
         let original = &packet[..received as usize];
         if stop.load(Ordering::Acquire) {
             if !send_captured_packet(&api, handle, original, &address) {
+                    stop.store(true, Ordering::Release);
                 eprintln!("NoLag could not reinject a queued packet while stopping the tunnel.");
             }
             continue;
@@ -739,6 +744,7 @@ fn capture_network_packets(
             )
         }) else {
             if !send_captured_packet(&api, handle, original, &address) {
+                    stop.store(true, Ordering::Release);
                 eprintln!("NoLag could not reinject a packet with unknown NETWORK metadata.");
             }
             continue;
@@ -748,6 +754,7 @@ fn capture_network_packets(
             Ok(Some(datagram)) => datagram,
             Ok(None) | Err(_) => {
                 if !send_captured_packet(&api, handle, original, &address) {
+                    stop.store(true, Ordering::Release);
                     eprintln!("NoLag could not reinject an unsupported or malformed UDP packet.");
                 }
                 continue;
@@ -770,6 +777,7 @@ fn capture_network_packets(
             (PacketDirection::Outbound, Ok(Some(binding))) => {
                 if binding.direct_fallback {
                     if !send_captured_packet(&api, handle, original, &address) {
+                    stop.store(true, Ordering::Release);
                         eprintln!("NoLag direct fallback reinjection failed while recovery timer was active.");
                     }
                     continue;
@@ -783,6 +791,7 @@ fn capture_network_packets(
                         );
                     }
                     if !send_captured_packet(&api, handle, original, &address) {
+                    stop.store(true, Ordering::Release);
                         eprintln!("NoLag direct fallback reinjection failed: no relay paths are active.");
                     }
                     continue;
@@ -809,6 +818,7 @@ fn capture_network_packets(
                             );
                         }
                         if !send_captured_packet(&api, handle, original, &address) {
+                    stop.store(true, Ordering::Release);
                             eprintln!("NoLag could not restore direct game traffic after tunnel send failure.");
                         }
                     }
@@ -817,6 +827,7 @@ fn capture_network_packets(
             (PacketDirection::Inbound, Ok(Some(binding))) => {
                 if binding.direct_fallback {
                     if !send_captured_packet(&api, handle, original, &address) {
+                    stop.store(true, Ordering::Release);
                         eprintln!("NoLag could not reinject a direct reply during tunnel recovery.");
                     }
                 }
@@ -827,10 +838,16 @@ fn capture_network_packets(
                 // Unknown, stale, ambiguous or no-longer-selected traffic remains on the
                 // original Windows route, unchanged.
                 if !send_captured_packet(&api, handle, original, &address) {
+                    stop.store(true, Ordering::Release);
                     eprintln!("NoLag could not reinject a packet outside the selected game flow set.");
                 }
             }
         }
+    }
+    // A fatal receive failure makes this bridge unhealthy. Stop new receives
+    // immediately; the service watchdog will join the workers and close the handle.
+    if !stop.swap(true, Ordering::AcqRel) {
+        let _ = unsafe { (api.shutdown)(handle, WINDIVERT_SHUTDOWN_RECV) };
     }
 }
 

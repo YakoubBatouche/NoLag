@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nolag.example/schemas/game-profile-v1.json",
+  "title": "NoLag Game Profile",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "displayName", "processNames", "protocols", "udpPortRanges", "regions", "allowedRanges", "discovery", "defaults"],
+  "properties": {
+    "schemaVersion": {"const":1},
+    "id": {"type":"string","pattern":"^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+    "displayName": {"type":"string","minLength":1},
+    "artworkPath": {"type":["string","null"]},
+    "processNames": {"type":"array","minItems":1,"items":{"type":"string","minLength":1}},
+    "protocols": {"type":"array","contains":{"const":"udp"},"items":{"enum":["udp"]}},
+    "udpPortRanges": {"type":"array","items":{"$ref":"#/$defs/portRange"}},
+    "regions": {"type":"array","items":{"$ref":"#/$defs/region"}},
+    "allowedRanges": {"type":"array","minItems":1,"items":{"type":"string","minLength":1}},
+    "discovery": {"$ref":"#/$defs/discovery"},
+    "defaults": {"$ref":"#/$defs/defaults"}
+  },
+  "$defs": {
+    "portRange": {"type":"object","additionalProperties":false,"required":["start","end"],"properties":{"start":{"type":"integer","minimum":1,"maximum":65535},"end":{"type":"integer","minimum":1,"maximum":65535}}},
+    "endpoint": {"type":"object","additionalProperties":false,"required":["host","port"],"properties":{"host":{"type":"string","minLength":1},"port":{"type":"integer","minimum":1,"maximum":65535}}},
+    "region": {"type":"object","additionalProperties":false,"required":["id","label","inGameServerName","seedEndpoints"],"properties":{"id":{"type":"string","minLength":1},"label":{"type":"string","minLength":1},"inGameServerName":{"type":"string","minLength":1},"seedEndpoints":{"type":"array","items":{"$ref":"#/$defs/endpoint"}}}},
+    "discovery": {"type":"object","additionalProperties":false,"required":["seedEndpoints","probeTypes","observeLiveFlows"],"properties":{"seedEndpoints":{"type":"array","items":{"$ref":"#/$defs/endpoint"}},"probeTypes":{"type":"array","items":{"enum":["icmp","udp","tcpConnect"]}},"observeLiveFlows":{"type":"boolean"}}},
+    "defaults": {"type":"object","additionalProperties":false,"required":["routingMode"],"properties":{"routingMode":{"enum":["smart","single_best","always_multipath","manual"]},"regionId":{"type":["string","null"]}}}
+  }
+}

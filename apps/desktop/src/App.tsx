@@ -1,0 +1,129 @@
+import { useMemo, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import {
+  Activity, AlertTriangle, Check, ChevronDown, CircleHelp, Gamepad2, Gauge,
+  Moon, Network, Radio, Settings, ShieldCheck, Sun, Wifi, Zap, Clock3,
+  ChartNoAxesCombined, UserRound, RefreshCw, Power
+} from "lucide-react";
+import { useNoLagStore, selectedGameDetails } from "./store/useNoLagStore";
+import type { GameId } from "./types";
+
+const nav = [
+  { id: "games", label: "Games", icon: Gamepad2 },
+  { id: "live", label: "Live", icon: Activity },
+  { id: "night-report", label: "Night report", icon: ChartNoAxesCombined },
+  { id: "diagnostics", label: "Diagnostics", icon: Gauge },
+  { id: "settings", label: "Settings", icon: Settings },
+  { id: "account", label: "Account", icon: UserRound }
+] as const;
+
+function qualityClass(value: number, type: "ping" | "jitter" | "loss") {
+  if (type === "ping") return value < 60 ? "good" : value <= 110 ? "warn" : "bad";
+  if (type === "jitter") return value < 8 ? "good" : value <= 20 ? "warn" : "bad";
+  return value < 0.5 ? "good" : value <= 2 ? "warn" : "bad";
+}
+
+function App() {
+  const {
+    selectedGame, selectedRegion, routeMode, routes, connected, page, language, theme,
+    selectGame, setRegion, setRouteMode, setPage, setLanguage, toggleTheme, connect, disconnect, retest
+  } = useNoLagStore();
+  const game = selectedGameDetails(selectedGame);
+  const [notice, setNotice] = useState("Mock mode is active. All route values are simulated.");
+  const [testing, setTesting] = useState(false);
+
+  const bestRoute = useMemo(() => routes.filter((r) => r.kind === "relay").sort((a, b) => b.score - a.score)[0], [routes]);
+
+  const runRetest = () => {
+    setTesting(true);
+    window.setTimeout(() => {
+      retest();
+      setTesting(false);
+      setNotice("Simulated route test completed. No real network traffic was measured.");
+    }, 650);
+  };
+
+  return (
+    <div className={`app-shell ${theme}`} dir={language === "ar" ? "rtl" : "ltr"}>
+      <header className="titlebar">
+        <div className="brand"><span className="brand-mark"><Zap size={17} fill="currentColor" /></span><span>NoLag</span><span className="version">BETA FOUNDATION</span></div>
+        <div className="window-actions"><span className="window-dot" /><span className="window-dot" /><span className="window-dot close" /></div>
+      </header>
+      <div className="workspace">
+        <aside className="sidebar">
+          <div className="mode-card"><div className="mode-icon"><Radio size={16} /></div><div><strong>Simulation mode</strong><span>Driver not installed</span></div><span className="live-dot" /></div>
+          <div className="nav-label">WORKSPACE</div>
+          <nav>
+            {nav.map(({ id, label, icon: Icon }) => (
+              <button key={id} className={`nav-item ${page === id ? "selected" : ""}`} onClick={() => setPage(id)}>
+                <Icon size={17} strokeWidth={1.8} /><span>{label}</span>{id === "live" && connected && <i className="nav-live" />}
+              </button>
+            ))}
+          </nav>
+          <div className="sidebar-bottom">
+            <div className="connection-summary"><span className="summary-icon"><Wifi size={15} /></span><div><strong>{connected ? "Session simulated" : "Not connected"}</strong><small>{connected ? "VALORANT · Frankfurt" : "Ready for demo"}</small></div></div>
+            <div className="profile-row"><div className="avatar">N</div><div><strong>Local demo</strong><small>Free plan · Mock</small></div><ChevronDown size={15} /></div>
+          </div>
+        </aside>
+
+        <main className="main-content">
+          <div className="topline">
+            <div className="breadcrumbs">NoLag <span>/</span> {nav.find((n) => n.id === page)?.label}</div>
+            <div className="top-actions">
+              <span className="mock-pill"><span /> MOCK DATA</span>
+              <button className="icon-button" title="Toggle theme" onClick={toggleTheme}>{theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}</button>
+              <select aria-label="Language" value={language} onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "ar")}><option value="en">EN</option><option value="fr">FR</option><option value="ar">AR</option></select>
+            </div>
+          </div>
+
+          {page === "games" && <section className="page">
+            <div className="page-heading"><div><div className="eyebrow">YOUR LIBRARY</div><h1>Choose your game</h1><p>Optimize the route for the game you’re playing.</p></div><button className="subtle-button" onClick={() => setNotice("Game detection is simulated in this milestone.")}><RefreshCw size={15} /> Scan games</button></div>
+            <div className="game-grid">
+              {(["league-of-legends", "valorant", "counter-strike-2"] as GameId[]).map((id, index) => {
+                const item = selectedGameDetails(id);
+                return <button key={id} className={`game-card ${selectedGame === id ? "active" : ""}`} onClick={() => selectGame(id)} style={{ "--game-accent": item.accent } as CSSProperties}>
+                  <div className={`game-art art-${index}`}><div className="art-orbit" /><div className="art-symbol">{index === 0 ? "L" : index === 1 ? "V" : "2"}</div><span className="art-grid" /></div>
+                  <div className="game-info"><div className="game-title-row"><h3>{item.name}</h3>{item.installed ? <span className="status-tag installed"><Check size={11} /> Installed</span> : <span className="status-tag">Not detected</span>}</div><p>{item.subtitle}</p><div className="game-meta"><span>{item.lastRegion}</span><span>{item.lastResult}</span></div></div>
+                </button>;
+              })}
+            </div>
+            <div className="section-heading"><div><h2>Route overview</h2><p>Example measurements for {game.name}</p></div><span className="simulated-note">SIMULATED DATA</span></div>
+            <div className="overview-grid">
+              <Metric icon={<Gauge size={17}/>} label="Best estimated ping" value={`${bestRoute?.pingMs ?? 0} ms`} tone="green" caption="Relay estimate · mock" />
+              <Metric icon={<Activity size={17}/>} label="Jitter" value={`${bestRoute?.jitterMs ?? 0} ms`} tone="blue" caption="Variation in latency" />
+              <Metric icon={<Network size={17}/>} label="Packet loss" value={`${bestRoute?.lossPercent ?? 0}%`} tone="green" caption="Simulated packet loss" />
+            </div>
+            <div className="callout"><ShieldCheck size={18}/><div><strong>Built to keep your other apps untouched</strong><p>NoLag is designed to redirect only the selected game’s UDP traffic. This demo does not modify your network.</p></div></div>
+          </section>}
+
+          {(page === "live" || page === "games") && page === "live" && <section className="page">
+            <div className="page-heading"><div><div className="eyebrow">SESSION MONITOR</div><h1>Live performance</h1><p>{game.name} · {selectedRegion} · simulated session</p></div><span className={`connection-pill ${connected ? "on" : ""}`}><i />{connected ? "Connected (mock)" : "Disconnected"}</span></div>
+            <div className="live-hero"><div><span className="eyebrow">ESTIMATED ROUTE PING</span><div className="hero-ping">{connected ? "39" : "--"}<small>ms</small></div><p>{connected ? "Simulated optimized route" : "Connect to start the mock session"}</p></div><div className="live-comparison"><div><span>NoLag (simulated)</span><strong>39 ms</strong></div><div><span>Direct baseline</span><strong>87 ms</strong></div><div><span>Difference</span><strong className="positive">−48 ms</strong></div></div></div>
+            <div className="section-heading"><div><h2>Active paths</h2><p>Path status is simulated, not measured.</p></div></div>
+            <div className="path-list">{routes.filter((r) => r.kind === "direct" || r.kind === "relay").map((r) => <div className="path-row" key={r.id}><span className={`path-status ${connected && r.id === "frankfurt" ? "active" : ""}`} /><strong>{r.label}</strong><span>{r.pingMs} ms</span><span>{r.lossPercent}% loss</span><span className="path-state">{connected && r.id === "frankfurt" ? "Active path" : r.kind === "direct" ? "Baseline" : "Standby"}</span></div>)}</div>
+            <div className="callout"><AlertTriangle size={18}/><div><strong>Demo data only</strong><p>These values are generated locally to preview the experience. They are not evidence of an actual latency improvement.</p></div></div>
+          </section>}
+
+          {page === "night-report" && <section className="page"><div className="page-heading"><div><div className="eyebrow">HISTORICAL ANALYSIS</div><h1>Night report</h1><p>Understand how your connection behaves during peak hours.</p></div></div><div className="empty-panel"><Clock3 size={28}/><h2>No real sessions yet</h2><p>Once local measurement history is implemented, this page will compare Direct and NoLag by hour and day. Mock sessions are not saved as real measurements.</p></div></section>}
+          {page === "diagnostics" && <section className="page"><div className="page-heading"><div><div className="eyebrow">SYSTEM HEALTH</div><h1>Diagnostics</h1><p>Review the client environment and network components.</p></div><button className="primary-button" onClick={() => setNotice("Mock diagnostics passed: UI runtime available. Driver, service and relay checks are not installed in this milestone.")}><Activity size={15}/> Run full check</button></div><div className="diagnostic-list">{["Desktop interface", "Mock data engine", "Privileged service", "Packet capture driver", "Relay connectivity", "License status"].map((item, i) => <div className="diagnostic-row" key={item}><span className={`diagnostic-icon ${i < 2 ? "ok" : "pending"}`}>{i < 2 ? <Check size={15}/> : <CircleHelp size={15}/>}</span><div><strong>{item}</strong><small>{i < 2 ? "Available in this milestone" : "Not part of Milestone 1"}</small></div><span className={`diagnostic-state ${i < 2 ? "ok" : ""}`}>{i < 2 ? "Ready" : "Not installed"}</span></div>)}</div></section>}
+          {page === "settings" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PREFERENCES</div><h1>Settings</h1><p>Configure how NoLag behaves.</p></div></div><div className="settings-panel"><div className="setting-row"><div><strong>Language</strong><small>Choose the application language.</small></div><select value={language} onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "ar")}><option value="en">English</option><option value="fr">Français</option><option value="ar">العربية</option></select></div><div className="setting-row"><div><strong>Appearance</strong><small>Switch between dark and light themes.</small></div><button className="subtle-button" onClick={toggleTheme}>{theme === "dark" ? <Sun size={15}/> : <Moon size={15}/>} {theme === "dark" ? "Light theme" : "Dark theme"}</button></div><div className="setting-row"><div><strong>Capture backend</strong><small>Driver selection will be available after the service milestone.</small></div><span className="status-tag">Unavailable</span></div><div className="setting-row"><div><strong>Telemetry</strong><small>Optional anonymous aggregate diagnostics. Off by default.</small></div><span className="status-tag">Off</span></div></div></section>}
+          {page === "account" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PROFILE & LICENSE</div><h1>Account</h1><p>Manage your NoLag plan and license.</p></div></div><div className="account-card"><div className="account-avatar"><UserRound size={24}/></div><div><h2>Local demo account</h2><p>No account connected · Authentication is planned for the coordinator milestone.</p></div><span className="status-tag">Free · Mock</span></div></section>}
+
+          <footer className="page-footer"><span><span className="footer-dot" /> Mock environment · no traffic is being redirected</span><span>NO LAG FOUNDATION · 0.1.0</span></footer>
+        </main>
+      </div>
+      <div className="toast" role="status">{notice}</div>
+      <div className="bottom-connect">
+        <div className="connect-game"><div className="mini-game-icon">{game.name.slice(0,1)}</div><div><strong>{game.name}</strong><small>{connected ? "Mock session running" : "Ready to optimize"}</small></div><ChevronDown size={14}/></div>
+        <div className="connect-controls"><label>Region <select value={selectedRegion} onChange={(e) => setRegion(e.target.value)}><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></select></label><label>Mode <select value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">Auto / Smart</option><option value="single-best">Single best</option><option value="always-multipath">Always multipath</option><option value="manual">Manual</option></select></label></div>
+        <div className="connect-actions"><button className="subtle-button retest" onClick={runRetest} disabled={testing}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : "Re-test"}</button><button className={`connect-button ${connected ? "disconnect" : ""}`} onClick={connected ? disconnect : connect}><Power size={16}/>{connected ? "Disconnect" : "Connect"}</button></div>
+      </div>
+    </div>
+  );
+}
+
+function Metric({ icon, label, value, tone, caption }: { icon: ReactNode; label: string; value: string; tone: string; caption: string }) {
+  return <div className="metric-card"><div className={`metric-icon ${tone}`}>{icon}</div><span>{label}</span><strong>{value}</strong><small>{caption}</small></div>;
+}
+
+export default App;

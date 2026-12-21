@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "league-of-legends",
+  "displayName": "League of Legends",
+  "artworkPath": null,
+  "processNames": ["League of Legends.exe"],
+  "protocols": ["udp"],
+  "udpPortRanges": [],
+  "regions": [
+    {"id":"eu-west","label":"EU West","inGameServerName":"EUW","seedEndpoints":[]},
+    {"id":"eu-nordic-east","label":"EU Nordic & East","inGameServerName":"EUNE","seedEndpoints":[]},
+    {"id":"turkey","label":"Turkey","inGameServerName":"TR","seedEndpoints":[]}
+  ],
+  "allowedRanges": ["PROFILE_DISCOVERY_REQUIRED"],
+  "discovery": {"seedEndpoints":[],"probeTypes":["udp","icmp"],"observeLiveFlows":true},
+  "defaults": {"routingMode":"smart","regionId":"eu-west"}
+}

@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "counter-strike-2",
+  "displayName": "Counter-Strike 2",
+  "artworkPath": null,
+  "processNames": ["cs2.exe"],
+  "protocols": ["udp"],
+  "udpPortRanges": [],
+  "regions": [
+    {"id":"frankfurt","label":"Frankfurt","inGameServerName":"Frankfurt","seedEndpoints":[]},
+    {"id":"stockholm","label":"Stockholm","inGameServerName":"Stockholm","seedEndpoints":[]},
+    {"id":"vienna","label":"Vienna","inGameServerName":"Vienna","seedEndpoints":[]},
+    {"id":"warsaw","label":"Warsaw","inGameServerName":"Warsaw","seedEndpoints":[]},
+    {"id":"madrid","label":"Madrid","inGameServerName":"Madrid","seedEndpoints":[]},
+    {"id":"paris","label":"Paris","inGameServerName":"Paris","seedEndpoints":[]},
+    {"id":"london","label":"London","inGameServerName":"London","seedEndpoints":[]},
+    {"id":"amsterdam","label":"Amsterdam","inGameServerName":"Amsterdam","seedEndpoints":[]},
+    {"id":"helsinki","label":"Helsinki","inGameServerName":"Helsinki","seedEndpoints":[]},
+    {"id":"falkenstein","label":"Falkenstein","inGameServerName":"Falkenstein","seedEndpoints":[]}
+  ],
+  "allowedRanges": ["PROFILE_DISCOVERY_REQUIRED"],
+  "discovery": {"seedEndpoints":[],"probeTypes":["udp","icmp"],"observeLiveFlows":true},
+  "defaults": {"routingMode":"smart","regionId":"frankfurt"}
+}

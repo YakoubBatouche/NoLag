@@ -26,13 +26,13 @@ function App() {
   } = useNoLagStore();
   const game = selectedGameDetails(selectedGame);
   const nativeApp = isNativeApp();
-  const sessionConnected = nativeApp
-    ? Boolean(serviceStatus?.trafficRedirected)
-    : connected;
   const [notice, setNotice] = useState("Mock mode is active. All route values are simulated.");
   const [testing, setTesting] = useState(false);
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null);
   const [detectedGames, setDetectedGames] = useState<DetectedGame[]>([]);
+  const sessionConnected = nativeApp
+    ? Boolean(serviceStatus?.trafficRedirected)
+    : connected;
 
   useEffect(() => {
     if (!nativeApp) return;

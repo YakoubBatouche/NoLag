@@ -82,6 +82,7 @@ pub enum FlowTrackingError {
 #[derive(Debug, Clone)]
 struct TrackedFlow {
     game_id: String,
+    endpoint_id: u64,
     tuple: UdpFlowTuple,
     last_seen: Instant,
 }
@@ -114,6 +115,18 @@ impl GameFlowTracker {
         tuple: UdpFlowTuple,
         now: Instant,
     ) -> Result<bool, FlowTrackingError> {
+        self.flow_established_with_endpoint(process_id, 0, tuple, now)
+    }
+
+    /// Record a flow-layer event with the operating-system endpoint identity. The endpoint
+    /// ID is retained so a late deletion event for a reused tuple cannot remove a newer flow.
+    pub fn flow_established_with_endpoint(
+        &mut self,
+        process_id: u32,
+        endpoint_id: u64,
+        tuple: UdpFlowTuple,
+        now: Instant,
+    ) -> Result<bool, FlowTrackingError> {
         tuple.validate()?;
         let Some(process) = self.processes.get(&process_id) else {
             return Ok(false);
@@ -124,15 +137,31 @@ impl GameFlowTracker {
         }
         self.flows.insert(key, TrackedFlow {
             game_id: process.game_id.clone(),
+            endpoint_id,
             tuple,
             last_seen: now,
         });
         Ok(true)
     }
 
-    /// Record a flow-layer deletion event.
+    /// Compatibility deletion helper for tests/adapters that have no endpoint identity.
     pub fn flow_deleted(&mut self, process_id: u32, tuple: &UdpFlowTuple) -> bool {
         self.flows.remove(&(process_id, tuple.clone())).is_some()
+    }
+
+    /// Delete only when the process, tuple and endpoint identity all match the original flow.
+    pub fn flow_deleted_with_endpoint(
+        &mut self,
+        process_id: u32,
+        endpoint_id: u64,
+        tuple: &UdpFlowTuple,
+    ) -> bool {
+        let key = (process_id, tuple.clone());
+        if self.flows.get(&key).is_some_and(|flow| flow.endpoint_id == endpoint_id) {
+            self.flows.remove(&key).is_some()
+        } else {
+            false
+        }
     }
 
     /// Refresh a flow after a matching network packet was observed.

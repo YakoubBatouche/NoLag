@@ -2,18 +2,24 @@
 
 ## English
 
-The service runs separately from the desktop app. In this build it can report status over a local, access-controlled named pipe, but the signed packet-capture backend is not installed yet. The Connect command therefore remains disabled at the service boundary. No game traffic is redirected by this service version.
+The Windows service now has a real Connect/Disconnect lifecycle. Connect verifies the WinDivert runtime and the coordinator-signed session provision, authenticates to the configured relay, waits for selected-game UDP flows, then starts the exact-flow NETWORK bridge. Disconnect and service shutdown stop the bridge.
 
-Do not test with a competitive game expecting lower ping yet. Use the standalone UDP route probe to compare your PC-to-VPS path, and treat those results as diagnostics only.
+This source checkout is not yet a ready-to-install real-game product. It does not include the driver binaries, a deployed relay, a production game allowlist or a signed installer. A valid session provision and all matching relay settings are required. Never interpret the dashboard's route estimates or simulated browser UI as proof of lower ping.
+
+Do not test with a primary competitive account until physical Windows capture, normal-network restoration, anti-cheat compatibility and failure recovery have been reviewed.
 
 ## Français
 
-Le service fonctionne séparément de l'application de bureau. Dans cette version, il peut transmettre son état via un canal nommé local protégé par des autorisations. Cependant, le module signé de capture des paquets n'est pas encore installé. La commande Connect est donc refusée par le service. Aucun trafic de jeu n'est redirigé par cette version.
+Le service Windows dispose maintenant d'un véritable cycle Connect/Disconnect. La commande Connect vérifie le runtime WinDivert et la provision de session signée, établit le tunnel authentifié vers le relais configuré, attend les flux UDP du jeu sélectionné puis démarre le pont NETWORK limité à ces flux. Disconnect et l'arrêt du service ferment ce pont.
 
-N'utilisez pas encore un jeu compétitif en espérant réduire le ping. L'outil UDP de mesure peut comparer le trajet entre votre PC et un VPS, mais ses résultats restent uniquement diagnostiques.
+Ce dépôt source n'est pas encore un produit prêt à installer et à tester dans un vrai jeu. Les fichiers du pilote, le relais déployé, la liste d'autorisation du jeu et l'installateur signé ne sont pas fournis. Une provision valide et une configuration cohérente du relais sont indispensables. Les estimations de l'interface et la simulation navigateur ne prouvent pas une baisse du ping.
+
+N'effectuez pas de test sur un compte compétitif principal avant validation de la capture Windows, du rétablissement du réseau normal, de la compatibilité anti-cheat et de la récupération après panne.
 
 ## العربية
 
-تعمل خدمة NoLag بشكل منفصل عن تطبيق سطح المكتب. في هذه النسخة يمكنها إرسال حالتها عبر قناة محلية محمية بصلاحيات وصول محددة، لكن برنامج التقاط الحزم الموقّع لم يتم تثبيته بعد. لذلك ترفض الخدمة أمر الاتصال Connect، ولا يتم تحويل أي حركة مرور خاصة بالألعاب في هذه النسخة.
+توفّر خدمة Windows الآن دورة اتصال وقطع اتصال فعلية. يتحقق أمر Connect من ملفات WinDivert ومن جلسة موقّعة من جهة التنسيق، ثم ينشئ نفقاً موثّقاً إلى خادم الترحيل، وينتظر تدفّقات UDP الخاصة باللعبة المختارة، وبعدها يشغّل جسر NETWORK لهذه التدفقات فقط. يقوم Disconnect وإيقاف الخدمة بإغلاق الجسر.
 
-لا تختبرها بعد داخل لعبة تنافسية على أساس أنها ستخفض زمن الاستجابة. يمكن استخدام أداة UDP المستقلة لمقارنة المسار بين الحاسوب وخادم VPS، لكن نتائجها تشخيصية فقط.
+لكن نسخة المصدر هذه ليست بعد منتجاً جاهزاً للتثبيت والاختبار داخل لعبة حقيقية. ملفات برنامج التشغيل وخادم الترحيل المنشور وقائمة عناوين اللعبة والمثبّت الموقّع غير متوفرة هنا. يلزم توفير جلسة موقّعة صحيحة وإعدادات متطابقة على الخادم. لا تعتبر تقديرات الواجهة أو محاكاة المتصفح دليلاً على انخفاض الـ ping.
+
+لا تختبره بحسابك التنافسي الأساسي قبل التحقق من التقاط الحزم على Windows، واستعادة الاتصال الطبيعي، والتوافق مع أنظمة مكافحة الغش، والتعافي من الأعطال.

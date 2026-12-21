@@ -6,7 +6,7 @@ The relay is deliberately fail-closed. It refuses to start unless its policy con
 
 1. Verify the game's real UDP destination CIDRs and destination port ranges from authoritative discovery on the current game version. Do not guess or use broad provider allocations.
 2. Create /etc/nolag/relay-policy.json with only those verified destinations and ports.
-3. Provision a random 32-byte PSK per session. Set NOLAG_RELAY_SESSION_SECRETS_JSON to a JSON object mapping session IDs to 64-character hex strings. This is a bootstrap-only mechanism until the coordinator issues ephemeral sessions.
+3. For controlled tests, configure the loopback-only signed-session admin API with NOLAG_RELAY_ADMIN_BIND=127.0.0.1:8090, a random NOLAG_RELAY_ADMIN_TOKEN of at least 32 characters, and NOLAG_COORDINATOR_PUBLIC_KEY. Use nolag-provisioner on the relay host to create and provision short-lived sessions. The static NOLAG_RELAY_SESSION_SECRETS_JSON map remains a development bootstrap only.
 4. Keep environment secrets out of Git, shell history and logs. Use a secrets manager or a root-owned environment file with restrictive permissions.
 5. Keep the health endpoint bound to loopback or an authenticated private monitoring network.
 
@@ -14,7 +14,7 @@ The relay always rejects private, loopback, link-local, shared-address-space, mu
 
 ## Build
 
-From the repository root, run cargo build --release -p nolag-relay. A multi-stage Docker build is also provided in this folder. Mount the policy at /etc/nolag/relay-policy.json and pass the session-secret environment variable through your runtime's secret manager.
+From the repository root, run cargo build --release -p nolag-relay. A multi-stage Docker build is also provided in this folder. Mount the policy at /etc/nolag/relay-policy.json and pass admin/coordinator secrets through your runtime's secret manager. Never expose the admin API on a non-loopback address.
 
 ## systemd
 
@@ -24,4 +24,4 @@ Open UDP 4434 to the intended client source networks only. Do not expose TCP 808
 
 ## Security status
 
-This relay bootstrap uses an authenticated ephemeral X25519 exchange, HKDF-SHA256 and ChaCha20-Poly1305 frames; policy limits and per-session flow state are in code. The key provisioning is currently a static startup map, not a production account/licensing service. Independent protocol review, rate limiting by client/session, coordinator registration, automatic key expiry/revocation, graceful drain, VPS firewall automation, DoS resilience and load/soak tests are still required before a public service.
+This relay bootstrap uses an authenticated ephemeral X25519 exchange, HKDF-SHA256 and ChaCha20-Poly1305 frames; policy limits and per-session flow state are in code. Signed provisioning and revocation are available through a loopback-only bearer-token admin API. The self-hosted provisioner is an operator utility, not a production account/licensing coordinator. Automatic renewal, account authentication, profile signing/distribution, independent protocol review, VPS firewall automation, DoS resilience and load/soak tests remain required before public use.

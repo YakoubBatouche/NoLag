@@ -10,7 +10,7 @@ NoLag is a per-game UDP traffic optimizer, not a general VPN. The desktop UI run
 - `crates/nolag-proto`: shared wire, replay-window, routing and game-profile contracts.
 - `crates/nolag-relay`: Linux UDP relay bootstrap with session authentication, AEAD, forwarding policy and metrics.
 - `crates/nolag-core`: client route selection, rolling measurements and authenticated UDP path client.
-- `crates/nolag-service`: Windows Service Control Manager process and protected named-pipe IPC protocol. Capture backends remain unavailable.
+- `crates/nolag-service`: Windows Service Control Manager, protected named-pipe IPC, passive FLOW observer, signed-session verification and exact-flow WinDivert NETWORK bridge.
 - `crates/nolag-crypto`: shared X25519 handshake and ChaCha20-Poly1305 framing for relay and client.
 - `crates/nolag-core`: client networking engine (next milestone).
 - `crates/nolag-service`: Windows privileged service (later milestone).
@@ -22,9 +22,9 @@ NoLag is a per-game UDP traffic optimizer, not a general VPN. The desktop UI run
 
 ## Process and trust boundaries
 
-The Tauri process runs unelevated. The Windows service is a separate Service Control Manager process. The current service shell reads the installing user's SID from HKLM\\SOFTWARE\\NoLag\\InstallerUserSid, builds a protected named-pipe DACL granting SYSTEM and that user, rejects remote clients, and validates bounded versioned JSON messages. It also enumerates supported game process names and local UDP endpoints by owner PID using Tool Help and GetExtendedUdpTable. This does not expose a remote game-server destination. The shared flow tracker accepts flow-layer events associated with the game PID and builds exact inbound/outbound UDP 5-tuple filter expressions, capped to 128 tuples and 16 KiB. Empty flow sets produce the literal `false` filter. Connect is fail-closed while capture is unavailable. The future capture engines must restore normal networking on orderly stop, crash, watchdog recovery and uninstall.
+The Tauri process runs unelevated. The Windows service is a separate Service Control Manager process. The service reads the installing user's SID from HKLM\\SOFTWARE\\NoLag\\InstallerUserSid and creates a protected named-pipe DACL for SYSTEM and that user. It rejects remote clients and validates bounded versioned JSON messages. Game discovery uses process metadata and UDP owner-PID tables; it does not expose remote game-server destinations. The flow tracker builds exact inbound/outbound UDP 5-tuple filters, capped to 128 tuples and 16 KiB. Connect verifies an Ed25519-signed session provision, authenticates a relay tunnel, waits for the selected game's UDP flow, then starts the WinDivert NETWORK bridge. Disconnect and SCM shutdown stop the active bridge. The service uses one wildcard local UDP bind; multiple physical interfaces and continuous multipath adaptation are not available. Missing or untrusted drivers, invalid provisions, missing relay sessions or absent game flows fail closed.
 
-The coordinator will distribute signed profile and relay-node manifests. Clients verify Ed25519 signatures and expiry before accepting them. User tokens belong in Windows Credential Manager, not plaintext config files.
+The self-hosted nolag-provisioner utility can generate an Ed25519 signing keypair and issue short-lived single-path sessions through the relay's loopback-only admin API. It is not the future hosted coordinator/account/licensing service; automatic refresh, user authentication and signed profile distribution remain unimplemented.
 
 ## Client route-selection and measurement policy
 
@@ -42,7 +42,7 @@ The relay crate currently contains:
 - packet-size, flow-count, session-idle, flow-idle and concurrent-handler bounds;
 - loopback health and Prometheus metrics HTTP endpoints.
 
-The relay currently receives PSKs through an environment JSON object and is not yet coordinator-integrated. The example policy is empty and fails closed. Production deployment requires verified per-game allowlists and signed profile distribution. The bootstrap handshake requires independent cryptographic review before public use.
+The relay accepts coordinator-signed session provisions and revocations through a loopback-only bearer-token admin API; the operator CLI is in crates/nolag-provisioner. A static environment PSK map remains a development bootstrap. The example policy is empty and fails closed. Production deployment requires verified per-game allowlists, signed profile distribution and independent protocol review.
 
 ## Protocol decisions
 
@@ -84,4 +84,4 @@ The bridge opens a filter generated from the selected game's exact bidirectional
 
 If a tunnel send or reply injection fails, that flow enters a five-second direct-fallback window for both outbound and inbound packets. Changing the OS endpoint tuple clears the cached interface and fallback state. Shutdown drains queued captured packets and reinjects them directly before closing the Network handle.
 
-The bridge uses a snapshot of the current flow filter. It must be restarted when the selected game's active FLOW set changes. It is not yet wired to the user-facing Connect command because the product still lacks a production session/key provisioner and deployed relay registry. The public Connect command therefore remains fail-closed. No signed driver package is bundled.
+The bridge uses a snapshot of the current flow filter and must be restarted when the selected game's active FLOW set changes. It is wired to the service Connect/Disconnect commands and requires a provisioned authenticated session. The signed driver files are hash-pinned but not bundled; no relay deployment, production allowlist or physical Windows acceptance has been completed.

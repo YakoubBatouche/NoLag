@@ -7,8 +7,10 @@
 
 use crate::discovery::{discover_supported_games, GameDiscoveryError};
 use crate::flow_tracking::GameProcessIdentity;
-use crate::packet_flow_registry::PacketFlowRegistry;
+use crate::packet_codec::{build_udp_datagram, parse_udp_datagram};
+use crate::packet_flow_registry::{NetworkInterface, PacketDirection, PacketFlowRegistry};
 use crate::windivert_flow::decode_flow_event;
+use nolag_core::{TunnelClientError, TunnelSession};
 use libloading::os::windows::{
     Library,
     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
@@ -17,13 +19,17 @@ use libloading::os::windows::{
 use std::ffi::{c_char, c_void, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+use tokio::runtime::Handle;
 use thiserror::Error;
 use windows_sys::Win32::Foundation::{GetLastError, HWND};
 
+const WINDIVERT_LAYER_NETWORK: i32 = 0;
 const WINDIVERT_LAYER_FLOW: i32 = 2;
+const WINDIVERT_OUTBOUND_FLAG: u32 = 1 << 17;
+const WINDIVERT_IPV6_FLAG: u32 = 1 << 20;
 const WINDIVERT_FLAG_SNIFF: u64 = 1;
 const WINDIVERT_FLAG_RECV_ONLY: u64 = 4;
 const WINDIVERT_SHUTDOWN_RECV: u32 = 1;
@@ -45,6 +51,21 @@ type WinDivertRecvFn = unsafe extern "system" fn(
     packet_len: u32,
     recv_len: *mut u32,
     address: *mut c_void,
+) -> i32;
+
+type WinDivertSendFn = unsafe extern "system" fn(
+    handle: *mut c_void,
+    packet: *const c_void,
+    packet_len: u32,
+    sent_len: *mut u32,
+    address: *const c_void,
+) -> i32;
+
+type WinDivertCalcChecksumsFn = unsafe extern "system" fn(
+    packet: *mut c_void,
+    packet_len: u32,
+    address: *mut c_void,
+    flags: u64,
 ) -> i32;
 
 type WinDivertShutdownFn =
@@ -83,6 +104,8 @@ struct WinDivertApi {
     _library: Library,
     open: WinDivertOpenFn,
     recv: WinDivertRecvFn,
+    send: WinDivertSendFn,
+    calc_checksums: WinDivertCalcChecksumsFn,
     shutdown: WinDivertShutdownFn,
     close: WinDivertCloseFn,
 }
@@ -106,13 +129,19 @@ impl WinDivertApi {
             let recv = *library
                 .get::<WinDivertRecvFn>(b"WinDivertRecv\0")
                 .map_err(|_| FlowObserverError::MissingExport("WinDivertRecv"))?;
+            let send = *library
+                .get::<WinDivertSendFn>(b"WinDivertSend\0")
+                .map_err(|_| FlowObserverError::MissingExport("WinDivertSend"))?;
+            let calc_checksums = *library
+                .get::<WinDivertCalcChecksumsFn>(b"WinDivertHelperCalcChecksums\0")
+                .map_err(|_| FlowObserverError::MissingExport("WinDivertHelperCalcChecksums"))?;
             let shutdown = *library
                 .get::<WinDivertShutdownFn>(b"WinDivertShutdown\0")
                 .map_err(|_| FlowObserverError::MissingExport("WinDivertShutdown"))?;
             let close = *library
                 .get::<WinDivertCloseFn>(b"WinDivertClose\0")
                 .map_err(|_| FlowObserverError::MissingExport("WinDivertClose"))?;
-            Ok(Self { _library: library, open, recv, shutdown, close })
+            Ok(Self { _library: library, open, recv, send, calc_checksums, shutdown, close })
         }
     }
 }

@@ -203,12 +203,20 @@ impl PacketFlowRegistry {
     /// A reply is not injected if the flow is no longer active or its interface has not
     /// yet been learned from an outbound packet.
     pub fn binding_for_flow_id(&self, flow_id: u32) -> Option<PacketFlowBinding> {
+        self.binding_for_flow_id_at(flow_id, Instant::now())
+    }
+
+    pub fn binding_for_flow_id_at(
+        &self,
+        flow_id: u32,
+        now: Instant,
+    ) -> Option<PacketFlowBinding> {
         let selected = self.selected_game_id.as_deref()?;
         let flow = self.flows.values().find(|flow| {
             flow.flow_id == flow_id && flow.game_id == selected
         })?;
         let interface = flow.interface?;
-        if flow.direct_fallback_until.is_some_and(|until| Instant::now() < until) {
+        if flow.direct_fallback_until.is_some_and(|until| now < until) {
             return None;
         }
         Some(PacketFlowBinding {
@@ -472,7 +480,7 @@ mod tests {
         let recovered = registry.resolve_packet(&parsed(&outbound), PacketDirection::Outbound, interface,
             now + Duration::from_secs(6)).unwrap().unwrap();
         assert!(!recovered.direct_fallback);
-        assert!(registry.binding_for_flow_id(binding.flow_id).is_some());
+        assert!(registry.binding_for_flow_id_at(binding.flow_id, now + Duration::from_secs(6)).is_some());
     }
 
     #[test]

@@ -8,7 +8,10 @@
 use crate::discovery::{discover_supported_games, GameDiscoveryError};
 use crate::flow_tracking::GameProcessIdentity;
 use crate::packet_codec::{build_udp_datagram, parse_udp_datagram};
-use crate::packet_flow_registry::{NetworkInterface, PacketDirection, PacketFlowRegistry};
+use crate::packet_flow_registry::{
+    NetworkInterface, PacketDirection, PacketFlowRegistry,
+    DEFAULT_PACKET_FLOW_IDLE_TIMEOUT,
+};
 use crate::windivert_flow::decode_flow_event;
 use nolag_core::{TunnelClientError, TunnelSession};
 use libloading::os::windows::{
@@ -424,8 +427,13 @@ fn refresh_process_snapshot(
             process_name: game.process_name,
         })
         .collect();
-    if let Ok(mut tracker) = tracker.lock() {
-        tracker.set_process_snapshot(processes);
+    let mut registry = tracker
+        .lock()
+        .map_err(|_| FlowObserverError::NetworkRegistry("packet-flow registry lock is poisoned".to_owned()))?;
+    registry.set_process_snapshot(processes);
+    let expired = registry.expire(Instant::now(), DEFAULT_PACKET_FLOW_IDLE_TIMEOUT);
+    if expired > 0 {
+        eprintln!("NoLag expired {expired} idle game UDP flow bindings.");
     }
     Ok(())
 }

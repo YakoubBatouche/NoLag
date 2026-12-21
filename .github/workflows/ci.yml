@@ -59,6 +59,7 @@ jobs:
             'tools/provision/Import-NoLagProvision.ps1',
             'tools/package/Prepare-WinDivert.ps1',
             'tools/package/Build-NoLagWindows.ps1',
+            'tools/package/Test-NoLagWindowsInstaller.ps1',
             'apps/desktop/src-tauri/windows/Register-NoLagService.ps1',
             'apps/desktop/src-tauri/windows/Remove-NoLagService.ps1'
           )
@@ -75,6 +76,9 @@ jobs:
           }
       - name: Compile the native Tauri Windows shell
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - name: Compile a test-only NSIS installer
+        shell: pwsh
+        run: ./tools/package/Test-NoLagWindowsInstaller.ps1
 
   python-tools:
     name: Network tools tests

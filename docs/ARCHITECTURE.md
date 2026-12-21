@@ -24,9 +24,9 @@ The Tauri process runs unelevated. A one-time installer action will register a W
 
 The coordinator will distribute signed profile and relay-node manifests. Clients verify Ed25519 signatures and expiry before accepting them. User tokens belong in Windows Credential Manager, not plaintext config files.
 
-## Client route-selection policy
+## Client route-selection and measurement policy
 
-The nolag-core crate consumes already measured path snapshots and returns a primary path plus the set of active paths. It implements the requested score formula, waits 10 seconds before switching to a merely better route, immediately abandons an unavailable or heavily loss-degraded primary, adds a second path in Smart mode when loss or jitter crosses configured limits, and removes duplication only after a quiet period. SingleBest, AlwaysMultipath and Manual modes are also represented. It does not probe endpoints, bind interfaces, transmit duplicate packets or modify Windows routing; those responsibilities belong to the remaining tunnel/service milestones.
+The nolag-core crate consumes already measured path snapshots and returns a primary path plus the set of active paths. It implements the requested score formula, waits 10 seconds before switching to a merely better route, immediately abandons an unavailable or heavily loss-degraded primary, adds a second path in Smart mode when loss or jitter crosses configured limits, and removes duplication only after a quiet period. SingleBest, AlwaysMultipath and Manual modes are also represented. The adjacent measurement module aggregates timestamped probe sends/replies into a rolling window with RTT EWMA/median, p95 inter-sample jitter and packet loss. It rejects duplicate/late replies and bounds retained samples. Neither module opens sockets, binds interfaces, sends probes, transmits duplicate packets or modifies Windows routing; those responsibilities belong to the remaining tunnel/service milestones.
 
 ## Relay bootstrap
 

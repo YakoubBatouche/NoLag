@@ -11,6 +11,7 @@ The relay crate's cryptographic, policy and server code passed the Rust workspac
 - Protocol unit tests: 64-byte IPv4/IPv6 header round trip, invalid version/kind/flags, route score ordering, invalid profile process lists and replay-window behavior (out-of-order, duplicate, stale and sequence-wrap cases).
 - Relay tests: client/server X25519 session-key agreement, invalid PSK rejection, handshake nonce replay rejection, ChaCha20-Poly1305 frame round trip, authenticated-header tamper rejection, nonce uniqueness across direction/path, strict CIDR/UDP port authorization, forbidden destination checks and fail-closed placeholder policy.
 - Client-core tests: initial score ordering, 10-second route hysteresis, immediate failover for a loss-degraded primary, Smart multipath activation and quiet-period shutdown, AlwaysMultipath path count, Manual fallback to Direct, and rejection of unavailable routes.
+- Probe-measurement tests: rolling RTT EWMA/median, inter-sample jitter statistics, loss/timeouts, duplicate and late reply rejection, sample pruning and bounded memory.
 - `tools/netsim`: five deterministic cases for a single path with 10 percent loss, two independent 5 percent loss paths, a path failure and backup activation, burst loss/reordering and invalid configuration.
 - `tools/probe`: loopback UDP echo integration tests, unauthenticated echo suppression and packet-loss summary calculation.
 

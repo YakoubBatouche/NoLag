@@ -12,6 +12,7 @@ NoLag is a Windows game-network optimizer designed to improve the route used by 
 - Three initial game profile seeds (League of Legends, VALORANT, Counter-Strike 2) with JSON Schema. They intentionally contain no guessed production IPs or port allowlists.
 - Rust relay bootstrap: PSK-authenticated ephemeral X25519 handshake, HKDF-SHA256 key derivation, ChaCha20-Poly1305 frames, authenticated headers, replay protection, per-session flow limits, strict UDP destination CIDR/port allowlists and health/Prometheus metrics.
 - Rust client route-selection policy: score ordering, 10-second better-route hysteresis, immediate failover for a degraded/unavailable path, Smart multipath triggers and quiet-period recovery, Always multipath and Manual mode. This policy consumes observations; it does not itself route packets.
+- Rolling probe-measurement window: 60-second RTT samples, EWMA and median latency, inter-sample jitter, timed-out loss, duplicate/replayed probe rejection and bounded memory.
 - Python deterministic network simulator and an authenticated UDP echo probe for PC-to-VPS route measurement.
 - GitHub Actions CI for Rust tests, Python tools, desktop typecheck and production build.
 
@@ -55,7 +56,7 @@ The planned privileged Windows service must be separate from the UI and must res
 
 1. Repository, protocol, game profiles, mock mode and design tokens.
 2. Relay bootstrap, probe and deterministic simulator (relay tests and probe/simulator CI pass; production deployment still pending).
-3. Client route-selection policy (implemented); encrypted client tunnel, live probing, multipath transmission and failover execution remain pending.
+3. Client route selection and rolling measurement aggregation (implemented); socket-bound live probing, encrypted client tunnel, multipath transmission and failover execution remain pending.
 4. Windows service and packet-capture backends.
 5. Coordinator, accounts, licences, signed manifests and deployment.
 6. Desktop UI connected to the real service.

@@ -10,3 +10,5 @@ Implemented policies:
 - AlwaysMultipath selects the best N available paths; Manual pins the requested route and falls back to Direct if that route disappears.
 
 The caller must keep a Direct snapshot in the list whenever the normal ISP route is usable. Real probing, socket binding per network interface, encrypted tunnel I/O, relay path verification and packet capture are separate milestones.
+
+ProbeWindow in measurement.rs aggregates externally generated probe events. The caller sends probes using an interface-bound socket, then calls record_sent and record_reply. snapshot expires overdue probes and returns the current rolling RTT, jitter and loss measurements. This module does not perform network I/O itself.

@@ -1,0 +1,54 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
+export type RoutingMode = "smart" | "single_best" | "always_multipath" | "manual";
+
+export type ServiceCommand =
+  | { type: "ping" }
+  | { type: "get_status" }
+  | { type: "disconnect" }
+  | { type: "connect"; gameId: string; regionId: string; routingMode: RoutingMode }
+  | { type: "probe"; gameId: string };
+
+export interface ServiceStatus {
+  serviceVersion: string;
+  serviceState: string;
+  captureBackend: string;
+  captureAvailable: boolean;
+  trafficRedirected: boolean;
+  activeGameId: string | null;
+  activeRegionId: string | null;
+  message: string;
+}
+
+export interface ServiceError {
+  code: string;
+  message: string;
+}
+
+export interface ServiceResponse {
+  protocolVersion: number;
+  requestId: string | null;
+  ok: boolean;
+  status: ServiceStatus;
+  error: ServiceError | null;
+}
+
+export function isNativeApp(): boolean {
+  return isTauri();
+}
+
+export async function sendServiceCommand(command: ServiceCommand): Promise<ServiceResponse> {
+  if (!isTauri()) {
+    throw new Error("The NoLag Windows service is only available inside the native desktop app.");
+  }
+  const requestId = typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `req-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return invoke<ServiceResponse>("service_request", {
+    request: {
+      protocolVersion: 1,
+      requestId,
+      command
+    }
+  });
+}

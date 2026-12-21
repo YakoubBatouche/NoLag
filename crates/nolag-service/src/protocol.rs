@@ -8,7 +8,7 @@ pub const IPC_PROTOCOL_VERSION: u32 = 1;
 pub const MAX_IPC_LINE_BYTES: usize = 16 * 1024;
 pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct IpcRequest {
     pub protocol_version: u32,
@@ -16,18 +16,22 @@ pub struct IpcRequest {
     pub command: IpcCommand,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields, rename_all = "snake_case")]
 pub enum IpcCommand {
     Ping,
     GetStatus,
     Connect {
+        #[serde(rename = "gameId")]
         game_id: String,
+        #[serde(rename = "regionId")]
         region_id: String,
+        #[serde(rename = "routingMode")]
         routing_mode: String,
     },
     Disconnect,
     Probe {
+        #[serde(rename = "gameId")]
         game_id: String,
     },
 }
@@ -165,7 +169,8 @@ pub fn handle_request(line: &[u8]) -> IpcResponse {
             IpcResponse::success(request_id, status)
         }
         IpcCommand::Connect { game_id, region_id, routing_mode } => {
-            if !valid_slug(&game_id) || !valid_slug(&region_id) {
+            let supported_game = ["league-of-legends", "valorant", "counter-strike-2"].contains(&game_id.as_str());
+            if !supported_game || !valid_slug(&region_id) {
                 return IpcResponse::failure(
                     request_id,
                     status,
@@ -268,6 +273,27 @@ mod tests {
 
         let oversized = handle_request(&vec![b' '; MAX_IPC_LINE_BYTES + 1]);
         assert_eq!(oversized.error.unwrap().code, "request_too_large");
+    }
+
+    #[test]
+    fn connect_request_uses_camel_case_variant_fields() {
+        let request = IpcRequest {
+            protocol_version: IPC_PROTOCOL_VERSION,
+            request_id: "test-002".to_owned(),
+            command: IpcCommand::Connect {
+                game_id: "valorant".to_owned(),
+                region_id: "frankfurt".to_owned(),
+                routing_mode: "smart".to_owned(),
+            },
+        };
+        let encoded = serde_json::to_vec(&request).unwrap();
+        let text = String::from_utf8(encoded.clone()).unwrap();
+        assert!(text.contains("\\"gameId\\":\\"valorant\\""));
+        assert!(text.contains("\\"regionId\\":\\"frankfurt\\""));
+        assert!(text.contains("\\"routingMode\\":\\"smart\\""));
+        let decoded: IpcRequest = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.request_id, "test-002");
+        assert!(matches!(decoded.command, IpcCommand::Connect { game_id, .. } if game_id == "valorant"));
     }
 
     #[test]

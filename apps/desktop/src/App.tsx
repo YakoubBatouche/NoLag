@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
   Activity, AlertTriangle, Check, ChevronDown, CircleHelp, Gamepad2, Gauge,
@@ -7,6 +7,8 @@ import {
 } from "lucide-react";
 import { useNoLagStore, selectedGameDetails } from "./store/useNoLagStore";
 import type { GameId } from "./types";
+import { isNativeApp, sendServiceCommand } from "./service/serviceBridge";
+import type { ServiceStatus } from "./service/serviceBridge";
 
 const nav = [
   { id: "games", label: "Games", icon: Gamepad2 },
@@ -23,12 +25,34 @@ function App() {
     selectGame, setRegion, setRouteMode, setPage, setLanguage, toggleTheme, connect, disconnect, retest
   } = useNoLagStore();
   const game = selectedGameDetails(selectedGame);
+  const nativeApp = isNativeApp();
   const [notice, setNotice] = useState("Mock mode is active. All route values are simulated.");
   const [testing, setTesting] = useState(false);
+  const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null);
+
+  useEffect(() => {
+    if (!nativeApp) return;
+    let active = true;
+    void sendServiceCommand({ type: "get_status" })
+      .then((response) => {
+        if (active) {
+          setServiceStatus(response.status);
+          setNotice(response.status.message);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) setNotice(`NoLag service is not reachable: ${String(error)}`);
+      });
+    return () => { active = false; };
+  }, [nativeApp]);
 
   const bestRoute = useMemo(() => routes.filter((r) => r.kind === "relay").sort((a, b) => b.score - a.score)[0], [routes]);
 
   const runRetest = () => {
+    if (nativeApp) {
+      setNotice("Live route probing is not connected to the Windows capture backend yet. No synthetic values were changed.");
+      return;
+    }
     setTesting(true);
     window.setTimeout(() => {
       retest();
@@ -36,6 +60,43 @@ function App() {
       setNotice("Simulated route test completed. No real network traffic was measured.");
     }, 650);
   };
+  const handleConnect = async () => {
+    if (!nativeApp) {
+      connect();
+      return;
+    }
+    try {
+      const result = await sendServiceCommand({
+        type: "connect",
+        gameId: selectedGame,
+        regionId: selectedRegion.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+        routingMode: routeMode === "single-best"
+          ? "single_best"
+          : routeMode === "always-multipath"
+            ? "always_multipath"
+            : routeMode
+      });
+      setServiceStatus(result.status);
+      setNotice(result.error?.message ?? result.status.message);
+    } catch (error) {
+      setNotice(`Could not communicate with the NoLag service: ${String(error)}`);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    if (!nativeApp) {
+      disconnect();
+      return;
+    }
+    try {
+      const result = await sendServiceCommand({ type: "disconnect" });
+      setServiceStatus(result.status);
+      setNotice(result.error?.message ?? result.status.message);
+    } catch (error) {
+      setNotice(`Could not communicate with the NoLag service: ${String(error)}`);
+    }
+  };
+
 
   return (
     <div className={`app-shell ${theme}`} dir={language === "ar" ? "rtl" : "ltr"}>
@@ -45,7 +106,7 @@ function App() {
       </header>
       <div className="workspace">
         <aside className="sidebar">
-          <div className="mode-card"><div className="mode-icon"><Radio size={16} /></div><div><strong>Simulation mode</strong><span>Driver not installed</span></div><span className="live-dot" /></div>
+          <div className="mode-card"><div className="mode-icon"><Radio size={16} /></div><div><strong>{nativeApp ? "Windows service" : "Simulation mode"}</strong><span>{nativeApp ? (serviceStatus?.captureAvailable ? "Capture available" : "Capture unavailable") : "Driver not installed"}</span></div><span className="live-dot" /></div>
           <div className="nav-label">WORKSPACE</div>
           <nav>
             {nav.map(({ id, label, icon: Icon }) => (
@@ -55,7 +116,7 @@ function App() {
             ))}
           </nav>
           <div className="sidebar-bottom">
-            <div className="connection-summary"><span className="summary-icon"><Wifi size={15} /></span><div><strong>{connected ? "Session simulated" : "Not connected"}</strong><small>{connected ? "VALORANT · Frankfurt" : "Ready for demo"}</small></div></div>
+            <div className="connection-summary"><span className="summary-icon"><Wifi size={15} /></span><div><strong>{nativeApp ? (serviceStatus?.trafficRedirected ? "Traffic routed" : "No active capture") : (connected ? "Session simulated" : "Not connected")}</strong><small>{nativeApp ? (serviceStatus?.message ?? "Checking service status") : (connected ? "VALORANT · Frankfurt" : "Ready for demo")}</small></div></div>
             <div className="profile-row"><div className="avatar">N</div><div><strong>Local demo</strong><small>Free plan · Mock</small></div><ChevronDown size={15} /></div>
           </div>
         </aside>
@@ -103,14 +164,14 @@ function App() {
           {page === "settings" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PREFERENCES</div><h1>Settings</h1><p>Configure how NoLag behaves.</p></div></div><div className="settings-panel"><div className="setting-row"><div><strong>Language</strong><small>Choose the application language.</small></div><select value={language} onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "ar")}><option value="en">English</option><option value="fr">Français</option><option value="ar">العربية</option></select></div><div className="setting-row"><div><strong>Appearance</strong><small>Switch between dark and light themes.</small></div><button className="subtle-button" onClick={toggleTheme}>{theme === "dark" ? <Sun size={15}/> : <Moon size={15}/>} {theme === "dark" ? "Light theme" : "Dark theme"}</button></div><div className="setting-row"><div><strong>Capture backend</strong><small>Driver selection will be available after the service milestone.</small></div><span className="status-tag">Unavailable</span></div><div className="setting-row"><div><strong>Telemetry</strong><small>Optional anonymous aggregate diagnostics. Off by default.</small></div><span className="status-tag">Off</span></div></div></section>}
           {page === "account" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PROFILE & LICENSE</div><h1>Account</h1><p>Manage your NoLag plan and license.</p></div></div><div className="account-card"><div className="account-avatar"><UserRound size={24}/></div><div><h2>Local demo account</h2><p>No account connected · Authentication is planned for the coordinator milestone.</p></div><span className="status-tag">Free · Mock</span></div></section>}
 
-          <footer className="page-footer"><span><span className="footer-dot" /> Mock environment · no traffic is being redirected</span><span>NO LAG FOUNDATION · 0.1.0</span></footer>
+          <footer className="page-footer"><span><span className="footer-dot" /> {nativeApp ? (serviceStatus?.trafficRedirected ? "Windows service · capture active" : "Windows service · no traffic is being redirected") : "Mock environment · no traffic is being redirected"}</span><span>NO LAG FOUNDATION · 0.1.0</span></footer>
         </main>
       </div>
       <div className="toast" role="status">{notice}</div>
       <div className="bottom-connect">
         <div className="connect-game"><div className="mini-game-icon">{game.name.slice(0,1)}</div><div><strong>{game.name}</strong><small>{connected ? "Mock session running" : "Ready to optimize"}</small></div><ChevronDown size={14}/></div>
         <div className="connect-controls"><label>Region <select value={selectedRegion} onChange={(e) => setRegion(e.target.value)}><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></select></label><label>Mode <select value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">Auto / Smart</option><option value="single-best">Single best</option><option value="always-multipath">Always multipath</option><option value="manual">Manual</option></select></label></div>
-        <div className="connect-actions"><button className="subtle-button retest" onClick={runRetest} disabled={testing}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : "Re-test"}</button><button className={`connect-button ${connected ? "disconnect" : ""}`} onClick={connected ? disconnect : connect}><Power size={16}/>{connected ? "Disconnect" : "Connect"}</button></div>
+        <div className="connect-actions"><button className="subtle-button retest" onClick={runRetest} disabled={testing}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : "Re-test"}</button><button className={`connect-button ${connected ? "disconnect" : ""}`} onClick={connected ? handleDisconnect : handleConnect}><Power size={16}/>{connected ? "Disconnect" : "Connect"}</button></div>
       </div>
     </div>
   );

@@ -26,6 +26,9 @@ function App() {
   } = useNoLagStore();
   const game = selectedGameDetails(selectedGame);
   const nativeApp = isNativeApp();
+  const sessionConnected = nativeApp
+    ? Boolean(serviceStatus?.trafficRedirected)
+    : connected;
   const [notice, setNotice] = useState("Mock mode is active. All route values are simulated.");
   const [testing, setTesting] = useState(false);
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null);
@@ -102,6 +105,7 @@ function App() {
             : routeMode
       });
       setServiceStatus(result.status);
+      if (result.ok && result.status.trafficRedirected) setPage("live");
       setNotice(result.error?.message ?? result.status.message);
     } catch (error) {
       setNotice(`Could not communicate with the NoLag service: ${String(error)}`);
@@ -136,12 +140,12 @@ function App() {
           <nav>
             {nav.map(({ id, label, icon: Icon }) => (
               <button key={id} className={`nav-item ${page === id ? "selected" : ""}`} onClick={() => setPage(id)}>
-                <Icon size={17} strokeWidth={1.8} /><span>{label}</span>{id === "live" && connected && <i className="nav-live" />}
+                <Icon size={17} strokeWidth={1.8} /><span>{label}</span>{id === "live" && sessionConnected && <i className="nav-live" />}
               </button>
             ))}
           </nav>
           <div className="sidebar-bottom">
-            <div className="connection-summary"><span className="summary-icon"><Wifi size={15} /></span><div><strong>{nativeApp ? (serviceStatus?.trafficRedirected ? "Traffic routed" : "No active capture") : (connected ? "Session simulated" : "Not connected")}</strong><small>{nativeApp ? (serviceStatus?.flowObserverMessage ?? serviceStatus?.message ?? "Checking service status") : (connected ? "VALORANT · Frankfurt" : "Ready for demo")}</small></div></div>
+            <div className="connection-summary"><span className="summary-icon"><Wifi size={15} /></span><div><strong>{nativeApp ? (sessionConnected ? "Traffic routed" : "No active capture") : (sessionConnected ? "Session simulated" : "Not connected")}</strong><small>{nativeApp ? (serviceStatus?.flowObserverMessage ?? serviceStatus?.message ?? "Checking service status") : (connected ? "VALORANT · Frankfurt" : "Ready for demo")}</small></div></div>
             <div className="profile-row"><div className="avatar">N</div><div><strong>Local demo</strong><small>Free plan · Mock</small></div><ChevronDown size={15} /></div>
           </div>
         </aside>
@@ -150,7 +154,7 @@ function App() {
           <div className="topline">
             <div className="breadcrumbs">NoLag <span>/</span> {nav.find((n) => n.id === page)?.label}</div>
             <div className="top-actions">
-              <span className="mock-pill"><span /> MOCK DATA</span>
+              <span className="mock-pill"><span /> {nativeApp ? "NATIVE SERVICE" : "MOCK DATA"}</span>
               <button className="icon-button" title="Toggle theme" onClick={toggleTheme}>{theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}</button>
               <select aria-label="Language" value={language} onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "ar")}><option value="en">EN</option><option value="fr">FR</option><option value="ar">AR</option></select>
             </div>
@@ -179,11 +183,11 @@ function App() {
           </section>}
 
           {(page === "live" || page === "games") && page === "live" && <section className="page">
-            <div className="page-heading"><div><div className="eyebrow">SESSION MONITOR</div><h1>Live performance</h1><p>{game.name} · {selectedRegion} · simulated session</p></div><span className={`connection-pill ${connected ? "on" : ""}`}><i />{connected ? "Connected (mock)" : "Disconnected"}</span></div>
-            <div className="live-hero"><div><span className="eyebrow">ESTIMATED ROUTE PING</span><div className="hero-ping">{connected ? "39" : "--"}<small>ms</small></div><p>{connected ? "Simulated optimized route" : "Connect to start the mock session"}</p></div><div className="live-comparison"><div><span>NoLag (simulated)</span><strong>{nativeApp ? "—" : "39 ms"}</strong></div><div><span>Direct baseline</span><strong>{nativeApp ? "—" : "87 ms"}</strong></div><div><span>Difference</span><strong className="positive">{nativeApp ? "—" : "−48 ms"}</strong></div></div></div>
-            <div className="section-heading"><div><h2>Active paths</h2><p>Path status is simulated, not measured.</p></div></div>
-            <div className="path-list">{routes.filter((r) => r.kind === "direct" || r.kind === "relay").map((r) => <div className="path-row" key={r.id}><span className={`path-status ${connected && r.id === "frankfurt" ? "active" : ""}`} /><strong>{r.label}</strong><span>{r.pingMs} ms</span><span>{r.lossPercent}% loss</span><span className="path-state">{connected && r.id === "frankfurt" ? "Active path" : r.kind === "direct" ? "Baseline" : "Standby"}</span></div>)}</div>
-            <div className="callout"><AlertTriangle size={18}/><div><strong>Demo data only</strong><p>These values are generated locally to preview the experience. They are not evidence of an actual latency improvement.</p></div></div>
+            <div className="page-heading"><div><div className="eyebrow">SESSION MONITOR</div><h1>Live performance</h1><p>{game.name} · {selectedRegion} · {nativeApp ? (sessionConnected ? "Windows service session" : "No active relay session") : "simulated session"}</p></div><span className={`connection-pill ${sessionConnected ? "on" : ""}`}><i />{sessionConnected ? (nativeApp ? "Connected" : "Connected (mock)") : "Disconnected"}</span></div>
+            <div className="live-hero"><div><span className="eyebrow">ESTIMATED ROUTE PING</span><div className="hero-ping">{nativeApp ? "—" : sessionConnected ? "39" : "--"}<small>ms</small></div><p>{nativeApp ? (sessionConnected ? "Live path measurements are not exposed yet." : "Connect after relay provisioning is available.") : sessionConnected ? "Simulated optimized route" : "Connect to start the mock session"}</p></div>{!nativeApp && <div className="live-comparison"><div><span>NoLag (simulated)</span><strong>39 ms</strong></div><div><span>Direct baseline</span><strong>87 ms</strong></div><div><span>Difference</span><strong className="positive">−48 ms</strong></div></div>}</div>
+            <div className="section-heading"><div><h2>{nativeApp ? "Route measurements" : "Active paths"}</h2><p>{nativeApp ? "Live telemetry is not available in this service build." : "Path status is simulated, not measured."}</p></div></div>
+            {nativeApp ? <div className="empty-panel"><Network size={28}/><h2>No live route measurements</h2><p>{sessionConnected ? "The service reports an active capture session, but path metrics are not yet exposed to the desktop interface." : "No optimized session is active. The Windows service currently requires a provisioned relay session and an installed capture backend."}</p></div> : <div className="path-list">{routes.filter((r) => r.kind === "direct" || r.kind === "relay").map((r) => <div className="path-row" key={r.id}><span className={`path-status ${sessionConnected && r.id === "frankfurt" ? "active" : ""}`} /><strong>{r.label}</strong><span>{r.pingMs} ms</span><span>{r.lossPercent}% loss</span><span className="path-state">{sessionConnected && r.id === "frankfurt" ? "Active path" : r.kind === "direct" ? "Baseline" : "Standby"}</span></div>)}</div>}
+            {!nativeApp && <div className="callout"><AlertTriangle size={18}/><div><strong>Demo data only</strong><p>These values are generated locally to preview the experience. They are not evidence of an actual latency improvement.</p></div></div>}
           </section>}
 
           {page === "night-report" && <section className="page"><div className="page-heading"><div><div className="eyebrow">HISTORICAL ANALYSIS</div><h1>Night report</h1><p>Understand how your connection behaves during peak hours.</p></div></div><div className="empty-panel"><Clock3 size={28}/><h2>No real sessions yet</h2><p>Once local measurement history is implemented, this page will compare Direct and NoLag by hour and day. Mock sessions are not saved as real measurements.</p></div></section>}
@@ -196,9 +200,9 @@ function App() {
       </div>
       <div className="toast" role="status">{notice}</div>
       <div className="bottom-connect">
-        <div className="connect-game"><div className="mini-game-icon">{game.name.slice(0,1)}</div><div><strong>{game.name}</strong><small>{connected ? "Mock session running" : "Ready to optimize"}</small></div><ChevronDown size={14}/></div>
+        <div className="connect-game"><div className="mini-game-icon">{game.name.slice(0,1)}</div><div><strong>{game.name}</strong><small>{nativeApp ? (sessionConnected ? "Windows session active" : "No active relay session") : (sessionConnected ? "Mock session running" : "Ready to optimize")}</small></div><ChevronDown size={14}/></div>
         <div className="connect-controls"><label>Region <select value={selectedRegion} onChange={(e) => setRegion(e.target.value)}><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></select></label><label>Mode <select value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">Auto / Smart</option><option value="single-best">Single best</option><option value="always-multipath">Always multipath</option><option value="manual">Manual</option></select></label></div>
-        <div className="connect-actions"><button className="subtle-button retest" onClick={runRetest} disabled={testing}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : "Re-test"}</button><button className={`connect-button ${connected ? "disconnect" : ""}`} onClick={connected ? handleDisconnect : handleConnect}><Power size={16}/>{connected ? "Disconnect" : "Connect"}</button></div>
+        <div className="connect-actions"><button className="subtle-button retest" onClick={runRetest} disabled={testing}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : "Re-test"}</button><button className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{sessionConnected ? "Disconnect" : "Connect"}</button></div>
       </div>
     </div>
   );

@@ -4,7 +4,6 @@ members = [
   "crates/nolag-proto",
   "crates/nolag-core",
   "crates/nolag-crypto",
-  "crates/nolag-crypto",
   "crates/nolag-relay",
 ]
 

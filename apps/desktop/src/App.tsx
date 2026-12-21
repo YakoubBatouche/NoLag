@@ -7,8 +7,8 @@ import {
 } from "lucide-react";
 import { useNoLagStore, selectedGameDetails } from "./store/useNoLagStore";
 import type { GameId } from "./types";
-import { isNativeApp, sendServiceCommand } from "./service/serviceBridge";
-import type { ServiceStatus } from "./service/serviceBridge";
+import { discoverGames, isNativeApp, sendServiceCommand } from "./service/serviceBridge";
+import type { DetectedGame, ServiceStatus } from "./service/serviceBridge";
 
 const nav = [
   { id: "games", label: "Games", icon: Gamepad2 },
@@ -29,6 +29,7 @@ function App() {
   const [notice, setNotice] = useState("Mock mode is active. All route values are simulated.");
   const [testing, setTesting] = useState(false);
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null);
+  const [detectedGames, setDetectedGames] = useState<DetectedGame[]>([]);
 
   useEffect(() => {
     if (!nativeApp) return;
@@ -42,6 +43,11 @@ function App() {
       })
       .catch((error: unknown) => {
         if (active) setNotice(`NoLag service is not reachable: ${String(error)}`);
+      });
+    void discoverGames()
+      .then((games) => { if (active) setDetectedGames(games); })
+      .catch((error: unknown) => {
+        if (active) setNotice(`Windows game discovery is unavailable: ${String(error)}`);
       });
     return () => { active = false; };
   }, [nativeApp]);
@@ -60,6 +66,25 @@ function App() {
       setNotice("Simulated route test completed. No real network traffic was measured.");
     }, 650);
   };
+  const handleScanGames = async () => {
+    if (!nativeApp) {
+      setNotice("Game detection is simulated in this browser preview.");
+      return;
+    }
+    try {
+      const games = await discoverGames();
+      setDetectedGames(games);
+      if (games.length === 0) {
+        setNotice("No supported game process is currently running. Start a game, then scan again.");
+      } else {
+        const labels = games.map((item) => `${item.displayName} · ${item.udpEndpoints.length} local UDP endpoints`);
+        setNotice(`Detected running game process: ${labels.join("; ")}. These endpoints are local-only; remote game servers are not inferred.`);
+      }
+    } catch (error) {
+      setNotice(`Windows game discovery failed: ${String(error)}`);
+    }
+  };
+
   const handleConnect = async () => {
     if (!nativeApp) {
       connect();
@@ -132,28 +157,30 @@ function App() {
           </div>
 
           {page === "games" && <section className="page">
-            <div className="page-heading"><div><div className="eyebrow">YOUR LIBRARY</div><h1>Choose your game</h1><p>Optimize the route for the game you’re playing.</p></div><button className="subtle-button" onClick={() => setNotice("Game detection is simulated in this milestone.")}><RefreshCw size={15} /> Scan games</button></div>
+            <div className="page-heading"><div><div className="eyebrow">YOUR LIBRARY</div><h1>Choose your game</h1><p>Optimize the route for the game you’re playing.</p></div><button className="subtle-button" onClick={handleScanGames}><RefreshCw size={15} /> Scan games</button></div>
             <div className="game-grid">
               {(["league-of-legends", "valorant", "counter-strike-2"] as GameId[]).map((id, index) => {
                 const item = selectedGameDetails(id);
+                const detected = detectedGames.find((entry) => entry.gameId === id);
+                const isPresent = nativeApp ? Boolean(detected) : item.installed;
                 return <button key={id} className={`game-card ${selectedGame === id ? "active" : ""}`} onClick={() => selectGame(id)} style={{ "--game-accent": item.accent } as CSSProperties}>
                   <div className={`game-art art-${index}`}><div className="art-orbit" /><div className="art-symbol">{index === 0 ? "L" : index === 1 ? "V" : "2"}</div><span className="art-grid" /></div>
-                  <div className="game-info"><div className="game-title-row"><h3>{item.name}</h3>{item.installed ? <span className="status-tag installed"><Check size={11} /> Installed</span> : <span className="status-tag">Not detected</span>}</div><p>{item.subtitle}</p><div className="game-meta"><span>{item.lastRegion}</span><span>{item.lastResult}</span></div></div>
+                  <div className="game-info"><div className="game-title-row"><h3>{item.name}</h3>{isPresent ? <span className="status-tag installed"><Check size={11} /> {nativeApp ? "Running" : "Installed"}</span> : <span className="status-tag">{nativeApp ? "Not running" : "Not detected"}</span>}</div><p>{item.subtitle}</p><div className="game-meta"><span>{nativeApp ? (detected ? detected.processName : "Process not running") : item.lastRegion}</span><span>{nativeApp ? (detected ? `${detected.udpEndpoints.length} local UDP endpoints` : "Live scan required") : item.lastResult}</span></div></div>
                 </button>;
               })}
             </div>
-            <div className="section-heading"><div><h2>Route overview</h2><p>Example measurements for {game.name}</p></div><span className="simulated-note">SIMULATED DATA</span></div>
+            <div className="section-heading"><div><h2>Route overview</h2><p>Example measurements for {game.name}</p></div><span className="simulated-note">{nativeApp ? "ROUTE METRICS NOT CONNECTED" : "SIMULATED DATA"}</span></div>
             <div className="overview-grid">
-              <Metric icon={<Gauge size={17}/>} label="Best estimated ping" value={`${bestRoute?.pingMs ?? 0} ms`} tone="green" caption="Relay estimate · mock" />
-              <Metric icon={<Activity size={17}/>} label="Jitter" value={`${bestRoute?.jitterMs ?? 0} ms`} tone="blue" caption="Variation in latency" />
-              <Metric icon={<Network size={17}/>} label="Packet loss" value={`${bestRoute?.lossPercent ?? 0}%`} tone="green" caption="Simulated packet loss" />
+              <Metric icon={<Gauge size={17}/>} label="Best estimated ping" value={nativeApp ? "—" : `${bestRoute?.pingMs ?? 0} ms`} tone="green" caption={nativeApp ? "Waiting for live relay metrics" : "Relay estimate · mock"} />
+              <Metric icon={<Activity size={17}/>} label="Jitter" value={nativeApp ? "—" : `${bestRoute?.jitterMs ?? 0} ms`} tone="blue" caption={nativeApp ? "Waiting for live path probes" : "Variation in latency"} />
+              <Metric icon={<Network size={17}/>} label="Packet loss" value={nativeApp ? "—" : `${bestRoute?.lossPercent ?? 0}%`} tone="green" caption={nativeApp ? "No live packets measured" : "Simulated packet loss"} />
             </div>
             <div className="callout"><ShieldCheck size={18}/><div><strong>Built to keep your other apps untouched</strong><p>NoLag is designed to redirect only the selected game’s UDP traffic. This demo does not modify your network.</p></div></div>
           </section>}
 
           {(page === "live" || page === "games") && page === "live" && <section className="page">
             <div className="page-heading"><div><div className="eyebrow">SESSION MONITOR</div><h1>Live performance</h1><p>{game.name} · {selectedRegion} · simulated session</p></div><span className={`connection-pill ${connected ? "on" : ""}`}><i />{connected ? "Connected (mock)" : "Disconnected"}</span></div>
-            <div className="live-hero"><div><span className="eyebrow">ESTIMATED ROUTE PING</span><div className="hero-ping">{connected ? "39" : "--"}<small>ms</small></div><p>{connected ? "Simulated optimized route" : "Connect to start the mock session"}</p></div><div className="live-comparison"><div><span>NoLag (simulated)</span><strong>39 ms</strong></div><div><span>Direct baseline</span><strong>87 ms</strong></div><div><span>Difference</span><strong className="positive">−48 ms</strong></div></div></div>
+            <div className="live-hero"><div><span className="eyebrow">ESTIMATED ROUTE PING</span><div className="hero-ping">{connected ? "39" : "--"}<small>ms</small></div><p>{connected ? "Simulated optimized route" : "Connect to start the mock session"}</p></div><div className="live-comparison"><div><span>NoLag (simulated)</span><strong>{nativeApp ? "—" : "39 ms"}</strong></div><div><span>Direct baseline</span><strong>{nativeApp ? "—" : "87 ms"}</strong></div><div><span>Difference</span><strong className="positive">{nativeApp ? "—" : "−48 ms"}</strong></div></div></div>
             <div className="section-heading"><div><h2>Active paths</h2><p>Path status is simulated, not measured.</p></div></div>
             <div className="path-list">{routes.filter((r) => r.kind === "direct" || r.kind === "relay").map((r) => <div className="path-row" key={r.id}><span className={`path-status ${connected && r.id === "frankfurt" ? "active" : ""}`} /><strong>{r.label}</strong><span>{r.pingMs} ms</span><span>{r.lossPercent}% loss</span><span className="path-state">{connected && r.id === "frankfurt" ? "Active path" : r.kind === "direct" ? "Baseline" : "Standby"}</span></div>)}</div>
             <div className="callout"><AlertTriangle size={18}/><div><strong>Demo data only</strong><p>These values are generated locally to preview the experience. They are not evidence of an actual latency improvement.</p></div></div>

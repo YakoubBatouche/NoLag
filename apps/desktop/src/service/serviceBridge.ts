@@ -9,6 +9,21 @@ export type ServiceCommand =
   | { type: "connect"; gameId: string; regionId: string; routingMode: RoutingMode }
   | { type: "probe"; gameId: string };
 
+export interface UdpEndpoint {
+  localAddress: string;
+  localPort: number;
+  addressFamily: string;
+  ownerPid: number;
+}
+
+export interface DetectedGame {
+  gameId: string;
+  displayName: string;
+  processName: string;
+  processId: number;
+  udpEndpoints: UdpEndpoint[];
+}
+
 export interface ServiceStatus {
   serviceVersion: string;
   serviceState: string;
@@ -51,4 +66,11 @@ export async function sendServiceCommand(command: ServiceCommand): Promise<Servi
       command
     }
   });
+}
+
+export async function discoverGames(): Promise<DetectedGame[]> {
+  if (!isTauri()) {
+    throw new Error("Live process discovery is only available in the native Windows app.");
+  }
+  return invoke<DetectedGame[]>("discover_games");
 }

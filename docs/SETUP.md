@@ -50,3 +50,12 @@ sc.exe delete NoLagNetworkService
 ```
 
 The SCM registration above is a development procedure, not a signed product installer. The service currently returns `capture_backend_unavailable` for Connect and never changes routes or diverts traffic. Do not test it as a working game optimizer yet.
+
+
+## Native Windows game discovery
+
+The native desktop's **Scan games** action asks the service to snapshot supported running game processes and their local UDP endpoints. Process names are matched against the supported game profiles. The service reads process metadata and UDP owner-PID tables only; it does not open game process handles or read game memory.
+
+The Windows UDP table provides local address/port ownership. It does not give NoLag the remote server IP, so the UI reports only local endpoint counts and does not invent remote regions or game-server destinations. A game can show no UDP endpoints if it has not bound a UDP socket yet; start a match and scan again.
+
+This is passive discovery, not packet capture. Connect remains blocked until a signed capture backend and a tested rollback path are implemented.

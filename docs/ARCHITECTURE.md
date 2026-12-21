@@ -73,7 +73,7 @@ The product must display direct-path baselines beside optimized measurements. Se
 
 The service runtime is in `crates/nolag-service`. It supports a dedicated SCM entry point, Stop/Shutdown handling, and local named-pipe server instances. The pipe uses byte mode, rejects remote clients, caps concurrent connections, enforces a 16 KiB line limit and applies a protected DACL granting access to SYSTEM and the SID written by the elevated installer. The shared JSON contract has protocol-version and request-ID validation plus tests.
 
-The service intentionally refuses Connect until a capture backend is installed. WinDivert and Wintun integration, flow discovery, reinjection, crash watchdog, and verified under-one-second network restoration are still outstanding.
+The Windows service starts a receive-only WinDivert FLOW observer when the externally staged DLL and kernel driver pass the pinned hash and Authenticode checks. Connect validates the signed session provision, authenticates to the relay, waits for a selected game's UDP flow, and starts the exact-flow WinDivert NETWORK bridge. The service watchdog monitors the FLOW observer and both NETWORK workers; when it detects a stopped worker, it tears down the NETWORK handle so queued captured packets can return to the normal Windows route. This is an implemented recovery path, not a verified latency guarantee: physical Windows packet capture/reinjection, driver-crash behaviour, restoration timing, uninstall/reboot recovery and anti-cheat compatibility still require acceptance testing. A Wintun backend is not implemented.
 
 
 ## Network-layer tunnel bridge (Windows, explicit opt-in API)

@@ -1,0 +1,312 @@
+//! Provisioned relay-session validation and Windows connection orchestration.
+//!
+//! This is the seam between the coordinator and the packet-capture service. A trusted
+//! coordinator response is converted into a ProvisionedConnection. This module validates
+//! endpoint/path selection, authenticates UDP paths, performs initial route selection,
+//! waits for selected-game flow metadata, then starts WinDivert NETWORK capture.
+
+use nolag_proto::RouteMode;
+use std::collections::HashSet;
+use std::net::{IpAddr, SocketAddr};
+use thiserror::Error;
+use zeroize::Zeroize;
+
+pub const MAX_PROVISIONED_PATHS: usize = 3;
+
+pub struct ProvisionedConnection {
+    pub game_id: String,
+    pub region_id: String,
+    pub relay_addr: SocketAddr,
+    pub session_id: u64,
+    pub psk: [u8; 32],
+    pub local_binds: Vec<SocketAddr>,
+    pub routing_mode: RouteMode,
+    pub manual_path_id: Option<u8>,
+}
+
+impl ProvisionedConnection {
+    pub fn validate(&self) -> Result<(), ConnectionError> {
+        if !matches!(self.game_id.as_str(), "league-of-legends" | "valorant" | "counter-strike-2") {
+            return Err(ConnectionError::InvalidProvision("unsupported game ID"));
+        }
+        if !valid_slug(&self.region_id) {
+            return Err(ConnectionError::InvalidProvision("invalid region ID"));
+        }
+        if self.relay_addr.port() == 0 || self.relay_addr.ip().is_unspecified() {
+            return Err(ConnectionError::InvalidProvision("relay endpoint must have a concrete IP and non-zero port"));
+        }
+        if self.session_id == 0 || self.psk.iter().all(|byte| *byte == 0) {
+            return Err(ConnectionError::InvalidProvision("relay session ID and 32-byte PSK must be provisioned"));
+        }
+        if self.local_binds.is_empty() || self.local_binds.len() > MAX_PROVISIONED_PATHS {
+            return Err(ConnectionError::InvalidProvision("one to three local interface addresses are required"));
+        }
+
+        let mut addresses = HashSet::<IpAddr>::new();
+        for bind in &self.local_binds {
+            if bind.port() != 0 {
+                return Err(ConnectionError::InvalidProvision("local UDP binds must use port zero"));
+            }
+            if bind.ip().is_multicast() || !addresses.insert(bind.ip()) {
+                return Err(ConnectionError::InvalidProvision("local interface addresses must be unique and non-multicast"));
+            }
+        }
+        if self.local_binds.len() > 1 && self.local_binds.iter().any(|bind| bind.ip().is_unspecified()) {
+            return Err(ConnectionError::InvalidProvision("multipath requires a concrete local IP for each interface"));
+        }
+
+        match self.routing_mode {
+            RouteMode::Manual => {
+                let Some(path_id) = self.manual_path_id else {
+                    return Err(ConnectionError::InvalidProvision("manual routing requires a selected path ID"));
+                };
+                if path_id as usize >= self.local_binds.len() {
+                    return Err(ConnectionError::InvalidProvision("manual path ID is not present in the provisioned interface list"));
+                }
+            }
+            _ if self.manual_path_id.is_some() => {
+                return Err(ConnectionError::InvalidProvision("manual path ID is only valid in manual routing mode"));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ProvisionedConnection {
+    fn drop(&mut self) {
+        self.psk.zeroize();
+    }
+}
+
+fn valid_slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && !value.contains("--")
+}
+
+#[derive(Debug, Error)]
+pub enum ConnectionError {
+    #[error("the relay provision is invalid: {0}")]
+    InvalidProvision(&'static str),
+    #[error("the authenticated relay path could not be created: {0}")]
+    Tunnel(#[from] nolag_core::TunnelClientError),
+    #[error("initial route selection failed: {0}")]
+    Selector(#[from] nolag_core::SelectorError),
+    #[error("selected game flow metadata is unavailable: {0}")]
+    Registry(String),
+    #[error("timed out waiting for the selected game to establish a UDP flow")]
+    GameFlowTimeout,
+    #[error("the Windows packet bridge could not be started: {0}")]
+    Bridge(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provision() -> ProvisionedConnection {
+        ProvisionedConnection {
+            game_id: "valorant".to_owned(),
+            region_id: "frankfurt".to_owned(),
+            relay_addr: "203.0.113.10:4434".parse().unwrap(),
+            session_id: 42,
+            psk: [0x4a; 32],
+            local_binds: vec!["192.0.2.10:0".parse().unwrap()],
+            routing_mode: RouteMode::SingleBest,
+            manual_path_id: None,
+        }
+    }
+
+    #[test]
+    fn accepts_a_valid_single_path_session_provision() {
+        assert!(provision().validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_unknown_games_bad_region_ids_and_unprovisioned_secrets() {
+        let mut value = provision();
+        value.game_id = "some-launcher.exe".to_owned();
+        assert!(value.validate().is_err());
+
+        let mut value = provision();
+        value.region_id = "Frankfurt EU".to_owned();
+        assert!(value.validate().is_err());
+
+        let mut value = provision();
+        value.psk = [0; 32];
+        assert!(value.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_unspecified_multipath_interface_binds() {
+        let mut value = provision();
+        value.local_binds = vec![
+            "0.0.0.0:0".parse().unwrap(),
+            "192.0.2.11:0".parse().unwrap(),
+        ];
+        assert!(value.validate().is_err());
+
+        let mut value = provision();
+        value.local_binds = vec![
+            "192.0.2.10:0".parse().unwrap(),
+            "192.0.2.10:0".parse().unwrap(),
+        ];
+        assert!(value.validate().is_err());
+
+        let mut value = provision();
+        value.local_binds = vec![
+            "192.0.2.10:0".parse().unwrap(),
+            "198.51.100.10:0".parse().unwrap(),
+        ];
+        assert!(value.validate().is_ok());
+    }
+
+    #[test]
+    fn manual_mode_requires_a_valid_path_id() {
+        let mut value = provision();
+        value.routing_mode = RouteMode::Manual;
+        assert!(value.validate().is_err());
+        value.manual_path_id = Some(0);
+        assert!(value.validate().is_ok());
+        value.manual_path_id = Some(1);
+        assert!(value.validate().is_err());
+    }
+}
+
+#[cfg(windows)]
+pub mod windows {
+    use super::{ConnectionError, ProvisionedConnection};
+    use crate::windivert_observer::{WinDivertFlowObserver, WinDivertNetworkBridge};
+    use nolag_core::{PathSnapshot, RouteSelector, SelectorConfig, TunnelSession};
+    use std::sync::{Arc, RwLock};
+    use std::time::Duration;
+    use tokio::runtime::Handle;
+    use tokio::time::{sleep, timeout, Instant};
+
+    pub struct ActiveConnection {
+        pub game_id: String,
+        pub region_id: String,
+        pub primary_path_id: u8,
+        active_paths: Arc<RwLock<Vec<u8>>>,
+        bridge: Option<WinDivertNetworkBridge>,
+        session: Option<Arc<TunnelSession>>,
+    }
+
+    impl ActiveConnection {
+        pub fn active_path_ids(&self) -> Vec<u8> {
+            self.active_paths.read().map(|paths| paths.clone()).unwrap_or_default()
+        }
+
+        pub fn stop(&mut self) {
+            if let Some(mut bridge) = self.bridge.take() {
+                bridge.stop();
+            }
+            if let Ok(mut paths) = self.active_paths.write() {
+                paths.clear();
+            }
+            self.session.take();
+        }
+    }
+
+    impl Drop for ActiveConnection {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    /// Authenticate relay paths, select initial routes, wait for a selected-game flow,
+    /// and only then start the exact-tuple Network-layer bridge.
+    pub async fn connect(
+        observer: &WinDivertFlowObserver,
+        provision: ProvisionedConnection,
+        path_probe_timeout: Duration,
+        game_flow_timeout: Duration,
+    ) -> Result<ActiveConnection, ConnectionError> {
+        provision.validate()?;
+        observer
+            .select_game(&provision.game_id)
+            .map_err(|error| ConnectionError::Registry(error.to_string()))?;
+
+        let mut session = TunnelSession::connect(
+            provision.local_binds[0],
+            provision.relay_addr,
+            provision.session_id,
+            &provision.psk,
+            0,
+            path_probe_timeout,
+        )
+        .await?;
+
+        for (index, local_bind) in provision.local_binds.iter().copied().enumerate().skip(1) {
+            session.add_path(local_bind, index as u8, path_probe_timeout).await?;
+        }
+
+        let path_ids = session.path_ids();
+        let now = std::time::Instant::now();
+        let mut snapshots = Vec::<PathSnapshot>::with_capacity(path_ids.len());
+        for path_id in &path_ids {
+            snapshots.push(session.path_snapshot(*path_id, now, path_probe_timeout, 0.0)?);
+        }
+
+        let manual_path = provision.manual_path_id.map(|id| id.to_string());
+        let mut selector = RouteSelector::default();
+        let selection = selector.evaluate(
+            now,
+            provision.routing_mode,
+            manual_path.as_deref(),
+            &snapshots,
+            &SelectorConfig::default(),
+        )?;
+        let active_paths: Vec<u8> = selection
+            .active_paths
+            .iter()
+            .map(|id| id.parse::<u8>())
+            .collect::<Result<_, _>>()
+            .map_err(|_| ConnectionError::Registry("route selector returned an invalid path ID".to_owned()))?;
+        if active_paths.is_empty() {
+            return Err(ConnectionError::Registry("route selector did not choose an active relay path".to_owned()));
+        }
+
+        let registry = observer.packet_flow_registry();
+        timeout(game_flow_timeout, async {
+            loop {
+                let filter = registry
+                    .lock()
+                    .map_err(|_| ConnectionError::Registry("packet-flow registry lock is poisoned".to_owned()))?
+                    .network_filter()
+                    .map_err(|error| ConnectionError::Registry(error.to_string()))?;
+                if filter != "false" {
+                    break Ok::<(), ConnectionError>(());
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .map_err(|_| ConnectionError::GameFlowTimeout)??;
+
+        let session = Arc::new(session);
+        let active_paths = Arc::new(RwLock::new(active_paths));
+        let bridge = observer
+            .start_network_bridge(
+                session.clone(),
+                active_paths.clone(),
+                Handle::current(),
+            )
+            .map_err(|error| ConnectionError::Bridge(error.to_string()))?;
+
+        Ok(ActiveConnection {
+            game_id: provision.game_id.clone(),
+            region_id: provision.region_id.clone(),
+            primary_path_id: selection.primary.parse().map_err(|_| {
+                ConnectionError::Registry("route selector returned an invalid primary path ID".to_owned())
+            })?,
+            active_paths,
+            bridge: Some(bridge),
+            session: Some(session),
+        })
+    }
+}

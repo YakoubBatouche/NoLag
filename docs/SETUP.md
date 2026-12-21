@@ -18,7 +18,7 @@ Run `cargo test --workspace`, `pnpm --filter @nolag/desktop typecheck`, and `pnp
 
 ## Not part of this milestone
 
-Do not install a packet driver or alter Windows routes from this development checkout. The route selector, tunnel crypto/client primitives, inbound decoder, receive-only WinDivert FLOW observer and explicit NETWORK bridge are present in the repository. However, the product Connect command is not wired to the bridge, there is no coordinator provisioning flow, no bundled signed WinDivert package, and no installer/rollback acceptance test. Do not use sample profile discovery markers as production relay allowlists, and do not treat the current desktop UI as a working game optimizer.
+Do not install an unverified packet driver or alter Windows routes from this development checkout. The Windows service Connect/Disconnect path is now wired to the existing signed-session orchestrator and exact-flow WinDivert NETWORK bridge. It still cannot establish a product session until a verified WinDivert runtime is installed and protected registry values contain a valid coordinator-signed session provision. There is no coordinator API/client that obtains or refreshes that provision, no bundled signed WinDivert package, and no signed product installer or rollback acceptance test. Do not use sample profile discovery markers as production relay allowlists, and do not treat a successful compile as proof of working game routing.
 
 ## Route measurement (diagnostic UDP echo only)
 
@@ -49,8 +49,26 @@ sc.exe stop NoLagNetworkService
 sc.exe delete NoLagNetworkService
 ```
 
-The SCM registration above is a development procedure, not a signed product installer. The service currently returns `capture_backend_unavailable` for Connect and never changes routes or diverts traffic. Do not test it as a working game optimizer yet.
+The SCM registration above is a development procedure, not a signed product installer. Connect now validates the installed WinDivert runtime and a short-lived signed session provision, authenticates the relay tunnel, waits for a selected-game UDP flow, and starts the exact-flow bridge. Disconnect and SCM shutdown stop the active bridge. The service reads two additional protected registry values described below. The repository does not yet include a coordinator endpoint/client to create and refresh those values, a signed WinDivert package, or an installer.
 
+
+## Signed session values for a controlled Windows test
+
+After the service is installed, an elevated operator may place these values under `HKLM:\\SOFTWARE\\NoLag` (the same key used for the installer SID):
+
+- `CoordinatorPublicKey` — `REG_SZ`, exactly 64 hexadecimal characters containing the trusted Ed25519 public key.
+- `SignedSessionProvisionJson` — `REG_SZ`, the compact JSON response body of a valid `SignedSessionProvision` signed by the matching coordinator private key, with a short validity window and a relay endpoint/session key already provisioned on that relay.
+
+Example PowerShell once a coordinator has issued a provision file:
+
+```powershell
+$publicKey = Read-Host 'Trusted coordinator public key (64 hex characters)'
+$provisionJson = Get-Content -Raw -Path 'C:\\secure\\nolag-session-provision.json'
+Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\NoLag' -Name 'CoordinatorPublicKey' -Type String -Value $publicKey
+Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\NoLag' -Name 'SignedSessionProvisionJson' -Type String -Value $provisionJson
+```
+
+Keep the registry key writable only by SYSTEM and Administrators. Never put the coordinator private signing key in the desktop app, on the client PC, or in Git. A signed provision must match the selected game and region. The service currently binds one wildcard UDP socket; multiple adapters and multipath selection are not yet wired. This repository does not yet include the coordinator that issues the provision, so these values cannot be generated from the current app alone. Do not invent keys, reuse test PSKs, or treat the example relay policy as a production game allowlist.
 
 ## Native Windows game discovery
 

@@ -283,6 +283,10 @@ impl WinDivertFlowObserver {
                 .as_ref()
                 .map(|worker| !worker.is_finished())
                 .unwrap_or(false)
+            && self.process_refresher
+                .as_ref()
+                .map(|worker| !worker.is_finished())
+                .unwrap_or(false)
     }
 
     pub fn packet_flow_registry(&self) -> Arc<Mutex<PacketFlowRegistry>> {
@@ -533,6 +537,9 @@ fn receive_flow_events(
             Err(error) => eprintln!("NoLag ignored malformed WinDivert FLOW event: {error}"),
         }
     }
+    // A receive-worker exit is terminal for the observer. Stop the process refresher
+    // as well, including on unexpected native receive errors.
+    stop.store(true, Ordering::Release);
     // Publish the closed state before CloseHandle so Stop cannot race a stale handle.
     shared_handle.store(0, Ordering::Release);
     unsafe {

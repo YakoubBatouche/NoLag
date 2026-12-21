@@ -85,6 +85,12 @@ impl ServiceRuntime {
             "The Windows packet-capture backend is unavailable. No game traffic is being redirected.".to_owned()
         };
 
+        let flow_observer_message = if redirected {
+            "FLOW observation is active and the selected game's exact UDP flows are being handled by the NETWORK bridge.".to_owned()
+        } else {
+            self.observer_status.message.clone()
+        };
+
         ServiceStatus {
             service_version: crate::protocol::SERVICE_VERSION.to_owned(),
             service_state: if redirected { "connected" } else { "ready" }.to_owned(),
@@ -92,7 +98,7 @@ impl ServiceRuntime {
             capture_available,
             traffic_redirected: redirected,
             flow_observer_active: self.observer_status.active,
-            flow_observer_message: self.observer_status.message.clone(),
+            flow_observer_message,
             active_game_id: game_id,
             active_region_id: region_id,
             message,
@@ -118,9 +124,11 @@ impl ServiceRuntime {
         region_id: &str,
         routing_mode: &str,
     ) -> Result<(), (String, String)> {
-        let _connect_guard = self.connect_lock.lock().await;
+        // Subscribe before awaiting the connection lock. If Disconnect arrives
+        // while this request is queued behind another operation, it must not be lost.
         let mut cancellation = self.connect_cancel.subscribe();
         let _started_generation = *cancellation.borrow_and_update();
+        let _connect_guard = self.connect_lock.lock().await;
         if self.active_connection.lock().await.is_some() {
             return Err((
                 "already_connected".to_owned(),

@@ -419,15 +419,15 @@ impl WinDivertFlowObserver {
     }
 
     pub fn stop(&mut self) {
-        if self.stop.swap(true, Ordering::AcqRel) {
-            return;
-        }
+        let already_stopped = self.stop.swap(true, Ordering::AcqRel);
         let handle_value = self.handle.swap(0, Ordering::AcqRel);
-        let handle = handle_value as *mut c_void;
-        if handle_value != 0 {
+        if !already_stopped && handle_value != 0 {
+            let handle = handle_value as *mut c_void;
             // FLOW layer is SNIFF | RECV_ONLY; shutdown only stops future receive events.
             let _ = unsafe { (self.api.shutdown)(handle, WINDIVERT_SHUTDOWN_RECV) };
         }
+        // Always join both workers, even when the receive thread marked the observer
+        // stopped itself after a fatal native error. Dropping JoinHandles detaches them.
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

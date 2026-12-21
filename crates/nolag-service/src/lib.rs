@@ -7,6 +7,9 @@ pub mod packet_codec;
 pub mod packet_flow_registry;
 
 #[cfg(windows)]
+pub mod connection;
+
+#[cfg(windows)]
 pub mod windows_service;
 
 #[cfg(windows)]

@@ -6,6 +6,9 @@ license.workspace = true
 
 [dependencies]
 nolag-proto = { path = "../nolag-proto" }
+nolag-crypto = { path = "../nolag-crypto" }
+rand.workspace = true
+tokio.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 x25519-dalek.workspace = true

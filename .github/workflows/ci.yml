@@ -52,6 +52,27 @@ jobs:
       - run: pnpm install --no-frozen-lockfile
       - run: pnpm --filter @nolag/desktop build
       - run: cargo test --workspace
+      - name: Validate Windows packaging PowerShell syntax
+        shell: pwsh
+        run: |
+          $files = @(
+            'tools/provision/Import-NoLagProvision.ps1',
+            'tools/package/Prepare-WinDivert.ps1',
+            'tools/package/Build-NoLagWindows.ps1',
+            'apps/desktop/src-tauri/windows/Register-NoLagService.ps1',
+            'apps/desktop/src-tauri/windows/Remove-NoLagService.ps1'
+          )
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path $PWD $file), [ref]$tokens, [ref]$errors
+            ) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error ($file + ': ' + $_.Message) }
+              throw "PowerShell syntax validation failed for $file."
+            }
+          }
       - name: Compile the native Tauri Windows shell
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
 

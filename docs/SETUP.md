@@ -40,6 +40,14 @@ No driver binaries are committed to this repository. Use tools/package/Prepare-W
 
 See docs/IPC.md for the registry values and service contract. Use tools/provision/Import-NoLagProvision.ps1 from elevated PowerShell running as the same Windows user who will run NoLag; it protects the registry values containing the session PSK.
 
+## Build an internal Windows installer
+
+After preparing the verified WinDivert staging folder, build the per-machine NSIS installer from Windows x64 with:
+
+    .\tools\package\Build-NoLagWindows.ps1 -WinDivertStagingDirectory .\windivert-staging
+
+This compiles the NoLag Windows service and desktop app, embeds the pinned WinDivert files and upstream license/source, registers the service as LocalSystem during install, protects the machine registry configuration, and removes the service/configuration during uninstall. The installer is unsigned unless a publisher certificate is applied separately, so it is an internal test package only. See tools/package/README.md.
+
 ## Route measurement (diagnostic UDP echo only)
 
 The tool in tools/probe measures PC-to-VPS RTT only. It does not measure the VPS-to-game-server leg and does not reroute game traffic.

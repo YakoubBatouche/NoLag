@@ -9,3 +9,4 @@ src-tauri/target/
 .DS_Store
 __pycache__/
 *.py[cod]
+apps/desktop/src-tauri/windows/package-resources/

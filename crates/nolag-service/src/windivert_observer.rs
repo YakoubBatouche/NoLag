@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
 use thiserror::Error;
 use windows_sys::Win32::Foundation::{GetLastError, HWND};
@@ -40,6 +41,14 @@ const WINDIVERT_ADDRESS_SIZE: usize = 80;
 const WINDIVERT_ERROR_NO_DATA: u32 = 232;
 const WINDIVERT_ERROR_OPERATION_ABORTED: u32 = 995;
 const PROCESS_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+
+// Exact upstream WinDivert 2.2.2-A x64 file hashes. The DLL is unsigned upstream,
+// so its integrity is pinned by SHA-256; the kernel driver is both hash-pinned and
+// Authenticode-verified before any WinDivert code is loaded.
+const WINDIVERT_DLL_SHA256: &str =
+    "c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2";
+const WINDIVERT_SYS_SHA256: &str =
+    "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2";
 
 type WinDivertOpenFn = unsafe extern "system" fn(
     filter: *const c_char,
@@ -159,9 +168,9 @@ pub struct WinDivertFlowObserver {
 }
 
 impl WinDivertFlowObserver {
-    /// Start FLOW-only observation after trust-checking both installed runtime files.
-    /// The expected files are <install-dir>\\drivers\\WinDivert.dll and
-    /// <install-dir>\\drivers\\WinDivert64.sys. Nothing is downloaded automatically.
+    /// Start FLOW-only observation after pinning the exact runtime files and verifying
+    /// the kernel driver's Authenticode signature. The expected files are
+    /// <install-dir>\\drivers\\WinDivert.dll and WinDivert64.sys. Nothing is downloaded automatically.
     pub fn start() -> Result<Self, FlowObserverError> {
         let install_dir = std::env::current_exe()
             .map_err(|error| FlowObserverError::DriverPackageMissing(error.to_string()))?
@@ -174,10 +183,11 @@ impl WinDivertFlowObserver {
         let dll_path = driver_dir.join("WinDivert.dll");
         let sys_path = driver_dir.join("WinDivert64.sys");
 
-        // Verify both files before loading any code or asking Windows to install a driver.
-        for path in [&dll_path, &sys_path] {
-            verify_installed_driver_file(path)?;
-        }
+        // WinDivert 2.2.2-A ships an unsigned user-mode DLL and a signed kernel driver.
+        // Pin both exact files, then additionally validate the driver's Authenticode chain.
+        verify_pinned_file_sha256(&dll_path, WINDIVERT_DLL_SHA256)?;
+        verify_pinned_file_sha256(&sys_path, WINDIVERT_SYS_SHA256)?;
+        verify_installed_driver_signature(&sys_path)?;
 
         // The package directory must be ACL-protected by the installer. Safe DLL search
         // flags prevent loading dependencies from the current directory or PATH.
@@ -515,7 +525,24 @@ fn receive_flow_events(
     }
 }
 
-fn verify_installed_driver_file(path: &Path) -> Result<(), FlowObserverError> {
+fn verify_pinned_file_sha256(path: &Path, expected: &str) -> Result<(), FlowObserverError> {
+    if !path.is_file() {
+        return Err(FlowObserverError::DriverPackageMissing(path.display().to_string()));
+    }
+    let contents = std::fs::read(path).map_err(|error| {
+        FlowObserverError::DriverPackageMissing(format!("{} ({error})", path.display()))
+    })?;
+    let actual = format!("{:x}", Sha256::digest(&contents));
+    if actual != expected {
+        return Err(FlowObserverError::UntrustedPackage {
+            path: path.display().to_string(),
+            reason: format!("SHA-256 mismatch for pinned WinDivert 2.2.2-A file (expected {expected}, got {actual})"),
+        });
+    }
+    Ok(())
+}
+
+fn verify_installed_driver_signature(path: &Path) -> Result<(), FlowObserverError> {
     use std::os::windows::ffi::OsStrExt;
     use std::mem::size_of;
     use windows_sys::Win32::Security::WinTrust::{

@@ -1,4 +1,4 @@
-//! Offline WireGuard trial contract. No OS adapter or IPC command is registered.
+//! Driver-independent WireGuard trial lifecycle. No OS adapter or IPC command is registered.
 use serde::Deserialize;
 use std::net::{Ipv4Addr, SocketAddrV4};
 
@@ -61,6 +61,7 @@ pub fn preview<'a>(input: &[u8], pin: &'a Approval, now: u64) -> Option<Preview<
 pub enum Status {
     Disabled,
     Idle,
+    Preparing,
     Verified,
     CleanupRequired,
 }
@@ -69,65 +70,110 @@ pub fn native_status() -> Status {
     Status::Disabled
 }
 
-/// Model only. A real adapter must own trial resources exclusively, bound
-/// each operation and reconcile after crashes before it can be enabled.
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Trusted service adapters must bound each operation, check the pinned peer,
+/// route and DNS baseline and require a fresh handshake and nonce echo.
+/// Never construct an adapter from IPC input.
+pub trait Adapter {
+    fn prepare(&mut self, plan: &Preview<'_>, cancel: &AtomicBool) -> bool;
+    fn handshake_echo_and_routes_match(&self) -> bool;
+    fn remove_owned_and_verify_baseline(&mut self) -> bool;
+}
+
+/// One owner serializes changes. Reconcile leftover resources before reuse.
+pub struct Trial<A: Adapter> {
+    adapter: A,
+    state: Status,
+    expires_at: u64,
+}
+
+impl<A: Adapter> Trial<A> {
+    pub fn recover(adapter: A) -> Self {
+        let mut trial = Self { adapter, state: Status::CleanupRequired, expires_at: 0 };
+        trial.stop();
+        trial
+    }
+
+    pub fn connect(&mut self, plan: &Preview<'_>, clock: impl Fn() -> u64, cancel: &AtomicBool) -> bool {
+        let valid = || !cancel.load(Ordering::Acquire) && clock() < plan.0.expires_at;
+        if self.state != Status::Idle || !valid() {
+            return false;
+        }
+        self.state = Status::Preparing;
+        self.expires_at = plan.0.expires_at;
+        if self.adapter.prepare(plan, cancel)
+            && valid()
+            && self.adapter.handshake_echo_and_routes_match()
+            && valid()
+        {
+            self.state = Status::Verified;
+            return true;
+        }
+        self.stop();
+        false
+    }
+
+    pub fn reconcile(&mut self, now: u64) -> Status {
+        if self.state == Status::Verified
+            && (now >= self.expires_at || !self.adapter.handshake_echo_and_routes_match())
+        {
+            self.stop();
+        }
+        self.state
+    }
+
+    pub fn stop(&mut self) -> Status {
+        if matches!(self.state, Status::Preparing | Status::Verified | Status::CleanupRequired) {
+            self.state = Status::CleanupRequired;
+            if self.adapter.remove_owned_and_verify_baseline() {
+                self.state = Status::Idle;
+            }
+        }
+        self.state
+    }
+}
+
+impl<A: Adapter> Drop for Trial<A> {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    trait Adapter {
-        fn prepare(&mut self, plan: &Preview<'_>) -> bool;
-        fn handshake_echo_and_routes_match(&self) -> bool;
-        fn remove_owned_and_verify_baseline(&mut self) -> bool;
-    }
-
-    struct Trial<A: Adapter> {
-        adapter: A,
-        state: Status,
-        expires_at: u64,
-    }
-
-    impl<A: Adapter> Trial<A> {
+    impl Trial<Fake> {
         fn start(&mut self, plan: &Preview<'_>, clock: impl Fn() -> u64) -> bool {
-            if self.state != Status::Idle || clock() >= plan.0.expires_at {
-                return false;
-            }
-            self.state = Status::CleanupRequired;
-            self.expires_at = plan.0.expires_at;
-            if self.adapter.prepare(plan)
-                && self.adapter.handshake_echo_and_routes_match()
-                && clock() < self.expires_at
-            {
-                self.state = Status::Verified;
-                return true;
-            }
-            self.stop();
-            false
+            self.connect(plan, clock, &AtomicBool::new(false))
         }
+    }
 
-        fn reconcile(&mut self, now: u64) -> Status {
-            if self.state == Status::Verified
-                && (now >= self.expires_at || !self.adapter.handshake_echo_and_routes_match())
-            {
-                self.stop();
-            }
-            self.state
-        }
-
-        fn stop(&mut self) {
-            if matches!(self.state, Status::Verified | Status::CleanupRequired) {
-                self.state = Status::CleanupRequired;
-                if self.adapter.remove_owned_and_verify_baseline() {
-                    self.state = Status::Idle;
-                }
-            }
-        }
+    #[test]
+    fn recovery_and_cancellation_never_commit_late() {
+        let (pin, req) = fixture();
+        let plan = preview(req.to_string().as_bytes(), &pin, 1).unwrap();
+        let mut t = Trial::recover(Fake { stuck: true, owned: true, ..Fake::default() });
+        let cancel = AtomicBool::new(true);
+        assert_eq!(t.reconcile(1), Status::CleanupRequired);
+        t.adapter.stuck = false;
+        assert_eq!(t.stop(), Status::Idle);
+        assert!(!t.connect(&plan, || 1, &cancel));
+        assert!(!t.adapter.owned);
+        cancel.store(false, Ordering::Release);
+        t.adapter.cancel_during_prepare = true;
+        assert!(!t.connect(&plan, || 1, &cancel));
+        assert_eq!(t.reconcile(2), Status::Idle);
+        assert!(!t.adapter.owned);
+        assert_eq!(t.adapter.removals, 3);
     }
 
     #[derive(Default)]
     struct Fake {
         partial: bool,
+        cancel_during_prepare: bool,
         unhealthy: bool,
         stuck: bool,
         owned: bool,
@@ -135,7 +181,10 @@ mod tests {
     }
 
     impl Adapter for Fake {
-        fn prepare(&mut self, _: &Preview<'_>) -> bool {
+        fn prepare(&mut self, _: &Preview<'_>, cancel: &AtomicBool) -> bool {
+            if self.cancel_during_prepare {
+                cancel.store(true, Ordering::Release);
+            }
             self.owned = true;
             !self.partial
         }

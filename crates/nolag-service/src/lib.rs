@@ -1,6 +1,8 @@
 #[cfg(windows)]
 pub(crate) const RELEASE_GAME: &str = "league-of-legends";
 
+#[cfg(windows)]
+pub mod league_profile;
 pub mod client;
 pub mod handover;
 pub mod wireguard_trial;

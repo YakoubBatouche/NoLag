@@ -1,0 +1,69 @@
+//! Offline, single-use game profile preflight. Never passed to the private echo worker.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{io::Read, net::SocketAddrV4, time::{SystemTime, UNIX_EPOCH}};
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    game: String,
+    relay: SocketAddrV4,
+    server_key: [u8;32],
+    client_key: [u8;32],
+    target: SocketAddrV4,
+    client_port: u16,
+    observed_at: u64,
+    expires_at: u64,
+}
+
+fn public(addr: SocketAddrV4) -> bool {
+    let ip = addr.ip();
+    let [a,b,c,_] = ip.octets();
+    addr.port() >= 1024 && !ip.is_private() && !ip.is_documentation()
+        && !ip.is_link_local() && !ip.is_loopback() && a != 0 && a < 224
+        && !(a == 100 && (64..128).contains(&b))
+        && !(a == 198 && (18..=19).contains(&b))
+        && !(a == 192 && ((b == 0 && c == 0) || (b == 88 && c == 99)))
+}
+
+// The operator pins the exact approved bytes after verifying the live UDP tuple,
+// source process, public keys and relay. Never accept a pin from the desktop.
+fn validated(bytes: &[u8], pin: &str, now:u64) -> Option<Profile> {
+    if bytes.len()>2048 || format!("{:x}",Sha256::digest(bytes)) != pin {return None;}
+    let p:Profile=serde_json::from_slice(bytes).ok()?;
+    if p.game != crate::RELEASE_GAME || !public(p.target) || !public(p.relay)
+        || p.relay.ip()==p.target.ip() || p.relay.port()!=4434 || p.client_port<1024
+        || p.server_key==p.client_key || p.server_key==[0;32] || p.client_key==[0;32]
+        || now.checked_sub(p.observed_at)? > 60 || p.expires_at<=now
+        || p.expires_at.checked_sub(p.observed_at)? > 900 {return None;}
+    Some(p)
+}
+
+pub fn check(input: impl Read) -> bool {
+    let Some(pin)=option_env!("NOLAG_LEAGUE_PROFILE_SHA256") else{return false};
+    let mut bytes=Vec::new();
+    if input.take(2049).read_to_end(&mut bytes).is_err(){return false;}
+    let Ok(time)=SystemTime::now().duration_since(UNIX_EPOCH) else{return false};
+    validated(&bytes,pin,time.as_secs()).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn league_profile_scope(){
+        let mut p=Profile{game:crate::RELEASE_GAME.into(),relay:"11.10.10.1:4434".parse().unwrap(),
+            server_key:[1;32],client_key:[2;32],target:"11.10.10.2:5000".parse().unwrap(),
+            client_port:6000,observed_at:100,expires_at:1000};
+        let encode=|p:&Profile|serde_json::to_vec(p).unwrap();
+        let valid=|p:&Profile,t|{let b=encode(p);validated(&b,&format!("{:x}",Sha256::digest(&b)),t).is_some()};
+        assert!(valid(&p,160));
+        for t in [99,161,1000]{assert!(!valid(&p,t));}
+        let pin=format!("{:x}",Sha256::digest(encode(&p)));
+        p.client_port+=1;
+        assert!(validated(&encode(&p),&pin,100).is_none());
+        for bad in ["10.0.0.1:5000","11.10.10.1:5000","127.0.0.1:5000","0.0.0.0:5000","224.0.0.1:5000","11.10.10.2:53"] {
+            p.target=bad.parse().unwrap(); assert!(!valid(&p,100));
+        }
+    }
+}

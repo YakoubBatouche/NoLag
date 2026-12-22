@@ -1,5 +1,13 @@
 #[cfg(windows)]
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-league-profile")) {
+        if !nolag_service::league_profile::check(std::io::stdin().lock()) {
+            eprintln!("League profile absent, untrusted, stale or out of scope.");
+            std::process::exit(1);
+        }
+        println!("League profile verified. No network changes.");
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-private-manifest")) {
         if !nolag_service::wireguard_trial::windows::host::provision::check_manifest(std::io::stdin().lock()) {
             eprintln!("Trial manifest, expiration or tool verification failed.");

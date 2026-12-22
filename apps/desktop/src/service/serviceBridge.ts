@@ -33,6 +33,7 @@ export interface ObservedGameDestination {
 }
 
 export interface ServiceStatus {
+  wireguardTrial?: "disabled" | "idle" | "preparing" | "verified" | "cleanup_required";
   relaySample?: RelaySample;
   pairIdentity?: string;
   probeIdentity?: string;

@@ -177,7 +177,7 @@ function App() {
 
   const runRetest = async (pair = false) => {
     if (nativeApp) {
-      if (locked || view.blocked) return;
+      if (locked || view.probeBlocked) return;
       setTesting(true);
       setLastTest(null);
       try {
@@ -330,6 +330,7 @@ function App() {
               <div><div className="eyebrow">LEAGUE OF LEGENDS</div>
                 <h1>{view.routed ? "Active session" : "Relay setup"}</h1>
                 <p>{view.routed ? view.detail : "Choose the region on your signed session and test the relay before connecting."}</p>
+                {nativeApp && <p role="status">{view.trialDetail}</p>}
               </div>
               <button className="subtle-button" onClick={handleScanGames}><RefreshCw size={15} /> Scan League</button>
             </div>
@@ -348,7 +349,7 @@ function App() {
               </div>
             </article>
             <div className="section-heading"><div><h2>Route overview</h2><p>{nativeApp ? scope : `Example measurements for ${game.name}`}</p></div><span className="simulated-note">{nativeApp ? (stale ? "STALE" : sample ? "LAST TEST" : "NO SAMPLE") : "SIMULATED DATA"}</span></div>
-            {nativeApp && <button className="subtle-button compare-button" disabled={locked || view.blocked}
+            {nativeApp && <button className="subtle-button compare-button" disabled={locked || view.probeBlocked}
               onClick={() => runRetest(true)}>Compare local relays</button>}
             {nativeApp ? (cards ?? <div className="route-empty">
               <Network size={20} aria-hidden="true"/>
@@ -405,7 +406,7 @@ function App() {
       <div className="bottom-connect">
         <div className="connect-game"><div className="mini-game-icon">{(view.routed ? view.game : game.name).slice(0,1)}</div><div><strong>{view.routed ? view.game : game.name}</strong><small>{nativeApp ? (view.region ?? view.label) : (sessionConnected ? "Mock session running" : "Ready to optimize")}</small></div><ChevronDown size={14}/></div>
         <div className="connect-controls"><label>{nativeApp ? "Relay location" : "Region"} <select disabled={locked} value={view.region ?? selectedRegion} onChange={(e) => setRegion(e.target.value)}>{view.routed ? <option>{view.region}</option> : <><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></>}</select></label><label>Mode <select disabled={locked} value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">Auto / Smart</option><option value="single-best">Single best</option><option value="always-multipath" disabled>Always multipath (not available)</option><option value="manual" disabled={nativeApp}>Manual{nativeApp ? " (requires multiple configured paths)" : ""}</option></select></label></div>
-        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && (view.blocked || sessionConnected))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && session.pending !== "connect" && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={session.pending === "connect" ? handleCancel : sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending === "connect" ? "Cancel" : session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
+        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && (view.probeBlocked))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && session.pending !== "connect" && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={session.pending === "connect" ? handleCancel : sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending === "connect" ? "Cancel" : session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
       </div>
     </div>
   );

@@ -58,6 +58,8 @@ pub struct RelaySample {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceStatus {
+    #[serde(default)]
+    pub wireguard_trial: crate::wireguard_trial::Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_sample: Option<RelaySample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,6 +85,7 @@ pub struct ServiceStatus {
 impl Default for ServiceStatus {
     fn default() -> Self {
         Self {
+            wireguard_trial: crate::wireguard_trial::native_status(),
             relay_sample: None,
             probe_identity: None,
             pair_identity: None,

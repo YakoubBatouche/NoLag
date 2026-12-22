@@ -132,3 +132,19 @@ test("pipe timeout never claims a disconnect before reconciling", async () => {
   assert.equal(view().routed, true);
   assert.equal(view().blocked, false);
 });
+
+test("private destination cannot be presented or controlled as League routing", async () => {
+  for (const wireguardTrial of ["preparing", "verified", "cleanup_required", "disabled"]) {
+    const { request, calls, view } = harness();
+    const ready = request(poll);
+    calls[0].resolve({ ok: true, status: { trafficRedirected: false, captureAvailable: false, wireguardTrial } });
+    await ready;
+    assert.equal(view().routed, false);
+    assert.equal(view().blocked, true);
+    assert.equal(view().probeBlocked, wireguardTrial !== "disabled");
+    assert.notEqual(view().label, "Connected");
+    await request(connect);
+    assert.equal(calls.length, 1);
+    if (wireguardTrial === "cleanup_required") assert.equal(view().label, "Recovery required");
+  }
+});

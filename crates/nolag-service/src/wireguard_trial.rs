@@ -58,13 +58,19 @@ pub fn preview<'a>(input: &[u8], pin: &'a Approval, now: u64) -> Option<Preview<
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
+    #[default]
     Disabled,
     Idle,
     Preparing,
     Verified,
     CleanupRequired,
 }
+
+#[cfg(windows)]
+pub mod windows;
 
 pub fn native_status() -> Status {
     Status::Disabled

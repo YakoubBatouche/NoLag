@@ -10,6 +10,13 @@ export interface Session {
 export const initialSession: Session = { status: null, pending: null, error: null };
 
 export function sessionView({ status, pending, error }: Session) {
+  const trial = status?.wireguardTrial ?? "disabled";
+  const trialBusy = trial !== "disabled" && trial !== "idle";
+  const trialDetail = trial === "cleanup_required" ? "WireGuard cleanup required. Routing may still be active." :
+    trial === "preparing" ? "Verifying the private WireGuard destination." :
+    trial === "verified" ? "Private destination verified for all apps. League routing is unverified." :
+    trial === "idle" ? "WireGuard idle. Destination routes apply to all apps." :
+    "WireGuard unavailable. Destination routes apply to all apps.";
   const routed = status?.trafficRedirected === true;
   const id = routed ? status?.activeGameId : null;
   const game = id === "league-of-legends" ? "League of Legends" :
@@ -21,12 +28,15 @@ export function sessionView({ status, pending, error }: Session) {
     pending === "connect" ? "Connecting" :
     pending === "disconnect" ? "Disconnecting" :
     !status ? "Service unavailable" :
+    trialBusy ? (trial === "cleanup_required" ? "Recovery required" :
+      trial === "verified" ? "Private test active" : trial === "preparing" ? "Checking tunnel" : "Routing unknown") :
     error ? (routed ? "Error · still connected" : "Error") :
     routed ? "Connected" : "Disconnected";
   return {
-    routed, game, region, label,
-    detail: routed ? game + " · " + region : label,
-    blocked: pending !== null || !status
+    routed, game, region, label, trialDetail, trialBusy,
+    detail: trialBusy ? trialDetail : routed ? game + " · " + region : label,
+    probeBlocked: pending !== null || !status || trialBusy || routed,
+    blocked: pending !== null || !status || trialBusy || (!routed && status.captureAvailable === false)
   };
 }
 
@@ -46,7 +56,7 @@ export function createSession(
   async function request(command: Action | { type: "get_status" }) {
     if (state.pending) return;
     const action = command.type !== "get_status";
-    if (action && (!state.status ||
+    if (action && (sessionView(state).blocked || !state.status ||
         state.status.trafficRedirected !== (command.type === "disconnect"))) return;
     const ticket = ++revision;
     if (command.type !== "get_status") {

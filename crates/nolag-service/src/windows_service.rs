@@ -111,6 +111,7 @@ impl ServiceRuntime {
         };
 
         ServiceStatus {
+            wireguard_trial: crate::wireguard_trial::native_status(),
             service_version: crate::protocol::SERVICE_VERSION.to_owned(),
             service_state: if redirected { "connected" } else { "ready" }.to_owned(),
             capture_backend: if capture_available { "WinDivert".to_owned() } else { "unavailable".to_owned() },

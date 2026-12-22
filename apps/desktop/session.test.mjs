@@ -148,3 +148,28 @@ test("private destination cannot be presented or controlled as League routing", 
     if (wireguardTrial === "cleanup_required") assert.equal(view().label, "Recovery required");
   }
 });
+
+test("owner trial controls cannot send endpoints or confuse echo with gameplay", async () => {
+  const { request, calls, view } = harness();
+  const answer = (i, wireguardTrial) => calls[i].resolve({ ok: true, status: {
+    trafficRedirected: false, captureAvailable: false, wireguardTrial
+  } });
+  const read = request(poll);
+  answer(0, "idle"); await read;
+  assert.equal(view().trialAction, "start_private_trial");
+  const start = request({ type: view().trialAction });
+  await request({ type: "start_private_trial" });
+  assert.deepEqual(calls[1].command, { type: "start_private_trial" });
+  answer(1, "preparing"); await start;
+  assert.equal(view().trialAction, "stop_private_trial");
+  const stop = request({ type: view().trialAction });
+  answer(2, "stopping"); await stop;
+  assert.equal(view().trialAction, null);
+  for (const state of ["completed", "failed", "cancelled"]) {
+    const refresh = request(poll);
+    answer(calls.length - 1, state); await refresh;
+    assert.equal(view().routed, false);
+    assert.equal(view().trialAction, null);
+    assert.equal(view().trialBusy, false);
+  }
+});

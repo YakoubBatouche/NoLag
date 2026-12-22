@@ -18,12 +18,15 @@ async fn desktop_webview_smoke() {
         .arg("tools/package/native-smoke.mjs").kill_on_drop(true).spawn().unwrap();
     let mut sample_time: Option<std::time::Instant> = None;
     let mut changed = false;
+    use nolag_service::wireguard_trial::Status;
+    let mut trial = Status::Idle;
     let serve = async {
         loop {
             tokio::select! {
                 status = child.wait() => {
                     assert!(status.unwrap().success());
                     assert!(sample_time.is_some() && changed);
+                    assert_eq!(trial, Status::Cancelled);
                     return;
                 }
                 result = pipe.connect() => result.unwrap(),
@@ -44,6 +47,14 @@ async fn desktop_webview_smoke() {
                     }
                     if sample_time.is_some_and(|at| at.elapsed() > Duration::from_secs(2)) { changed = true; }
                 }
+                IpcCommand::StartPrivateTrial {} => {
+                    assert_eq!(trial, Status::Idle);
+                    trial = Status::Preparing;
+                }
+                IpcCommand::StopPrivateTrial {} => {
+                    assert_eq!(trial, Status::Preparing);
+                    trial = Status::Cancelled;
+                }
                 IpcCommand::Probe { game_id, .. } => {
                     assert_eq!(game_id, "league-of-legends");
                     println!("Fixture: League probe");
@@ -54,6 +65,7 @@ async fn desktop_webview_smoke() {
                 }
                 _ => panic!("unexpected command during desktop smoke"),
             }
+            status.wireguard_trial = trial;
             status.probe_identity = Some((if changed { "fixture-b" } else { "fixture-a" }).into());
             let response = IpcResponse {
                 protocol_version: 1, request_id: Some(request.request_id),

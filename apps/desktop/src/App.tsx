@@ -331,6 +331,13 @@ function App() {
                 <h1>{view.routed ? "Active session" : "Relay setup"}</h1>
                 <p>{view.routed ? view.detail : "Choose the region on your signed session and test the relay before connecting."}</p>
                 {nativeApp && <p role="status">{view.trialDetail}</p>}
+                {nativeApp && view.trialAction && <>
+                  <p>One private address for all apps. The test disconnects automatically.</p>
+                  <button className="subtle-button" disabled={!!session.pending || testing || view.routed}
+                    onClick={() => { if (view.trialAction) void controller.request({ type: view.trialAction }); }}>
+                    {view.trialButton}
+                  </button>
+                </>}
               </div>
               <button className="subtle-button" onClick={handleScanGames}><RefreshCw size={15} /> Scan League</button>
             </div>

@@ -1,5 +1,14 @@
 #[cfg(windows)]
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-private-trial")) {
+        use nolag_service::wireguard_trial::windows::host::{monitor, provision};
+        if !monitor::stopped_network_read() {
+            eprintln!("Private trial baseline unavailable or changed.");
+            std::process::exit(1);
+        }
+        println!("Stable Windows baseline. Approved trial build: {}", provision::approved_build());
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-local-pair")) {
         if let Err(error) = nolag_service::windows_service::check_pair_stdin() {
             eprintln!("{error}");

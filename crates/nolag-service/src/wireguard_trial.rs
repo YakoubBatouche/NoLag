@@ -65,6 +65,10 @@ pub enum Status {
     Disabled,
     Idle,
     Preparing,
+    Stopping,
+    Completed,
+    Cancelled,
+    Failed,
     Verified,
     CleanupRequired,
 }

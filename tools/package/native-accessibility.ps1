@@ -44,7 +44,11 @@ function Invoke-Button([string]$Name) {
 if (Find-Label 'Median RTT') { throw 'Unexpected idle metric.' }
 Write-Host 'PASS synthetic IPC error and empty League route'
 $window = $root.Current.BoundingRectangle
-foreach ($name in 'League','Live','Test relay','Connect') {
+$connect = Require-Label 'Connect'
+if ($connect.Current.IsEnabled -or $connect.Current.BoundingRectangle.IsEmpty -or !$window.Contains($connect.Current.BoundingRectangle)) {
+    throw 'League Connect must remain visible and disabled without capture.'
+}
+foreach ($name in 'League','Live','Test relay','Connect for private test') {
     $control = Require-Label $name
     $rect = $control.Current.BoundingRectangle
     if (!$control.Current.IsKeyboardFocusable -or $rect.IsEmpty -or !$window.Contains($rect)) {
@@ -62,3 +66,7 @@ Invoke-Button 'Test relay'
 [void](Require-Label 'Sample expired or provision changed. Test again.')
 if (Find-Label 'Median RTT') { throw 'Stale metrics still displayed.' }
 Write-Host 'PASS synthetic sample and stale provision clearing'
+Invoke-Button 'Connect for private test'
+Invoke-Button 'Cancel test'
+[void](Require-Label 'Private test stopped. Network restored.')
+Write-Host 'PASS private trial request and cancellation through the desktop pipe'

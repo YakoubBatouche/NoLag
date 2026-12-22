@@ -45,6 +45,7 @@ struct FlowObserverStatus {
 struct ServiceRuntime {
     observer: Option<Arc<crate::windivert_observer::WinDivertFlowObserver>>,
     observer_status: FlowObserverStatus,
+    trial: crate::wireguard_trial::windows::host::control::Controller,
     connect_lock: AsyncMutex<()>,
     connect_cancel: watch::Sender<u64>,
     active_connection: AsyncMutex<Option<crate::connection::windows::ActiveConnection>>,
@@ -59,6 +60,7 @@ impl ServiceRuntime {
         Self {
             observer,
             observer_status,
+            trial: crate::wireguard_trial::windows::host::provision::bootstrap(),
             connect_lock: AsyncMutex::new(()),
             connect_cancel,
             active_connection: AsyncMutex::new(None),
@@ -111,7 +113,7 @@ impl ServiceRuntime {
         };
 
         ServiceStatus {
-            wireguard_trial: crate::wireguard_trial::native_status(),
+            wireguard_trial: self.trial.status(),
             service_version: crate::protocol::SERVICE_VERSION.to_owned(),
             service_state: if redirected { "connected" } else { "ready" }.to_owned(),
             capture_backend: if capture_available { "WinDivert".to_owned() } else { "unavailable".to_owned() },
@@ -134,7 +136,7 @@ impl ServiceRuntime {
         -> Result<[Option<crate::protocol::RelaySample>; 2], String>
     {
         let _guard = self.connect_lock.try_lock().map_err(|_| "Connection operation in progress.")?;
-        if self.active_connection.lock().await.is_some() {
+        if self.trial.busy() || self.active_connection.lock().await.is_some() {
             return Err("Disconnect before comparing local relays.".to_owned());
         }
         let now = unix_now().ok_or("Invalid system clock.")?;
@@ -156,7 +158,7 @@ impl ServiceRuntime {
         // A new handshake replaces the relay state for this provision's session ID.
         // Serialize with Connect and refuse even an unhealthy pending game session.
         let _guard = self.connect_lock.try_lock().map_err(|_| "Connection operation in progress.")?;
-        if self.active_connection.lock().await.is_some() {
+        if self.trial.busy() || self.active_connection.lock().await.is_some() {
             return Err("Disconnect before testing the relay.".to_owned());
         }
         let (signed, public_key) = load_signed_session_provision()?;
@@ -229,7 +231,7 @@ impl ServiceRuntime {
         let _connect_guard = self.connect_lock.try_lock().map_err(|_| (
             "connection_busy".to_owned(), "Another connection operation is in progress.".to_owned(),
         ))?;
-        if self.active_connection.lock().await.is_some() {
+        if self.trial.busy() || self.active_connection.lock().await.is_some() {
             return Err((
                 "already_connected".to_owned(),
                 "A NoLag session is already active. Disconnect it before selecting another game or region.".to_owned(),
@@ -498,6 +500,18 @@ async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime, owner: &A
         IpcCommand::Ping | IpcCommand::GetStatus => {
             runtime_response(request_id, true, status, None)
         }
+        IpcCommand::StartPrivateTrial {} | IpcCommand::StopPrivateTrial {} => {
+            let start = matches!(request.command, IpcCommand::StartPrivateTrial {});
+            let accepted = if start {
+                if let Ok(_guard) = runtime.connect_lock.try_lock() {
+                    runtime.active_connection.lock().await.is_none() && runtime.trial.request(true)
+                } else { false }
+            } else { runtime.trial.request(false) };
+            runtime_response(request_id, accepted, runtime.status().await, (!accepted).then(|| IpcError {
+                code: "trial_unavailable".into(),
+                message: "No verified private trial is available for this action.".into(),
+            }))
+        }
         IpcCommand::Connect { game_id, region_id, routing_mode } => {
             // Reuse the shared protocol validator for game/region slugs and the
             // documented routing-mode contract before performing any OS operation.
@@ -611,7 +625,9 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     // FLOW observation is optional: a missing or untrusted driver package must not
     // prevent the control service from starting. This observer never redirects packets.
-    let flow_observer = match crate::windivert_observer::WinDivertFlowObserver::start() {
+    let flow_observer = if crate::wireguard_trial::windows::host::provision::approved_build() {
+        None
+    } else { match crate::windivert_observer::WinDivertFlowObserver::start() {
         Ok(observer) => {
             eprintln!("NoLag FLOW observer active; game flow metadata only, packet routing disabled.");
             Some(observer)
@@ -620,6 +636,7 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             eprintln!("NoLag FLOW observer unavailable; packet routing remains disabled: {error}");
             None
         }
+    }
     };
     let observer_status = if flow_observer.is_some() {
         FlowObserverStatus {
@@ -648,6 +665,11 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
         let result = serve_named_pipe(stop_rx, service_runtime.clone()).await;
         watchdog.abort();
+        service_runtime.trial.request(false);
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while service_runtime.trial.busy() && std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         service_runtime.disconnect().await;
         result
     });

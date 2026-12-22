@@ -22,6 +22,8 @@ pub struct IpcRequest {
 pub enum IpcCommand {
     Ping,
     GetStatus,
+    StartPrivateTrial {},
+    StopPrivateTrial {},
     Connect {
         #[serde(rename = "gameId")]
         game_id: String,
@@ -204,6 +206,8 @@ pub fn handle_request(line: &[u8]) -> IpcResponse {
 
     match request.command {
         IpcCommand::Ping | IpcCommand::GetStatus => IpcResponse::success(request_id, status),
+        IpcCommand::StartPrivateTrial {} | IpcCommand::StopPrivateTrial {} =>
+            IpcResponse::failure(request_id, status, "trial_unavailable", "No verified private trial is available."),
         IpcCommand::Disconnect => {
             let mut status = status;
             status.message = "No capture session is active. Windows networking is unchanged.".to_owned();
@@ -291,6 +295,16 @@ mod tests {
         let response = handle_request(&request(r#"{"type":"disconnect"}"#));
         assert!(response.ok);
         assert!(!response.status.traffic_redirected);
+    }
+
+    #[test]
+    fn private_commands_are_parameterless_and_unavailable_without_owner() {
+        for kind in ["start_private_trial", "stop_private_trial"] {
+            let clean = format!(r#"{{"type":"{kind}"}}"#);
+            assert_eq!(handle_request(&request(&clean)).error.unwrap().code, "trial_unavailable");
+            let extra = format!(r#"{{"type":"{kind}","endpoint":"forbidden"}}"#);
+            assert_eq!(handle_request(&request(&extra)).error.unwrap().code, "invalid_request");
+        }
     }
 
     #[test]

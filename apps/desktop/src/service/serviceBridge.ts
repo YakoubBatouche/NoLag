@@ -5,6 +5,8 @@ export type RoutingMode = "smart" | "single_best" | "always_multipath" | "manual
 
 export type ServiceCommand =
   | { type: "ping" }
+  | { type: "start_private_trial" }
+  | { type: "stop_private_trial" }
   | { type: "get_status" }
   | { type: "disconnect" }
   | { type: "connect"; gameId: string; regionId: string; routingMode: RoutingMode }
@@ -33,7 +35,7 @@ export interface ObservedGameDestination {
 }
 
 export interface ServiceStatus {
-  wireguardTrial?: "disabled" | "idle" | "preparing" | "verified" | "cleanup_required";
+  wireguardTrial?: "disabled" | "idle" | "preparing" | "verified" | "cleanup_required" | "stopping" | "completed" | "cancelled" | "failed";
   relaySample?: RelaySample;
   pairIdentity?: string;
   probeIdentity?: string;

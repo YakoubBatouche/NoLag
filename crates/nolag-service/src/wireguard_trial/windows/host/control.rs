@@ -1,0 +1,194 @@
+//! One-shot private echo, never a replacement for a League connection.
+use super::{Binding, Receipt, ReservedService, ServiceHost, monitor::LiveMonitor};
+use super::super::WindowsAdapter;
+use crate::wireguard_trial::{preview, Approval, Status, Trial};
+use std::{
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
+    thread, time::{SystemTime, UNIX_EPOCH},
+};
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(u64::MAX, |v| v.as_secs())
+}
+
+type OwnedTrial = Trial<WindowsAdapter<ServiceHost<ReservedService, LiveMonitor>>>;
+
+/// Only constructed after an independent installer validates the operator,
+/// protected journal and exclusive ownership. No provision arrives over IPC.
+pub struct Installed {
+    approval: Approval,
+    request: Vec<u8>,
+    trial: OwnedTrial,
+}
+
+impl Installed {
+    pub fn recover(approval: Approval, request: Vec<u8>, receipt: Receipt,
+        monitor: LiveMonitor, start: bool) -> Option<Controller>
+    {
+        let t = if start { now() } else { 0 };
+        let plan = preview(&request, &approval, t)?;
+        let local = receipt.binding.local;
+        let binding = Binding::approved(&plan, local, t)?;
+        if binding != receipt.binding || !monitor.matches(&binding) { return None; }
+        let cancel = monitor.cancel_flag();
+        let host = ServiceHost::open(receipt, monitor)?;
+        let mut trial = Trial::recover(WindowsAdapter::new(host, local));
+        let state = trial.reconcile(t);
+        let state = if !start && state == Status::Idle { Status::Cancelled } else { state };
+        let installed = Self { approval, request, trial };
+        Some(Controller::new(Box::new(installed), state, cancel))
+    }
+}
+
+trait Operation: Send {
+    fn run(&mut self, cancel: &AtomicBool) -> bool;
+    fn cleanup(&mut self) -> bool;
+    fn valid(&self) -> bool;
+}
+
+impl Operation for Installed {
+    fn run(&mut self, cancel: &AtomicBool) -> bool {
+        let Some(plan) = preview(&self.request, &self.approval, now()) else { return false };
+        self.trial.connect(&plan, now, cancel)
+    }
+    fn cleanup(&mut self) -> bool { self.trial.stop() == Status::Idle }
+    fn valid(&self) -> bool { now() < self.approval.expires_at }
+}
+
+struct Slot {
+    state: Status,
+    operation: Option<Box<dyn Operation>>,
+    running: bool,
+}
+
+pub struct Controller {
+    slot: Arc<Mutex<Slot>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Default for Controller {
+    fn default() -> Self {
+        Self {
+            slot: Arc::new(Mutex::new(Slot {
+                state: Status::Disabled, operation: None, running: false,
+            })),
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl Controller {
+    pub(super) fn blocked() -> Self {
+        let c = Self::default();
+        c.slot.lock().unwrap().state = Status::CleanupRequired;
+        c
+    }
+    fn new(op: Box<dyn Operation>, state: Status, cancel: Arc<AtomicBool>) -> Self {
+        Self { slot: Arc::new(Mutex::new(Slot { state, operation: Some(op), running: false })), cancel }
+    }
+
+    pub fn status(&self) -> Status {
+        let Ok(s) = self.slot.lock() else { return Status::CleanupRequired };
+        if s.state == Status::Idle && !s.operation.as_ref().is_some_and(|op| op.valid()) {
+            return Status::Disabled;
+        }
+        s.state
+    }
+
+    pub fn busy(&self) -> bool {
+        matches!(self.status(), Status::Preparing | Status::Stopping | Status::CleanupRequired | Status::Verified)
+    }
+
+    pub fn request(&self, start: bool) -> bool {
+        let Ok(mut s) = self.slot.lock() else { return false };
+        if !start && s.running {
+            self.cancel.store(true, Ordering::Release);
+            s.state = Status::Stopping;
+            return true;
+        }
+        if s.running || (start && s.state != Status::Idle)
+            || (!start && s.state != Status::CleanupRequired)
+            || !s.operation.as_ref().is_some_and(|op| !start || op.valid())
+        {
+            return false;
+        }
+        let slot = self.slot.clone();
+        let cancel = self.cancel.clone();
+        cancel.store(!start, Ordering::Release);
+        let old = s.state;
+        s.state = if start { Status::Preparing } else { Status::Stopping };
+        s.running = true;
+        let worker = thread::Builder::new().spawn(move || {
+            let mut op = slot.lock().unwrap().operation.take().unwrap();
+            let success = start && !cancel.load(Ordering::Acquire)
+                && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op.run(&cancel))).unwrap_or(false);
+            let clean = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op.cleanup())).unwrap_or(false);
+            let mut s = slot.lock().unwrap();
+            s.running = false;
+            s.state = if !clean {
+                s.operation = Some(op);
+                Status::CleanupRequired
+            } else if cancel.load(Ordering::Acquire) {
+                Status::Cancelled
+            } else if success {
+                Status::Completed
+            } else {
+                Status::Failed
+            };
+        });
+        if worker.is_err() {
+            s.state = old;
+            s.running = false;
+            return false;
+        }
+        true
+    }
+}
+
+impl Drop for Controller {
+    fn drop(&mut self) { self.cancel.store(true, Ordering::Release); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    struct Fixture { wait: bool, success: bool, stuck: bool }
+    impl Operation for Fixture {
+        fn run(&mut self, cancel: &AtomicBool) -> bool {
+            let start = Instant::now();
+            while self.wait && !cancel.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(2) {
+                thread::yield_now();
+            }
+            self.success
+        }
+        fn cleanup(&mut self) -> bool { !std::mem::take(&mut self.stuck) }
+        fn valid(&self) -> bool { true }
+    }
+    fn wait(c: &Controller, state: Status) {
+        let t = Instant::now();
+        while c.status() != state && t.elapsed() < Duration::from_secs(3) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(c.status(), state);
+    }
+    #[test]
+    fn single_use_cancellation_and_recovery() {
+        assert!(!Controller::default().request(true));
+        for result in [Status::Completed, Status::Failed, Status::Cancelled, Status::CleanupRequired] {
+            let op = Fixture { wait: result == Status::Cancelled, success: result != Status::Failed,
+                stuck: result == Status::CleanupRequired };
+            let c = Controller::new(Box::new(op), Status::Idle, Arc::new(AtomicBool::new(false)));
+            assert!(c.request(true));
+            assert!(!c.request(true));
+            if result == Status::Cancelled { assert!(c.request(false)); }
+            wait(&c, result);
+            if result == Status::CleanupRequired {
+                assert!(c.request(false));
+                wait(&c, Status::Cancelled);
+            }
+            assert!(!c.request(true));
+        }
+    }
+}

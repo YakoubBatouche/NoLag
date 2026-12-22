@@ -1,5 +1,13 @@
 #[cfg(windows)]
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-private-manifest")) {
+        if !nolag_service::wireguard_trial::windows::host::provision::check_manifest(std::io::stdin().lock()) {
+            eprintln!("Trial manifest, expiration or tool verification failed.");
+            std::process::exit(1);
+        }
+        println!("Private trial manifest verified.");
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-private-trial")) {
         use nolag_service::wireguard_trial::windows::host::{monitor, provision};
         if !monitor::stopped_network_read() {

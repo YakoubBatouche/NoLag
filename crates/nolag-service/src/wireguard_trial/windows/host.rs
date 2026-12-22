@@ -15,8 +15,8 @@ use zeroize::Zeroizing;
 
 const SERVICE: &str = r"WireGuardTunnel$NoLagPrivateTrial";
 const EXE: &str = r"C:\Program Files\WireGuard\wireguard.exe";
-const PROFILE: &str = r"C:\ProgramData\NoLag\Private\NoLagPrivateTrial.conf.dpapi";
-const COMMAND: &str = r#""C:\Program Files\WireGuard\wireguard.exe" /tunnelservice "C:\ProgramData\NoLag\Private\NoLagPrivateTrial.conf.dpapi""#;
+const PROFILE: &str = r"C:\Program Files\NoLag Private Trial\Private\NoLagPrivateTrial.conf.dpapi";
+const COMMAND: &str = r#""C:\Program Files\WireGuard\wireguard.exe" /tunnelservice "C:\Program Files\NoLag Private Trial\Private\NoLagPrivateTrial.conf.dpapi""#;
 
 /// Issued by the trusted LocalSystem provisioning step only. The executable
 /// digest comes from an independently verified, signed distribution.

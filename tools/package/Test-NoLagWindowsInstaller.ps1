@@ -26,6 +26,8 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-host
         if ($LASTEXITCODE -ne 0) { throw 'Unbundled desktop build failed.' }
         & cargo test -p nolag-service --test native_desktop -- --ignored --nocapture
         if ($LASTEXITCODE -ne 0) { throw 'Driver-free native desktop smoke failed.' }
+        $privateSmoke = Join-Path $env:RUNNER_TEMP ("nolag-private-check-" + [guid]::NewGuid())
+        & "$PSScriptRoot\Build-NoLagPrivateTrial.ps1" -HostedAssemblyOnly -OutputDirectory $privateSmoke
     }
     finally { Pop-Location }
 }

@@ -138,9 +138,35 @@ fn journal_never_overwrites_or_replays() {
     for p in [claim, record, profile] { fs::remove_file(p).unwrap(); }
     fs::remove_dir(root).unwrap();
 }
-// This build has no approved release manifest. No environment variable,
-// registry value or IPC input can override the gate.
-const APPROVED_MANIFEST: Option<[u8; 32]> = None;
+// Set only by the private builder. Runtime environment, UI and registry
+// cannot choose a different endpoint or executable.
+fn parse_pin(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 || !s.is_ascii() { return None; }
+    let mut out = [0; 32];
+    for (index, byte) in out.iter_mut().enumerate() {
+        let i = index * 2;
+        *byte = u8::from_str_radix(&s[i..i + 2], 16).ok()?;
+    }
+    (out != [0; 32]).then_some(out)
+}
+
+fn approved_digest() -> Option<[u8; 32]> {
+    parse_pin(option_env!("NOLAG_PRIVATE_MANIFEST_SHA256")?)
+}
+
+/// Validate the exact installer input without installing, making keys,
+/// launching a peer or touching a service.
+pub fn check_manifest(input: impl Read) -> bool {
+    let Some(expected) = approved_digest() else { return false };
+    let mut bytes = Vec::new();
+    if input.take(4097).read_to_end(&mut bytes).is_err() { return false; }
+    let Some(m) = Manifest::decode(&bytes, expected) else { return false };
+    let Ok(clock) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else { return false };
+    let remaining = m.expires_at.saturating_sub(clock.as_secs());
+    (60..=3600).contains(&remaining)
+        && super::pinned(Path::new(super::EXE), m.executable, 64 << 20).is_some()
+        && super::pinned(Path::new(super::monitor::WG), m.tool, 32 << 20).is_some()
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -183,10 +209,10 @@ impl Manifest {
     }
 }
 
-pub fn approved_build() -> bool { APPROVED_MANIFEST.is_some() }
+pub fn approved_build() -> bool { approved_digest().is_some() }
 
 fn provision_or_recover() -> Option<Controller> {
-    let digest = APPROVED_MANIFEST?;
+    let digest = approved_digest()?;
     let root = Path::new(PROFILE).parent()?;
     protected_parent(root).ok()?;
     let manifest_path = root.join("approved.json");
@@ -272,6 +298,9 @@ fn no_unsigned_manifest_or_override() {
     let altered = serde_json::to_vec(&input).unwrap();
     assert!(Manifest::decode(&altered, digest).is_none());
     assert!(Manifest::decode(&altered, Sha256::digest(&altered).into()).is_none());
-    assert!(!approved_build());
-    assert!(!bootstrap().request(true));
+    assert_eq!(parse_pin(&"03".repeat(32)), Some([3;32]));
+    assert!(parse_pin(&"00".repeat(32)).is_none());
+    assert!(parse_pin(&"xx".repeat(32)).is_none());
+    assert!(parse_pin("ff").is_none());
+    if !approved_build() { assert!(!bootstrap().request(true)); }
 }

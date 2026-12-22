@@ -1,0 +1,13 @@
+import { strict as assert } from "node:assert";
+import { summarizeEcho } from "./src/echo.ts";
+const fixture = { sampledAt: 1000, relayId: "fixture", rttUs: [1000,2000,3000,6000,4000,5000,7000,8000,9000,10000] };
+const now = 1000000;
+assert.equal(summarizeEcho(fixture,now)?.median,5.5);
+assert.equal(summarizeEcho(fixture,now)?.p95,10);
+assert.equal(summarizeEcho(fixture,now)?.jitter,3);
+assert.equal(summarizeEcho(fixture,now+30000)?.stale,true);
+assert.equal(summarizeEcho(fixture,now-1),null);
+assert.equal(summarizeEcho({...fixture,rttUs:[1]},now),null);
+assert.equal(summarizeEcho({...fixture,rttUs:Array(10).fill(NaN)},now),null);
+assert.equal(summarizeEcho(undefined,now),null);
+console.log("PASS echo median, p95, jitter, expiry, clock skew, malformed and absent data");

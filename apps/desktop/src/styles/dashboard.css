@@ -1,0 +1,49 @@
+.app-shell:not(.light){--bg:#0b0f15;--surface:#121820;--raised:#1c2531;--border:#27323f;--text:#f1f4f8;--muted:#a5b2c2}
+.app-shell .sidebar{background:linear-gradient(158deg,transparent 65%,var(--accent-soft)),repeating-linear-gradient(90deg,transparent 0 39px,#8095b00a 39px 40px),var(--surface)}
+.app-shell .main-content{padding:12px 21px 14px}
+.app-shell .topline{margin-bottom:12px}
+.app-shell .titlebar{height:39px}
+.app-shell .nav-item.selected{box-shadow:inset 3px 0 var(--accent),inset 0 0 22px var(--accent-soft)}
+.app-shell .league-home{display:grid;gap:10px}
+.league-hero,.atlas,.gauges>div,.trace,.trial-strip{background:var(--surface);border:1px solid var(--border);border-radius:11px;position:relative;overflow:hidden}
+.league-hero{display:flex;align-items:center;justify-content:space-between;padding:14px 20px;min-height:98px;color:#f7faff;background:linear-gradient(105deg,#151d29 28%,#23384a 62%,#121a24)}
+.league-hero:before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(120deg,transparent 0 30px,#bdeaff10 31px 32px);mask-image:linear-gradient(90deg,transparent,#000)}
+.league-hero>*{z-index:1}
+.league-hero h1{font-size:clamp(19px,2vw,28px);text-transform:uppercase;letter-spacing:-.04em;margin:3px 0}
+.league-hero small{color:#c0cdda}
+.league-hero .crest{position:absolute;right:10%;height:145%;width:51%;filter:drop-shadow(0 0 13px #4ec9fc55);z-index:0}
+.league-hero .subtle-button{background:#192431e8;color:white;border:1px solid #60758c}
+.telemetry{display:grid;gap:10px}
+.atlas{height:clamp(116px,19vh,185px);background:radial-gradient(ellipse at 48% 85%,#223349,#0d141e 70%);color:#b6c8df}
+.atlas svg{width:100%;height:100%}
+.atlas-caption,.atlas-state{position:absolute;top:13px;display:grid;gap:5px;padding:7px 10px;border-radius:6px;background:#0a101be6}
+.atlas-caption{left:12px}.atlas-caption span{font-size:14px;font-weight:650;color:#f5f8fa}
+.atlas-caption b,.atlas-state{font-size:10px;letter-spacing:.11em;color:#ff9c5a}
+.atlas-state{right:12px;border:1px solid #f4873938}
+.atlas[data-active=true] .arc{filter:drop-shadow(0 0 4px #ff751f)}
+.gauges{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.gauges>div{--ink:var(--accent-strong);padding:11px 15px;background:linear-gradient(135deg,var(--surface) 65%,color-mix(in srgb,var(--ink) 7%,var(--surface)))}
+.gauges>div:nth-child(2){--ink:#55ceff}.gauges>div:nth-child(3){--ink:#53dfab}
+.light .gauges>div{--ink:#a64107}.light .gauges>div:nth-child(2){--ink:#00608c}.light .gauges>div:nth-child(3){--ink:#086449}
+.gauges span,.trace header{display:flex;gap:7px;align-items:center;text-transform:uppercase;color:var(--muted);font-size:11px;letter-spacing:.055em;font-weight:650}
+.gauges svg,.gauges b{color:var(--ink)}
+.gauges b{display:block;font-size:24px;font-variant-numeric:tabular-nums;margin:2px 0}
+.gauges small{font-size:14px}.gauges em,.trace header span{font-size:11px;color:var(--muted);font-style:normal;font-weight:400;letter-spacing:0;text-transform:none}
+.trace{padding:11px 16px}.trace header{justify-content:space-between}
+.plot{margin-top:8px;display:grid;place-items:center;height:clamp(48px,8vh,98px);background:repeating-linear-gradient(0deg,transparent 0 17px,#8593b121 17px 18px),repeating-linear-gradient(90deg,transparent 0 9.85%,#8593b121 9.85% 10%)}
+.plot span{padding:4px 12px;background:var(--surface);color:var(--muted);font-size:12px}.plot svg{width:100%;height:100%;overflow:visible}
+.trial-strip{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:9px 13px;color:var(--muted);font-size:12px}
+.trial-strip p{margin:0}.trial-strip button{margin-left:auto}.trial-strip svg{color:var(--accent)}
+.app-shell :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-height:700px){.app-shell .main-content{padding:7px 14px}.league-hero{min-height:73px;padding:8px 15px}.app-shell .league-home,.telemetry{gap:6px}.gauges>div,.trace{padding:7px 12px}.atlas{height:113px}.app-shell .topline{margin-bottom:6px}.gauges b{font-size:20px}.plot{height:39px}}
+@media(max-width:1020px){.atlas-caption{left:5px}.atlas-caption span{font-size:12px}.gauges em{font-size:10px}.league-hero .crest{right:13%;width:44%}}
+@media(prefers-reduced-motion:reduce){.league-home *{animation:none!important;transition:none!important}}
+.relay-details{color:var(--muted);font-size:12px;padding:4px}.relay-details summary{cursor:pointer}.relay-details p{margin:7px 0}
+
+.league-home .trial-strip[data-action=true]{grid-row:2}
+.league-home .trial-strip[data-action=true] p{max-width:44%}
+.league-home .trial-strip[data-action=true] button{flex:none}
+.app-shell .connect-button:disabled{background:var(--raised);color:var(--muted);box-shadow:none;border:1px solid var(--border);cursor:not-allowed}
+.app-shell .topline{height:41px;margin-bottom:9px}
+.app-shell .league-home .relay-details summary{width:fit-content}
+@media(max-height:700px){.app-shell .topline{height:34px}.app-shell .titlebar{height:35px}.league-home .trial-strip{padding:6px 10px}}

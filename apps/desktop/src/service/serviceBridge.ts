@@ -35,6 +35,7 @@ export interface ObservedGameDestination {
 }
 
 export interface ServiceStatus {
+  privateEcho?: import("../echo").Echo;
   wireguardTrial?: "disabled" | "idle" | "preparing" | "verified" | "cleanup_required" | "stopping" | "completed" | "cancelled" | "failed";
   relaySample?: RelaySample;
   pairIdentity?: string;

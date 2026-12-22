@@ -1,3 +1,4 @@
+import { RoutePanel } from "./RoutePanel";
 import { createSession, initialSession, sessionView } from "./service/session";
 import { compareLocal, freshness, measureRelay, type Measurement } from "./service/measureRelay";
 import { useEffect, useMemo, useState } from "react";
@@ -29,6 +30,7 @@ function App() {
   const selectedGame = "league-of-legends";
   const game = selectedGameDetails(selectedGame);
   const nativeApp = isNativeApp();
+  useEffect(() => { if (nativeApp) setRegion("Stockholm"); }, [nativeApp, setRegion]);
   const [notice, setNotice] = useState(() => nativeApp
     ? "Checking Windows service status…"
     : "Mock mode is active. All route values are simulated.");
@@ -41,7 +43,7 @@ function App() {
   }), [session.status]);
   const view = sessionView(session);
   const isActive = view.routed && serviceStatus?.activeGameId === selectedGame;
-  const locked = nativeApp && (view.routed || !!session.pending || testing);
+  const locked = nativeApp && (view.routed || view.trialBusy || !!session.pending || testing);
   const regionId = selectedRegion.toLowerCase().replace(/[^a-z0-9]+/g, "-");
   const [lastTest, setLastTest] = useState<Measurement | null>(null);
   const [expired, setExpired] = useState<Measurement | null>(null);
@@ -319,13 +321,51 @@ function App() {
           <div className="topline">
             <div className="breadcrumbs">NoLag <span>/</span> {nav.find((n) => n.id === page)?.label}</div>
             <div className="top-actions">
-              <span className="mock-pill"><span /> {nativeApp ? "NATIVE SERVICE" : "MOCK DATA"}</span>
+              <span className="mock-pill"><span /> {nativeApp ? (serviceStatus ? "SERVICE ONLINE" : "SERVICE OFFLINE") : "MOCK DATA"}</span>
               <button className="icon-button" title="Toggle theme" onClick={toggleTheme}>{theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}</button>
               <select aria-label="Language" value={language} onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "ar")}><option value="en">EN</option><option value="fr">FR</option><option value="ar">AR</option></select>
             </div>
           </div>
 
-          {page === "games" && <section className="page">
+          {page === "games" && nativeApp && <section className="page league-home">
+            <article className="league-hero">
+              <div><div className="eyebrow">RIOT GAMES · MOBA</div><h1>{game.name}</h1>
+                <small>{isActive ? view.detail : detected ? "Game detected" : "League only"} · {view.label}</small></div>
+              <svg className="crest" viewBox="0 0 400 160" aria-hidden="true">
+                <defs><linearGradient id="blade" x2=".7" y2="1"><stop stopColor="#e8faff"/><stop offset=".45" stopColor="#699bb4"/><stop offset="1" stopColor="#152439"/></linearGradient></defs>
+                <circle cx="200" cy="82" r="65" stroke="#9de4ff" opacity=".35" fill="none"/>
+                <circle cx="200" cy="82" r="57" stroke="#ffc078" strokeDasharray="2 6" fill="none"/>
+                {[1,-1].map(k=><g key={k} transform={"translate(200 0) scale("+k+" 1)"}>
+                  <path d="M0 160L0 24 36 44 50 81 140 42 84 110 148 83 96 148Z" fill="#101d2d"/>
+                  <path d="M13 123L39 80 151 26 98 77 51 90 78 92 140 71 70 125Z" fill="url(#blade)"/>
+                  <path d="M6 103L18 59 61 8 47 63 30 80 26 117 0 141Z" fill="url(#blade)"/>
+                  <path d="M0 47L37 62 20 82 0 119Z" fill="#0b1829"/>
+                  <path d="M2 85L33 70 17 86Z" fill="#ff9a39"/>
+                  <path d="M36 123L158 62 74 114Z" fill="#ff8c40" opacity=".8"/>
+                </g>)}
+                <path d="M200 9L213 55 200 81 187 55Z" fill="#b1ebff"/><path d="M200 15L204 55 200 69Z" fill="#236083"/>
+              </svg>
+              <button className="subtle-button" onClick={handleScanGames}><RefreshCw size={15}/> Scan League</button>
+            </article>
+            <RoutePanel echo={serviceStatus?.wireguardTrial === "completed" ? serviceStatus.privateEcho : undefined} region={view.region ?? selectedRegion} routed={isActive}
+                sample={sample?.kind === "single" ? sample : undefined}/>
+            <div className="trial-strip" data-action={!!view.trialAction}><ShieldCheck size={16}/>
+                {nativeApp && <p role="status">{view.trialDetail}</p>}
+                {nativeApp && view.trialAction && <>
+                  <p>One private address for all apps. The test disconnects automatically.</p>
+                  <button className="subtle-button" disabled={!!session.pending || testing || view.routed}
+                    onClick={() => { if (view.trialAction) void controller.request({ type: view.trialAction }); }}>
+                    {view.trialButton}
+                  </button>
+                </>}
+            </div>
+            <details className="relay-details" open={!!cards || testing}>
+              <summary>Signed relay diagnostics · {stale ? "Sample expired or provision changed. Test again." : sample ? "Last test" : "No relay sample"}</summary>
+              <p>{scope}</p>{cards}
+              <button className="subtle-button" disabled={locked || view.probeBlocked || !serviceStatus?.pairIdentity} onClick={() => runRetest(true)}>Compare local relays</button>
+            </details>
+          </section>}
+          {page === "games" && !nativeApp && <section className="page">
             <div className="page-heading">
               <div><div className="eyebrow">LEAGUE OF LEGENDS</div>
                 <h1>{view.routed ? "Active session" : "Relay setup"}</h1>
@@ -409,11 +449,11 @@ function App() {
           <footer className="page-footer"><span><span className="footer-dot" /> {nativeApp ? view.label : "Mock environment · no traffic is being redirected"}</span><span>NOLAG · 0.1.0</span></footer>
         </main>
       </div>
-      <div className="toast" role="status" tabIndex={0}>{nativeApp && session.pending ? view.label : session.error ?? notice}</div>
+      <div className="toast" role="status" tabIndex={0}>{nativeApp && session.pending ? view.label : session.error?.includes("waiting for the NoLag service pipe") ? "Service offline · Install the verified service to enable network tests." : session.error ?? notice}</div>
       <div className="bottom-connect">
         <div className="connect-game"><div className="mini-game-icon">{(view.routed ? view.game : game.name).slice(0,1)}</div><div><strong>{view.routed ? view.game : game.name}</strong><small>{nativeApp ? (view.region ?? view.label) : (sessionConnected ? "Mock session running" : "Ready to optimize")}</small></div><ChevronDown size={14}/></div>
-        <div className="connect-controls"><label>{nativeApp ? "Relay location" : "Region"} <select disabled={locked} value={view.region ?? selectedRegion} onChange={(e) => setRegion(e.target.value)}>{view.routed ? <option>{view.region}</option> : <><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></>}</select></label><label>Mode <select disabled={locked} value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">Auto / Smart</option><option value="single-best">Single best</option><option value="always-multipath" disabled>Always multipath (not available)</option><option value="manual" disabled={nativeApp}>Manual{nativeApp ? " (requires multiple configured paths)" : ""}</option></select></label></div>
-        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && (view.probeBlocked))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && session.pending !== "connect" && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={session.pending === "connect" ? handleCancel : sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending === "connect" ? "Cancel" : session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
+        <div className="connect-controls"><label>{nativeApp ? "Relay location" : "Region"} <select disabled={locked || (nativeApp && !serviceStatus?.probeIdentity)} value={view.region ?? selectedRegion} onChange={(e) => setRegion(e.target.value)}>{view.routed ? <option>{view.region}</option> : <><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></>}</select></label><label>Mode <select disabled={locked || nativeApp} value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">{nativeApp ? "Single destination" : "Auto / Smart"}</option><option value="single-best">Single best</option><option value="always-multipath" disabled>Always multipath (not available)</option><option value="manual" disabled={nativeApp}>Manual{nativeApp ? " (requires multiple configured paths)" : ""}</option></select></label></div>
+        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && (view.probeBlocked || !serviceStatus?.probeIdentity))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && session.pending !== "connect" && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={session.pending === "connect" ? handleCancel : sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending === "connect" ? "Cancel" : session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
       </div>
     </div>
   );

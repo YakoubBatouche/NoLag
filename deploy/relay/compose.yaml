@@ -22,7 +22,7 @@ services:
       NOLAG_RELAY_HEALTH_BIND: "127.0.0.1:8088"
       NOLAG_RELAY_POLICY: "/etc/nolag/relay-policy.json"
     volumes:
-      - /etc/nolag/relay-policy.json:/etc/nolag/relay-policy.json:ro
+      - "${NOLAG_RELAY_POLICY_FILE:-/etc/nolag/relay-policy.json}:/etc/nolag/relay-policy.json:ro"
     logging:
       driver: json-file
       options:

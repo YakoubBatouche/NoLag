@@ -87,6 +87,8 @@ if not re.fullmatch(r"[0-9a-fA-F]{64}", public_key):
     raise SystemExit("NOLAG_COORDINATOR_PUBLIC_KEY must be exactly 32 bytes (64 hex characters)")
 PY
 
+[[ "$POLICY_FILE" == /* && "$POLICY_FILE" != *:* ]] || fail "policy path must be absolute and cannot contain a colon"
+export NOLAG_RELAY_POLICY_FILE="$POLICY_FILE"
 export NOLAG_RELAY_ENV_FILE="$ENV_FILE"
 export NOLAG_RELAY_IMAGE_TAG="${NOLAG_RELAY_IMAGE_TAG:-main}"
 COMPOSE_FILE="$SCRIPT_DIR/compose.yaml"

@@ -3,6 +3,7 @@ pub(crate) const RELEASE_GAME: &str = "league-of-legends";
 
 pub mod client;
 pub mod handover;
+pub mod wireguard_trial;
 pub mod flow_tracking;
 pub mod windivert_flow;
 pub mod discovery;

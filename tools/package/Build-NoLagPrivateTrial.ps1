@@ -3,12 +3,13 @@
 [CmdletBinding(DefaultParameterSetName='Private')]
 param(
     [Parameter(Mandatory,ParameterSetName='Private')][string]$Manifest,
+    [Parameter(ParameterSetName='Private')][switch]$LeaguePractice,
     [Parameter(Mandatory,ParameterSetName='Private')][ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ExpectedManifestSha256,
     [Parameter(Mandatory,ParameterSetName='Smoke')][switch]$HostedAssemblyOnly,
     [Parameter(Mandatory)][string]$OutputDirectory
 )
 $ErrorActionPreference='Stop'
-if($env:NOLAG_PRIVATE_MANIFEST_SHA256){throw 'Unexpected inherited service pin.'}
+if($env:NOLAG_PRIVATE_MANIFEST_SHA256 -or $env:NOLAG_LEAGUE_PROFILE_SHA256){throw 'Unexpected inherited service pin.'}
 if($env:CARGO_TARGET_DIR){throw 'A custom target directory is not supported.'}
 $repo=(Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
 if(![IO.Path]::IsPathRooted($OutputDirectory) -or (Test-Path -LiteralPath $OutputDirectory)){throw 'Provide a new absolute output path.'}
@@ -36,17 +37,22 @@ try {
         & cargo build --release --manifest-path apps/desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
         if($LASTEXITCODE){throw 'Desktop build failed.'}
         $profile='release'
-        $env:NOLAG_PRIVATE_MANIFEST_SHA256=$pin
+        if($LeaguePractice){$env:NOLAG_LEAGUE_PROFILE_SHA256=$pin.ToLowerInvariant()}
+        else{$env:NOLAG_PRIVATE_MANIFEST_SHA256=$pin}
         try{
             & cargo build --release -p nolag-service --bin nolag-service
             if($LASTEXITCODE){throw 'Private service build failed.'}
-        }finally{Remove-Item Env:NOLAG_PRIVATE_MANIFEST_SHA256}
+        }finally{
+            if($LeaguePractice){Remove-Item Env:NOLAG_LEAGUE_PROFILE_SHA256}
+            else{Remove-Item Env:NOLAG_PRIVATE_MANIFEST_SHA256}
+        }
     }
     $payload=@("$repo\target\$profile\nolag-service.exe","$repo\apps\desktop\src-tauri\target\$profile\nolag-desktop.exe")
     foreach($exe in $payload){
         if(!(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Missing native executable.'}
     }
-    $check=[Diagnostics.ProcessStartInfo]::new($payload[0],'--check-private-manifest')
+    $checkMode=if($LeaguePractice){'--check-league-profile'}else{'--check-private-manifest'}
+    $check=[Diagnostics.ProcessStartInfo]::new($payload[0],$checkMode)
     $check.UseShellExecute=$false
     $check.CreateNoWindow=$true
     $check.RedirectStandardInput=$true

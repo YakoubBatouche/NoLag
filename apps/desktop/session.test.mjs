@@ -173,3 +173,14 @@ test("owner trial controls cannot send endpoints or confuse echo with gameplay",
     assert.equal(view().trialBusy, false);
   }
 });
+
+test("Practice Tool and private echo never share a start action or result label", () => {
+  const view = trial => sessionView({ ...initialSession, status: {
+    trafficRedirected: false, leagueTrial: true, wireguardTrial: trial
+  } });
+  assert.equal(view("idle").trialAction, "start_league_trial");
+  assert.equal(view("preparing").trialAction, "stop_private_trial");
+  assert.equal(view("verified").label, "Stockholm tunnel active");
+  assert.match(view("completed").trialDetail, /League logs/);
+  assert.equal(view("disabled").trialAction, null);
+});

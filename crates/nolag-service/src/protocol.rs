@@ -23,6 +23,7 @@ pub enum IpcCommand {
     Ping,
     GetStatus,
     StartPrivateTrial {},
+    StartLeagueTrial {},
     StopPrivateTrial {},
     Connect {
         #[serde(rename = "gameId")]
@@ -71,6 +72,8 @@ pub struct ServiceStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_echo: Option<PrivateEcho>,
     #[serde(default)]
+    pub league_trial: bool,
+    #[serde(default)]
     pub wireguard_trial: crate::wireguard_trial::Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_sample: Option<RelaySample>,
@@ -98,6 +101,7 @@ impl Default for ServiceStatus {
     fn default() -> Self {
         Self {
             private_echo: None,
+            league_trial: false,
             wireguard_trial: crate::wireguard_trial::native_status(),
             relay_sample: None,
             probe_identity: None,
@@ -217,7 +221,7 @@ pub fn handle_request(line: &[u8]) -> IpcResponse {
 
     match request.command {
         IpcCommand::Ping | IpcCommand::GetStatus => IpcResponse::success(request_id, status),
-        IpcCommand::StartPrivateTrial {} | IpcCommand::StopPrivateTrial {} =>
+        IpcCommand::StartPrivateTrial {} | IpcCommand::StartLeagueTrial {} | IpcCommand::StopPrivateTrial {} =>
             IpcResponse::failure(request_id, status, "trial_unavailable", "No verified private trial is available."),
         IpcCommand::Disconnect => {
             let mut status = status;

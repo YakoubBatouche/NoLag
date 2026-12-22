@@ -5,15 +5,18 @@ use std::{io::Read, net::SocketAddrV4, time::{SystemTime, UNIX_EPOCH}};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Profile {
+pub(crate) struct Profile {
     game: String,
-    relay: SocketAddrV4,
-    server_key: [u8;32],
-    client_key: [u8;32],
-    target: SocketAddrV4,
-    client_port: u16,
+    region: String,
+    pub(crate) relay: SocketAddrV4,
+    pub(crate) server_key: [u8;32],
+    pub(crate) executable: [u8;32],
+    pub(crate) tool: [u8;32],
+    pub(crate) pid: u32,
+    pub(crate) target: SocketAddrV4,
+    pub(crate) client_port: u16,
     observed_at: u64,
-    expires_at: u64,
+    pub(crate) expires_at: u64,
 }
 
 fn public(addr: SocketAddrV4) -> bool {
@@ -31,12 +34,23 @@ fn public(addr: SocketAddrV4) -> bool {
 fn validated(bytes: &[u8], pin: &str, now:u64) -> Option<Profile> {
     if bytes.len()>2048 || format!("{:x}",Sha256::digest(bytes)) != pin {return None;}
     let p:Profile=serde_json::from_slice(bytes).ok()?;
-    if p.game != crate::RELEASE_GAME || !public(p.target) || !public(p.relay)
+    if p.game != crate::RELEASE_GAME || p.region!="stockholm" || !public(p.target) || !public(p.relay)
         || p.relay.ip()==p.target.ip() || p.relay.port()!=4434 || p.client_port<1024
-        || p.server_key==p.client_key || p.server_key==[0;32] || p.client_key==[0;32]
+        || p.pid==0 || p.server_key==[0;32] || p.executable==[0;32] || p.tool==[0;32]
         || now.checked_sub(p.observed_at)? > 60 || p.expires_at<=now
         || p.expires_at.checked_sub(p.observed_at)? > 900 {return None;}
     Some(p)
+}
+
+pub(crate) fn recovery(bytes:&[u8])->Option<Profile> {
+    if bytes.len()>2048 {return None;}
+    let p:Profile=serde_json::from_slice(bytes).ok()?;
+    validated(bytes,option_env!("NOLAG_LEAGUE_PROFILE_SHA256")?,p.observed_at)
+}
+
+pub(crate) fn approved(bytes:&[u8])->Option<Profile> {
+    validated(bytes, option_env!("NOLAG_LEAGUE_PROFILE_SHA256")?,
+        SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
 pub fn check(input: impl Read) -> bool {
@@ -44,7 +58,9 @@ pub fn check(input: impl Read) -> bool {
     let mut bytes=Vec::new();
     if input.take(2049).read_to_end(&mut bytes).is_err(){return false;}
     let Ok(time)=SystemTime::now().duration_since(UNIX_EPOCH) else{return false};
-    validated(&bytes,pin,time.as_secs()).is_some()
+    validated(&bytes,pin,time.as_secs()).is_some_and(|p|
+        p.expires_at.saturating_sub(time.as_secs())>630 &&
+        crate::wireguard_trial::windows::host::provision::verify_tools(&p))
 }
 
 #[cfg(test)]
@@ -52,8 +68,8 @@ mod tests {
     use super::*;
     #[test]
     fn league_profile_scope(){
-        let mut p=Profile{game:crate::RELEASE_GAME.into(),relay:"11.10.10.1:4434".parse().unwrap(),
-            server_key:[1;32],client_key:[2;32],target:"11.10.10.2:5000".parse().unwrap(),
+        let mut p=Profile{game:crate::RELEASE_GAME.into(),region:"stockholm".into(),relay:"11.10.10.1:4434".parse().unwrap(),
+            server_key:[1;32],pid:10,executable:[2;32],tool:[3;32],target:"11.10.10.2:5000".parse().unwrap(),
             client_port:6000,observed_at:100,expires_at:1000};
         let encode=|p:&Profile|serde_json::to_vec(p).unwrap();
         let valid=|p:&Profile,t|{let b=encode(p);validated(&b,&format!("{:x}",Sha256::digest(&b)),t).is_some()};

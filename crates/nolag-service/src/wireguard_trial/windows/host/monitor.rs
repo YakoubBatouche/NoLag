@@ -130,7 +130,7 @@ impl Monitor for LiveMonitor {
     }
 
     fn challenge(&self, binding: &Binding) -> Option<Evidence> {
-        if binding != &self.binding || !peer(binding) { return None; }
+        if !binding.destination.is_private() || binding != &self.binding || !peer(binding) { return None; }
         let before = counters(binding)?;
         let socket = UdpSocket::bind((binding.local, 0)).ok()?;
         socket.connect((binding.destination, self.port)).ok()?;
@@ -163,4 +163,36 @@ pub fn stopped_network_read() -> bool {
     let Some(first) = read_network(&binding) else { return false };
     first.active.is_none() && !first.baseline.is_empty()
         && read_network(&binding).is_some_and(|s| s.baseline == first.baseline && s.active.is_none())
+}
+
+impl LiveMonitor {
+    pub(super) fn game_counters(&self,start:u64,client:&str)->Option<(u64,u64)> {
+        let key=output(Command::new(WG).args(["show",TUNNEL_NAME,"public-key"]))?;
+        if std::str::from_utf8(&key).ok()?.trim()!=client
+            || !peer(&self.binding) {return None;}
+        let v=values("latest-handshakes",&self.binding)?;
+        let [stamp]=v.as_slice() else{return None;};
+        let now=SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let hs=stamp.parse::<u64>().ok()?;
+        if hs<start || hs>now || now-hs>180 {return None;}
+        counters(&self.binding)
+    }
+}
+
+pub(super) fn league_socket(pid:u32,port:u16)->bool {
+    let script=r#"
+$ErrorActionPreference='Stop'
+$p=Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId="+[uint32]$env:NOLAG_GAME_PID) -Property Name,ExecutablePath,CreationDate
+if($p.Name -ne 'League of Legends.exe' -or !$p.ExecutablePath){exit 1}
+$s=Get-AuthenticodeSignature -LiteralPath $p.ExecutablePath
+if($s.Status -ne 'Valid' -or $s.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'Riot Games, Inc.'){exit 1}
+$u=@(Get-NetUDPEndpoint -LocalPort ([uint16]$env:NOLAG_GAME_PORT))
+if($u.Count -ne 1 -or $u[0].OwningProcess -ne [uint32]$env:NOLAG_GAME_PID -or $u[0].LocalAddress -ne '0.0.0.0'){exit 1}
+'confirmed'
+"#;
+    let mut command=Command::new(POWERSHELL);
+    command.env("PSModulePath",r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules")
+        .env("NOLAG_GAME_PID",pid.to_string()).env("NOLAG_GAME_PORT",port.to_string())
+        .args(["-NoProfile","-NonInteractive","-Command",script]);
+    output(&mut command).is_some_and(|v| v==b"confirmed\r\n" || v==b"confirmed\n")
 }

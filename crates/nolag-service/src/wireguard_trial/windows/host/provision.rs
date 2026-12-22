@@ -209,7 +209,14 @@ impl Manifest {
     }
 }
 
-pub fn approved_build() -> bool { approved_digest().is_some() }
+pub(crate) fn verify_tools(p:&crate::league_profile::Profile)->bool {
+    approved_digest().is_none() &&
+    super::pinned(Path::new(super::EXE),p.executable,64<<20).is_some() &&
+    super::pinned(Path::new(super::monitor::WG),p.tool,32<<20).is_some()
+}
+
+pub fn league_build() -> bool { option_env!("NOLAG_LEAGUE_PROFILE_SHA256").is_some() }
+pub fn approved_build() -> bool { approved_digest().is_some() || league_build() }
 
 fn provision_or_recover() -> Option<Controller> {
     let digest = approved_digest()?;
@@ -241,6 +248,10 @@ fn provision_or_recover() -> Option<Controller> {
 }
 
 pub fn bootstrap() -> Controller {
+    if league_build() {
+        if approved_digest().is_some() { return Controller::blocked(); }
+        return league_controller().unwrap_or_else(Controller::blocked);
+    }
     if !approved_build() { return Controller::default(); }
     provision_or_recover().unwrap_or_else(Controller::blocked)
 }
@@ -303,4 +314,42 @@ fn no_unsigned_manifest_or_override() {
     assert!(parse_pin(&"xx".repeat(32)).is_none());
     assert!(parse_pin("ff").is_none());
     if !approved_build() { assert!(!bootstrap().request(true)); }
+}
+
+// No privileged path or manifest comes from a desktop command.
+fn league_controller() -> Option<Controller> {
+    use std::io::Seek;
+    use crate::league_profile::{approved,recovery};
+    let root=Path::new(PROFILE).parent()?;
+    protected_parent(root).ok()?;
+    let digest=parse_pin(option_env!("NOLAG_LEAGUE_PROFILE_SHA256")?)?;
+    let mut f=super::pinned(&root.join("approved.json"),digest,2048)?;
+    f.rewind().ok()?;
+    let mut bytes=Vec::new();
+    f.take(2049).read_to_end(&mut bytes).ok()?;
+    let p=recovery(&bytes)?;
+    let binding=p.binding();
+    let _wg=super::pinned(Path::new(super::monitor::WG),p.tool,32<<20)?;
+    let _exe=super::pinned(Path::new(super::EXE),p.executable,64<<20)?;
+    let fresh=!root.join(JOURNAL).try_exists().ok()?;
+    let mut client=String::new();
+    if fresh {
+        approved(&bytes)?;
+        let monitor=LiveMonitor::capture(binding.clone(),p.target.port(),p.tool,Arc::default())?;
+        let secret=generate_secret().ok()?;
+        let public=public_key(&secret)?;
+        client=String::from_utf8(public.clone()).ok()?;
+        let (receipt,encrypted)=binding.issue(&secret,p.executable).ok()?;
+        let record=Journal{receipt:receipt.record().to_vec(),network:monitor.baseline().to_vec(),
+            tool:p.tool,port:p.target.port(),local:binding.local,request:bytes.clone(),expires_at:p.expires_at};
+        stage(root,&encrypted,&record).ok()?;
+        exclusive(&root.join("client.pub"),&public).ok()?;
+        exclusive(&root.join(CLAIM),b"league-only").ok()?;
+    }
+    let r=read_record(&root.join(JOURNAL))?;
+    if r.request!=bytes || r.tool!=p.tool || r.port!=p.target.port() || r.local!=binding.local ||
+        r.expires_at!=p.expires_at {return None;}
+    let receipt=Receipt::restore(binding.clone(),r.receipt.as_slice().try_into().ok()?)?;
+    let monitor=LiveMonitor::resume(binding,r.port,r.tool,r.network)?;
+    super::control::league(bytes,client,receipt,monitor,fresh)
 }

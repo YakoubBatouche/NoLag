@@ -6,6 +6,7 @@ export type RoutingMode = "smart" | "single_best" | "always_multipath" | "manual
 export type ServiceCommand =
   | { type: "ping" }
   | { type: "start_private_trial" }
+  | { type: "start_league_trial" }
   | { type: "stop_private_trial" }
   | { type: "get_status" }
   | { type: "disconnect" }
@@ -36,6 +37,7 @@ export interface ObservedGameDestination {
 
 export interface ServiceStatus {
   privateEcho?: import("../echo").Echo;
+  leagueTrial?: boolean;
   wireguardTrial?: "disabled" | "idle" | "preparing" | "verified" | "cleanup_required" | "stopping" | "completed" | "cancelled" | "failed";
   relaySample?: RelaySample;
   pairIdentity?: string;

@@ -68,6 +68,7 @@ struct Slot {
 type Window = Arc<std::sync::OnceLock<(u64, [u64; 10])>>;
 
 pub struct Controller {
+    active: Arc<AtomicBool>,
     echo: Option<(String, Window)>,
     slot: Arc<Mutex<Slot>>,
     cancel: Arc<AtomicBool>,
@@ -76,7 +77,7 @@ pub struct Controller {
 impl Default for Controller {
     fn default() -> Self {
         Self {
-            echo: None,
+            active: Arc::default(), echo: None,
             slot: Arc::new(Mutex::new(Slot {
                 state: Status::Disabled, operation: None, running: false,
             })),
@@ -92,7 +93,7 @@ impl Controller {
         c
     }
     fn new(op: Box<dyn Operation>, state: Status, cancel: Arc<AtomicBool>) -> Self {
-        Self { echo: None, slot: Arc::new(Mutex::new(Slot { state, operation: Some(op), running: false })), cancel }
+        Self { active: Arc::default(), echo: None, slot: Arc::new(Mutex::new(Slot { state, operation: Some(op), running: false })), cancel }
     }
 
     pub fn completed_echo(&self) -> Option<crate::protocol::PrivateEcho> {
@@ -106,6 +107,9 @@ impl Controller {
         let Ok(s) = self.slot.lock() else { return Status::CleanupRequired };
         if s.state == Status::Idle && !s.operation.as_ref().is_some_and(|op| op.valid()) {
             return Status::Disabled;
+        }
+        if s.state==Status::Preparing && self.active.load(Ordering::Acquire) {
+            return Status::Verified;
         }
         s.state
     }
@@ -222,4 +226,40 @@ fn publish_echo_only_after_verified_teardown() {
     let sample = c.completed_echo().unwrap();
     assert_eq!(sample.sampled_at, 123);
     assert_eq!(sample.rtt_us, [65000; 10]);
+}
+
+struct League {
+    active: Arc<AtomicBool>,
+    bytes: Vec<u8>,
+    client: String,
+    host: ServiceHost<ReservedService, LiveMonitor>,
+}
+
+impl Operation for League {
+    fn valid(&self) -> bool {
+        crate::league_profile::approved(&self.bytes).is_some() && !self.client.is_empty()
+    }
+    fn run(&mut self,cancel:&AtomicBool)->bool {
+        let Some(profile)=crate::league_profile::approved(&self.bytes) else {return false};
+        super::game::run(&self.bytes,&self.client,&mut self.host,cancel,&self.active,|target,port|{
+            target==profile.target && port==profile.client_port &&
+                super::monitor::league_socket(profile.pid,port)
+        })==super::game::Outcome::Completed
+    }
+    fn cleanup(&mut self)->bool {
+        use super::super::WindowsHost;
+        self.host.remove_owned()
+    }
+}
+
+pub(super) fn league(bytes:Vec<u8>,client:String,receipt:Receipt,monitor:LiveMonitor,fresh:bool)
+    ->Option<Controller> {
+    let host=ServiceHost::open(receipt,monitor)?;
+    let active=Arc::default();
+    let mut op=League{bytes,client,host,active:Arc::clone(&active)};
+    let state=if !op.cleanup() {Status::CleanupRequired}
+        else if fresh && op.valid() {Status::Idle} else {Status::Cancelled};
+    let mut controller=Controller::new(Box::new(op),state,Arc::default());
+    controller.active=active;
+    Some(controller)
 }

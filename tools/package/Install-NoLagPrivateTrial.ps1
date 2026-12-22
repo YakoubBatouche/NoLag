@@ -3,6 +3,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Check','Install','Remove')][string]$Mode='Check',
+    [switch]$LeaguePractice,
     [Parameter(Mandatory)][ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ExpectedPackage
 )
 $ErrorActionPreference='Stop'
@@ -162,7 +163,8 @@ try {
             try{$held[$i].Position=0;$held[$i].CopyTo($out);$out.Flush($true)}finally{$out.Dispose()}
             if((Get-FileHash -LiteralPath $dest).Hash -ne $digests[$i]){throw 'Staged payload changed.'}
         }
-        $start=[Diagnostics.ProcessStartInfo]::new("$root\nolag-service.exe",'--check-private-manifest')
+        $checkMode=if($LeaguePractice){'--check-league-profile'}else{'--check-private-manifest'}
+        $start=[Diagnostics.ProcessStartInfo]::new("$root\nolag-service.exe",$checkMode)
         $start.UseShellExecute=$false
         $start.CreateNoWindow=$true
         $start.WorkingDirectory=$root

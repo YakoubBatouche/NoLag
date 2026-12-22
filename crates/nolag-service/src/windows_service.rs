@@ -112,14 +112,21 @@ impl ServiceRuntime {
             self.observer_status.message.clone()
         };
 
+        let trial_state=self.trial.status();
+        let game_test=crate::wireguard_trial::windows::host::provision::league_build();
+        let verified=game_test && trial_state==crate::wireguard_trial::Status::Verified;
+        let message=if game_test && self.trial.busy() {
+            "Practice Tool destination route in progress. Check tunnel status before leaving.".into()
+        } else {message};
         ServiceStatus {
-            wireguard_trial: self.trial.status(),
+            league_trial: crate::wireguard_trial::windows::host::provision::league_build(),
+            wireguard_trial: trial_state,
             private_echo: self.trial.completed_echo(),
             service_version: crate::protocol::SERVICE_VERSION.to_owned(),
-            service_state: if redirected { "connected" } else { "ready" }.to_owned(),
+            service_state: if redirected || verified { "connected" } else { "ready" }.to_owned(),
             capture_backend: if capture_available { "WinDivert".to_owned() } else { "unavailable".to_owned() },
             capture_available,
-            traffic_redirected: redirected,
+            traffic_redirected: redirected || verified,
             relay_sample: None,
             probe_identity: provision_identity(&[PRIMARY]),
             pair_identity: load_pair().ok().map(|(_, _, identity)| identity),
@@ -127,8 +134,8 @@ impl ServiceRuntime {
             flow_observer_active,
             flow_observer_message,
             observed_game_destinations,
-            active_game_id: game_id,
-            active_region_id: region_id,
+            active_game_id: if verified {Some(crate::RELEASE_GAME.into())} else {game_id},
+            active_region_id: if verified {Some("Stockholm".into())} else {region_id},
             message,
         }
     }
@@ -501,16 +508,18 @@ async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime, owner: &A
         IpcCommand::Ping | IpcCommand::GetStatus => {
             runtime_response(request_id, true, status, None)
         }
-        IpcCommand::StartPrivateTrial {} | IpcCommand::StopPrivateTrial {} => {
-            let start = matches!(request.command, IpcCommand::StartPrivateTrial {});
+        IpcCommand::StartPrivateTrial {} | IpcCommand::StartLeagueTrial {} | IpcCommand::StopPrivateTrial {} => {
+            let start = !matches!(request.command, IpcCommand::StopPrivateTrial {});
+            let correct = matches!(request.command, IpcCommand::StartLeagueTrial {}) ==
+                crate::wireguard_trial::windows::host::provision::league_build();
             let accepted = if start {
                 if let Ok(_guard) = runtime.connect_lock.try_lock() {
-                    runtime.active_connection.lock().await.is_none() && runtime.trial.request(true)
+                    correct && runtime.active_connection.lock().await.is_none() && runtime.trial.request(true)
                 } else { false }
             } else { runtime.trial.request(false) };
             runtime_response(request_id, accepted, runtime.status().await, (!accepted).then(|| IpcError {
                 code: "trial_unavailable".into(),
-                message: "No verified private trial is available for this action.".into(),
+                message: "No verified trial is available for this action.".into(),
             }))
         }
         IpcCommand::Connect { game_id, region_id, routing_mode } => {

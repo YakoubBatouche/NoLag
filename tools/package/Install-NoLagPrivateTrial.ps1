@@ -36,6 +36,31 @@ function Assert-Identity([string]$Name) {
     if(!$record -or $record.StartName -ne 'LocalSystem' -or $record.StartMode -ne 'Manual' -or
         $record.PathName -cne $commands[$Name]){throw 'Unrecognized service. Operation stopped.'}
 }
+# Match the official WireGuard manager/install.go tunnel service token and dependencies.
+# SERVICE_SID_TYPE_UNRESTRICTED adds the service SID to the service process token.
+function Register-TrialServices {
+    foreach($n in $commands.Keys){
+        $params=@{Name=$n;BinaryPathName=$commands[$n];StartupType='Manual'}
+        if($n -ceq $tunnel){$params.DependsOn=@('Nsi','TcpIp')}
+        New-Service @params | Out-Null
+        [void]$created.Add($n)
+        Assert-Identity $n
+        if($n -ceq $tunnel){
+            Set-TrialTunnelSid
+            $key="HKLM:\SYSTEM\CurrentControlSet\Services\$tunnel"
+            $cfg=Get-ItemProperty -LiteralPath $key -Name ServiceSidType,DependOnService
+            if($cfg.ServiceSidType -ne 1 -or @($cfg.DependOnService).Count -ne 2 -or
+                $cfg.DependOnService -notcontains 'Nsi' -or $cfg.DependOnService -notcontains 'TcpIp'){
+                throw 'WireGuard tunnel registration mismatch.'
+            }
+        }
+    }
+}
+function Set-TrialTunnelSid {
+    & "$env:SystemRoot\System32\sc.exe" sidtype $tunnel unrestricted | Out-Null
+    if($LASTEXITCODE){throw 'WireGuard service SID setup failed.'}
+}
+
 function Remove-Owned([string]$Name) {
     Assert-Identity $Name
     $s=Get-Service -Name $Name
@@ -126,7 +151,7 @@ try {
     if($Mode -eq 'Check'){Write-Output 'Payload digest and WireGuard signatures verified. No installation performed.';return}
     $ownRoot=$false
     $ownKey=$false
-    $created=@()
+    $created=[Collections.Generic.List[string]]::new()
     try{
         New-PrivateDirectory $root $true
         $ownRoot=$true
@@ -157,11 +182,7 @@ try {
         $k=$hklm.CreateSubKey($reg,'ReadWriteSubTree',$acl)
         $ownKey=$true
         try{$k.SetValue('InstallerUserSid',$me.User.Value);$k.SetValue('TrialReceipt',$id);$k.Flush()}finally{$k.Dispose()}
-        foreach($n in $commands.Keys){
-            New-Service -Name $n -BinaryPathName $commands[$n] -StartupType Manual | Out-Null
-            $created+=$n
-            Assert-Identity $n
-        }
+        Register-TrialServices
         Start-Service -Name $service
         Write-Output 'NoLag service registered. Open the desktop as a standard user after operator peer confirmation.'
     } catch {

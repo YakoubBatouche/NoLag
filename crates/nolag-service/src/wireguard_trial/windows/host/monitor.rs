@@ -82,6 +82,7 @@ fn peer(binding: &Binding) -> bool {
 }
 
 pub struct LiveMonitor {
+    pub(super) timings: Arc<std::sync::OnceLock<(u64, [u64; 10])>>,
     binding: Binding,
     baseline: Vec<String>,
     port: u16,
@@ -94,7 +95,7 @@ impl LiveMonitor {
     pub(super) fn resume(binding: Binding, port: u16, tool: [u8;32], baseline: Vec<String>) -> Option<Self> {
         if baseline.is_empty() || port < 1024 { return None; }
         let file = pinned(Path::new(WG), tool, 32 << 20)?;
-        Some(Self { binding, baseline, port, cancel: Arc::new(AtomicBool::new(false)), _tool: file })
+        Some(Self { binding, baseline, port, cancel: Arc::new(AtomicBool::new(false)), timings: Arc::default(), _tool: file })
     }
     pub(super) fn matches(&self, binding: &Binding) -> bool { self.binding == *binding }
     pub(super) fn cancel_flag(&self) -> Arc<AtomicBool> { self.cancel.clone() }
@@ -105,7 +106,7 @@ impl LiveMonitor {
         let file = pinned(Path::new(WG), tool, 32 << 20)?;
         let snapshot = read_network(&binding)?;
         if snapshot.active.is_some() || snapshot.baseline.is_empty() { return None; }
-        Some(Self { binding, baseline: snapshot.baseline, port, cancel, _tool: file })
+        Some(Self { binding, baseline: snapshot.baseline, port, cancel, timings: Arc::default(), _tool: file })
     }
 }
 
@@ -139,6 +140,12 @@ impl Monitor for LiveMonitor {
         let hs = values("latest-handshakes", binding)?;
         let [stamp] = hs.as_slice() else { return None };
         let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        // Retain only a complete authenticated window. The controller also requires
+        // successful verification and restored networking before exposing it.
+        if samples.iter().all(Option::is_some) {
+            let values = samples.map(|s| s.unwrap().as_micros() as u64);
+            let _ = self.timings.set((now, values));
+        }
         Some(Evidence {
             peer: binding.peer, endpoint: binding.endpoint, local: binding.local,
             allowed: vec![(binding.destination, 32)], dns_and_routes_isolated: true,

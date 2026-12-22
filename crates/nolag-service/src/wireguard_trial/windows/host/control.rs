@@ -31,12 +31,16 @@ impl Installed {
         let binding = Binding::approved(&plan, local, t)?;
         if binding != receipt.binding || !monitor.matches(&binding) { return None; }
         let cancel = monitor.cancel_flag();
+        let timings = monitor.timings.clone();
+        let relay_id = approval.relay_id.clone();
         let host = ServiceHost::open(receipt, monitor)?;
         let mut trial = Trial::recover(WindowsAdapter::new(host, local));
         let state = trial.reconcile(t);
         let state = if !start && state == Status::Idle { Status::Cancelled } else { state };
         let installed = Self { approval, request, trial };
-        Some(Controller::new(Box::new(installed), state, cancel))
+        let mut controller = Controller::new(Box::new(installed), state, cancel);
+        controller.echo = Some((relay_id, timings));
+        Some(controller)
     }
 }
 
@@ -61,7 +65,10 @@ struct Slot {
     running: bool,
 }
 
+type Window = Arc<std::sync::OnceLock<(u64, [u64; 10])>>;
+
 pub struct Controller {
+    echo: Option<(String, Window)>,
     slot: Arc<Mutex<Slot>>,
     cancel: Arc<AtomicBool>,
 }
@@ -69,6 +76,7 @@ pub struct Controller {
 impl Default for Controller {
     fn default() -> Self {
         Self {
+            echo: None,
             slot: Arc::new(Mutex::new(Slot {
                 state: Status::Disabled, operation: None, running: false,
             })),
@@ -84,7 +92,14 @@ impl Controller {
         c
     }
     fn new(op: Box<dyn Operation>, state: Status, cancel: Arc<AtomicBool>) -> Self {
-        Self { slot: Arc::new(Mutex::new(Slot { state, operation: Some(op), running: false })), cancel }
+        Self { echo: None, slot: Arc::new(Mutex::new(Slot { state, operation: Some(op), running: false })), cancel }
+    }
+
+    pub fn completed_echo(&self) -> Option<crate::protocol::PrivateEcho> {
+        if self.status() != Status::Completed { return None; }
+        let (relay_id, timings) = self.echo.as_ref()?;
+        let &(sampled_at, rtt_us) = timings.get()?;
+        Some(crate::protocol::PrivateEcho { relay_id: relay_id.clone(), sampled_at, rtt_us })
     }
 
     pub fn status(&self) -> Status {
@@ -191,4 +206,20 @@ mod tests {
             assert!(!c.request(true));
         }
     }
+}
+
+#[test]
+fn publish_echo_only_after_verified_teardown() {
+    let mut c = Controller::default();
+    let window = Window::default();
+    c.echo = Some(("test".into(), window.clone()));
+    window.set((123, [65000; 10])).unwrap();
+    for state in [Status::Failed, Status::CleanupRequired, Status::Preparing, Status::Cancelled] {
+        c.slot.lock().unwrap().state = state;
+        assert!(c.completed_echo().is_none());
+    }
+    c.slot.lock().unwrap().state = Status::Completed;
+    let sample = c.completed_echo().unwrap();
+    assert_eq!(sample.sampled_at, 123);
+    assert_eq!(sample.rtt_us, [65000; 10]);
 }

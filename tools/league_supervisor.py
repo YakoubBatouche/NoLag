@@ -1,6 +1,6 @@
 """Single-thread Linux worker. Supply a pinned namespace FD and a trusted
 peer reader from the operator. No namespace creation or general forwarding.
-Requires Python 3.12+ for os.setns. Never run inside a shared service thread.
+Python 3.9+ with Linux setns(2). Never run inside a shared service thread.
 """
 import base64
 import os
@@ -13,7 +13,17 @@ from tools.league_flow import relay
 
 
 def _enter(fd):
-    os.setns(fd, os.CLONE_NEWNET)
+    if hasattr(os, "setns") and hasattr(os, "CLONE_NEWNET"):
+        os.setns(fd, os.CLONE_NEWNET)
+        return
+    # Older Amazon Linux Python. Require a network namespace specifically.
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.setns.argtypes = (ctypes.c_int, ctypes.c_int)
+    libc.setns.restype = ctypes.c_int
+    if libc.setns(fd, 0x40000000) != 0:  # CLONE_NEWNET from linux/sched.h
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
 
 
 def _is_isolated():

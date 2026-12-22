@@ -22,6 +22,13 @@ class Lease:
     expires: int
 
     def validate(self, observed: Endpoint, allowed: Endpoint, now: int):
+        for endpoint in (self.game, self.client):
+            if (type(endpoint) is not tuple or len(endpoint) != 2
+                    or type(endpoint[0]) is not str or type(endpoint[1]) is not int
+                    or str(IPv4Address(endpoint[0])) != endpoint[0]):
+                raise ValueError("Noncanonical endpoint")
+        if type(self.expires) is not int or type(self.peer) is not bytes:
+            raise ValueError("Invalid peer or deadline")
         ip = IPv4Address(self.game[0])
         if (not ip.is_global or ip.is_multicast or ip.is_reserved
                 or not 1024 <= self.game[1] <= 65535

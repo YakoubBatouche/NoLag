@@ -213,8 +213,10 @@ function App() {
       try {
         const result = await (pair ? compareLocal : measureRelay)(sendServiceCommand, selectedGame, regionId);
         setLastTest(result);
-        const message = result.scope + " relay test complete: " + result.rtt + " ms RTT, " +
-          result.jitter + " ms jitter, " + result.loss + " probe loss (" + result.replies + ").";
+        const message = result.kind === "single"
+          ? result.scope + " relay test complete: " + result.rtt + " ms RTT, " +
+            result.jitter + " ms jitter, " + result.loss + " probe loss (" + result.replies + ")."
+          : result.scope + " relay comparison complete: " + result.replies + ".";
         setTestFeedback({ kind: "success", message });
         setNotice(message);
       } catch (error) {

@@ -1,6 +1,6 @@
 use crate::protocol::{handle_request, IpcCommand, IpcError, IpcRequest, IpcResponse, ServiceStatus, IPC_PROTOCOL_VERSION, MAX_IPC_LINE_BYTES};
 use std::ffi::{c_void, OsStr, OsString};
-use std::io;
+use std::io::{self, Write};
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr::null_mut;
@@ -592,6 +592,21 @@ async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime, owner: &A
     }
 }
 
+fn startup_log(event: &str) {
+    // The service runs as LocalSystem. Keep startup diagnostics beside the
+    // installed binary, where inherited Program Files ACLs prevent ordinary
+    // users from modifying the log. Never write provisioning material or keys.
+    let Some(path) = std::env::current_exe().ok().map(|exe| exe.with_file_name("NoLag-service-startup.log")) else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)
+            .map(|value| value.as_secs()).unwrap_or_default();
+        let _ = writeln!(file, "{timestamp} {event}");
+        let _ = file.sync_data();
+    }
+}
+
 windows_service::define_windows_service!(ffi_service_main, service_main);
 
 pub fn run_dispatcher() -> windows_service::Result<()> {
@@ -599,8 +614,19 @@ pub fn run_dispatcher() -> windows_service::Result<()> {
 }
 
 fn service_main(_arguments: Vec<OsString>) {
+    std::panic::set_hook(Box::new(|info| {
+        if let Some(location) = info.location() {
+            startup_log(&format!("panic at {}:{}:{}", location.file(), location.line(), location.column()));
+        } else {
+            startup_log("panic without source location");
+        }
+    }));
+    startup_log("service entrypoint entered");
     if let Err(error) = run_service() {
+        startup_log(&format!("run_service returned error: {error}"));
         eprintln!("NoLag service stopped: {error}");
+    } else {
+        startup_log("run_service completed normally");
     }
 }
 
@@ -635,8 +661,11 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             _ => ServiceControlHandlerResult::NotImplemented,
         }
     };
+    startup_log("registering SCM control handler");
     let status = service_control_handler::register(SERVICE_NAME, handler)?;
+    startup_log("SCM control handler registered");
     status.set_service_status(service_status(ServiceState::StartPending, false, 0))?;
+    startup_log("SCM StartPending accepted");
 
     // Finish all bootstrap work and create the protected pipe before reporting
     // Running. Otherwise StartService can return while the desktop still sees
@@ -644,6 +673,7 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let startup = (|| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
         // FLOW observation is optional: a missing or untrusted driver package must
         // not prevent the control service from starting. This observer never redirects packets.
+        startup_log("starting optional FLOW observer bootstrap");
         let flow_observer = if crate::wireguard_trial::windows::host::provision::approved_build() {
             None
         } else { match crate::windivert_observer::WinDivertFlowObserver::start() {
@@ -667,26 +697,34 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
         };
 
+        startup_log("FLOW observer bootstrap complete; constructing service runtime");
         let service_runtime = Arc::new(ServiceRuntime::new(flow_observer.map(Arc::new), observer_status));
+        startup_log("service runtime constructed; building Tokio runtime");
         let async_runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()?;
+        startup_log("Tokio runtime built; creating protected named pipe");
         let listening = create_pipe(true)?;
+        startup_log("protected named pipe created");
         Ok((service_runtime, async_runtime, listening))
     })();
 
     let (service_runtime, async_runtime, listening) = match startup {
         Ok(startup) => startup,
         Err(error) => {
+            startup_log(&format!("startup failed before service became Running: {error}"));
             let _ = status.set_service_status(service_status(ServiceState::Stopped, false, 1));
             return Err(error);
         }
     };
+    startup_log("reporting SCM Running");
     if let Err(error) = status.set_service_status(service_status(ServiceState::Running, true, 0)) {
+        startup_log(&format!("SCM Running update failed: {error}"));
         let _ = status.set_service_status(service_status(ServiceState::Stopped, false, 1));
         return Err(error.into());
     }
+    startup_log("SCM Running accepted; entering named pipe loop");
 
     let result = async_runtime.block_on(async {
         let watchdog_runtime = service_runtime.clone();
@@ -708,10 +746,12 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         service_runtime.disconnect().await;
         result
     });
+    startup_log("named pipe loop exited; restoring owned network state");
     let restored = !service_runtime.trial.busy();
     drop(service_runtime);
     let exit_code = if restored && result.is_ok() { 0 } else { 1 };
     status.set_service_status(service_status(ServiceState::Stopped, false, exit_code))?;
+    startup_log("SCM Stopped reported");
     result?;
     Ok(())
 }

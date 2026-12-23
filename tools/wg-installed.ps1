@@ -38,8 +38,9 @@ $env:CARGO_TARGET_DIR="$stage\target"
 # Keep the release validator intact. Emit only the failed stage in this disposable copy.
 Substitute "$src\league_profile.rs" 'let Some(pin)=option_env!("NOLAG_LEAGUE_PROFILE_SHA256") else{return false};' 'let Some(pin)=option_env!("NOLAG_LEAGUE_PROFILE_SHA256") else{eprintln!("SCM missing compile pin");return false};'
 Substitute "$src\league_profile.rs" 'validated(&bytes,pin,time.as_secs()).is_some_and(|p|' 'if format!("{:x}",Sha256::digest(&bytes))!=pin {eprintln!("SCM byte pin mismatch len={} bom={}",bytes.len(),bytes.starts_with(&[239,187,191]));} else if let Err(err)=serde_json::from_slice::<Profile>(&bytes){eprintln!("SCM schema line={} col={}",err.line(),err.column());} else if validated(&bytes,pin,time.as_secs()).is_none(){eprintln!("SCM scope or freshness rejected");} else {eprintln!("SCM profile matched; checking lifetime and tools");} validated(&bytes,pin,time.as_secs()).is_some_and(|p|'
-# Close the binary pipe directly. Do not flush an unused text writer into pinned bytes.
-Substitute "$stage\Install-NoLagPrivateTrial.ps1" '$check.StandardInput.Close()' '$check.StandardInput.BaseStream.Close()'
+# Windows PowerShell initializes Process.StandardInput with Console.InputEncoding.
+# AutoFlush writes its preamble during Start, before the first binary copy.
+# Set it only in this disposable launcher, and restore it even on failure.
 function Build-Service {
  & cargo build --offline --locked -q -p nolag-service --bin nolag-service
  if($LASTEXITCODE){throw 'disposable compile failed'}
@@ -67,7 +68,12 @@ function Check-Recovery {
     (Baseline) -cne [IO.File]::ReadAllText("$lab\before")){throw 'SCM recovery incomplete'}
 }
 function Install-Step($mode){
- & "$stage\Install-NoLagPrivateTrial.ps1" -Mode $mode -ExpectedPackage $pin -LeaguePractice
+ $previous=[Console]::InputEncoding
+ try{
+  [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+  if([Console]::InputEncoding.GetPreamble().Length){throw 'SCM input encoding has a preamble'}
+  & "$stage\Install-NoLagPrivateTrial.ps1" -Mode $mode -ExpectedPackage $pin -LeaguePractice
+ }finally{[Console]::InputEncoding=$previous}
 }
 Push-Location $stage
 try {

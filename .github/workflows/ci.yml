@@ -128,7 +128,7 @@ jobs:
         run: docker buildx build --platform linux/arm64 --file deploy/relay/Dockerfile --tag nolag-relay:arm64-ci --load .
       - name: Validate Compose configuration and deployment scripts
         env:
-          NOLAG_RELAY_ENV_FILE: deploy/relay/.env.example
+          NOLAG_RELAY_ENV_FILE: ${{ github.workspace }}/deploy/relay/.env.example
           NOLAG_RELAY_IMAGE_TAG: sha-0000000000000000000000000000000000000000
           NOLAG_COORDINATOR_DOMAIN: test.invalid
         run: |

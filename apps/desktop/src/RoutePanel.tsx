@@ -49,7 +49,7 @@ export function RoutePanel({ echo, routed, region, sample }: {
     <div className="gauges">
       <div><span><Gauge size={14}/>Latency (RTT)</span><b>{sample?.rtt ?? data?.median.toFixed(2) ?? "—"} <small>ms</small></b><em>{data ? "Median · P95 " + data.p95.toFixed(2) + " ms" : sample?.scope ?? "Median · PC to relay"}</em></div>
       <div><span><Activity size={14}/>Jitter</span><b>{sample ? sample.jitter.replace(" ms", "").replace("Unavailable", "—") : data?.jitter.toFixed(2) ?? "—"} <small>ms</small></b><em>P95 of RTT changes</em></div>
-      <div><span><Network size={14}/>Packet loss</span><b>{sample ? sample.loss.replace("%","") : data ? "0.00" : "—"} <small>%</small></b><em>{sample ? sample.replies : data ? "10 of 10 replies verified" : "No verified replies yet"}</em></div>
+      <div><span><Network size={14}/>Relay probe loss</span><b>{sample ? sample.loss.replace("%","") : data ? "0.00" : "—"} <small>%</small></b><em>{sample ? sample.scope + " · not League game-server loss" : data ? "10 of 10 relay replies · not League loss" : "No verified relay replies yet"}</em></div>
     </div>
     <div className="trace"><header>Round-trip time <span>{data ? data.at + " · 10 samples · ms" : sample ? "Summary only" : "Waiting for a verified test"}</span></header>
       <div className="plot">{data ? <svg viewBox="0 0 900 56" preserveAspectRatio="none" role="img" aria-label={"RTT milliseconds " + values.join(", ")}>

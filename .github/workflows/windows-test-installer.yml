@@ -90,6 +90,28 @@ jobs:
           $outputDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer'
           ./tools/package/Build-NoLagWindows.ps1 -WinDivertStagingDirectory (Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging') -OutputDirectory $outputDirectory
 
+          $appExe = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop\src-tauri\target\x86_64-pc-windows-msvc\release\nolag-desktop.exe'
+          if (-not (Test-Path -LiteralPath $appExe -PathType Leaf)) {
+            throw "The expected desktop executable is missing: $appExe"
+          }
+
+          Write-Host 'Launching the packaged NoLag desktop executable for a Windows startup smoke test...'
+          $appProcess = Start-Process -FilePath $appExe -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $appProcess.Refresh()
+            if ($appProcess.HasExited) {
+              throw "NoLag desktop exited during startup smoke test with exit code $($appProcess.ExitCode)."
+            }
+            Write-Host "NoLag desktop stayed running after startup (PID $($appProcess.Id))."
+          }
+          finally {
+            $appProcess.Refresh()
+            if (-not $appProcess.HasExited) {
+              Stop-Process -Id $appProcess.Id -Force
+            }
+          }
+
           $installers = @(Get-ChildItem -LiteralPath $outputDirectory -Filter '*.exe' -File)
           if ($installers.Count -ne 1 -or $installers[0].Length -le 0) {
             throw "Expected exactly one non-empty installer; found $($installers.Count)."
@@ -104,6 +126,8 @@ jobs:
             "Authenticode status: $($signature.Status)"
             'Publisher signature: not provided by this internal build'
             'WinDivert package: upstream 2.2.2-A; binary and driver hashes plus driver signer were verified before packaging'
+            'WebView2: embedded bootstrapper configured; installer still requires internet if runtime is absent'
+            'Desktop executable: Windows process startup smoke test passed before packaging'
             'Do not install if Microsoft Defender or another endpoint protection product quarantines or blocks any file. Do not disable protection or add exclusions.'
             'This is a test build. League/Vanguard compatibility and lower in-game latency are not certified.'
           )

@@ -497,7 +497,41 @@ function App() {
       <div className="toast" role="status" tabIndex={0}>{nativeApp && session.pending ? view.label : session.error?.includes("waiting for the NoLag service pipe") ? "Service offline · Install the verified service to enable network tests." : session.error ?? notice}</div>
       <div className="bottom-connect">
         <div className="connect-game"><div className="mini-game-icon">{(view.routed ? view.game : game.name).slice(0,1)}</div><div><strong>{view.routed ? view.game : game.name}</strong><small>{nativeApp ? (view.region ?? view.label) : (sessionConnected ? "Mock session running" : "Ready to optimize")}</small></div><ChevronDown size={14}/></div>
-        <div className="connect-controls">{nativeApp ? <div className="relay-node"><span>Test server</span><strong>Stockholm · AWS test node</strong></div> : <label>Region <select disabled={locked} value={view.region ?? selectedRegion} onChange={(e) => setRegion(e.target.value)}>{view.routed ? <option>{view.region}</option> : <><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</>}</select></label>}<label>Mode <select disabled={locked || nativeApp} value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">{nativeApp ? "Single destination" : "Auto / Smart"}</option><option value="single-best">Single best</option><option value="always-multipath" disabled>Always multipath (not available)</option><option value="manual" disabled={nativeApp}>Manual{nativeApp ? " (requires multiple configured paths)" : ""}</option></select></label></div>
+        <div className="connect-controls">
+          {nativeApp ? (
+            <div className="relay-node">
+              <span>Test server</span>
+              <strong>Stockholm · AWS test node</strong>
+            </div>
+          ) : (
+            <label>
+              Region
+              <select disabled={locked} value={view.region ?? selectedRegion} onChange={(e) => setRegion(e.target.value)}>
+                {view.routed ? (
+                  <option>{view.region}</option>
+                ) : (
+                  <>
+                    <option>Frankfurt</option>
+                    <option>Paris</option>
+                    <option>London</option>
+                    <option>Stockholm</option>
+                    <option>Madrid</option>
+                    <option>Istanbul</option>
+                  </>
+                )}
+              </select>
+            </label>
+          )}
+          <label>
+            Mode
+            <select disabled={locked || nativeApp} value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}>
+              <option value="smart">{nativeApp ? "Single destination" : "Auto / Smart"}</option>
+              <option value="single-best">Single best</option>
+              <option value="always-multipath" disabled>Always multipath (not available)</option>
+              <option value="manual" disabled={nativeApp}>Manual{nativeApp ? " (requires multiple configured paths)" : ""}</option>
+            </select>
+          </label>
+        </div>
         <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && (view.probeBlocked || !serviceStatus?.coordinatorPaired))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && session.pending !== "connect" && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={session.pending === "connect" ? handleCancel : sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending === "connect" ? "Cancel" : session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
       </div>
     </div>

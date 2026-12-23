@@ -151,6 +151,18 @@ ensure_ecr_repository() {
   fi
   aws ecr put-image-scanning-configuration --region "$REGION" \
     --repository-name "$ECR_REPOSITORY" --image-scanning-configuration scanOnPush=true >/dev/null
+  local policy_error_file
+  policy_error_file="$(mktemp)"
+  if aws ecr get-repository-policy --region "$REGION" --repository-name "$ECR_REPOSITORY" --output json >/dev/null 2>"$policy_error_file"; then
+    rm -f "$policy_error_file"
+    fail "ECR repository $ECR_REPOSITORY has a resource policy. Review/remove it manually before continuing; the helper will not accept a shared repository."
+  elif grep -q "RepositoryPolicyNotFoundException" "$policy_error_file"; then
+    rm -f "$policy_error_file"
+  else
+    cat "$policy_error_file" >&2
+    rm -f "$policy_error_file"
+    fail "Could not verify that ECR repository $ECR_REPOSITORY has no resource policy; no deployment will proceed."
+  fi
 }
 
 verify_ecr_image() {
@@ -179,7 +191,13 @@ publish_ecr_image() {
   existing_digest="$(aws ecr describe-images --region "$REGION" --repository-name "$ECR_REPOSITORY" \
     --image-ids "imageTag=$image_tag" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
   if [[ "$existing_digest" == sha256:* ]]; then
-    printf 'The immutable ECR image already exists; no replacement will be attempted.\n'
+    [[ -s "$STATE_DIR/selected-ecr-image.json" ]] \
+      || fail "ECR already contains this immutable commit tag, but CloudShell has no prior digest record. Refusing to trust an unverified existing image."
+    jq -e --arg sha "$image_sha" --arg account "$ACCOUNT_ID" --arg region "$REGION" --arg digest "$existing_digest" \
+      '.CommitSha == $sha and .AccountId == $account and .Region == $region and .ImageDigest == $digest' \
+      "$STATE_DIR/selected-ecr-image.json" >/dev/null \
+      || fail "The existing immutable ECR tag does not match CloudShell's previous digest record. Refusing to deploy it."
+    printf 'Verified the existing immutable ECR image against the previous CloudShell digest record.\n'
   else
     docker_dir="$(mktemp -d)"
     chmod 0700 "$docker_dir"

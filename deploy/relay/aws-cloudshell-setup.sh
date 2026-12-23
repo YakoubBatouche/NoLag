@@ -246,12 +246,14 @@ INFO
     done
     [[ "$SSM_STATUS" == "Online" ]] || fail "SSM is not Online. Attach AmazonSSMManagedInstanceCore to the existing instance role and ensure SSM Agent can reach Systems Manager; this helper will not edit IAM."
 
+    [[ -s "$STATE_DIR/selected-image-sha" ]] || fail "No image SHA was pinned by open-ports. Run open-ports first."
+    PINNED_IMAGE_SHA="$(cat "$STATE_DIR/selected-image-sha")"
+    [[ "$PINNED_IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "Pinned image SHA in CloudShell state is invalid."
     if [[ -n "${2:-}" ]]; then
       IMAGE_SHA="$(resolve_image_sha "$2")"
+      [[ "$IMAGE_SHA" == "$PINNED_IMAGE_SHA" ]] || fail "Deploy SHA does not match the SHA selected during open-ports."
     else
-      [[ -s "$STATE_DIR/selected-image-sha" ]] || fail "No image SHA was pinned by open-ports. Run open-ports first."
-      IMAGE_SHA="$(cat "$STATE_DIR/selected-image-sha")"
-      [[ "$IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "Pinned image SHA in CloudShell state is invalid."
+      IMAGE_SHA="$PINNED_IMAGE_SHA"
     fi
     verify_public_image "$IMAGE_SHA"
     IMAGE_TAG="sha-$IMAGE_SHA"

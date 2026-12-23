@@ -1,6 +1,6 @@
 # NoLag single AWS test relay + HTTPS coordinator
 
-This bundle targets the existing Stockholm EC2 test instance. It creates no VM and makes no AWS security-group changes. It runs the UDP relay, a one-device coordinator bound to loopback, and Caddy as the HTTPS front end.
+This bundle targets the existing Stockholm EC2 test instance. It creates no VM, EIP, IAM role or additional AWS instance. The optional CloudShell `open-ports` stage adds only TCP 80/443 and UDP 4434 to the existing instance security group after a typed confirmation; it refuses shared security groups and does not modify SSH or unrelated rules. It runs the UDP relay, a one-device coordinator bound to loopback, and Caddy as the HTTPS front end.
 
 ## Network exposure
 

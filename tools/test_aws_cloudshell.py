@@ -40,6 +40,7 @@ class AwsCloudShellSafety(unittest.TestCase):
         self.assertIn('printf \'%s\\n\' "$IMAGE_SHA"', open_stage)
         self.assertIn('selected-image-sha', deploy_stage)
         self.assertIn("No image SHA was pinned by open-ports", deploy_stage)
+        self.assertIn("Deploy SHA does not match the SHA selected during open-ports", deploy_stage)
 
     def test_shared_security_groups_are_rejected_before_any_ingress_change(self):
         open_stage = SOURCE.split("  open-ports)", 1)[1].split("  deploy)", 1)[0]

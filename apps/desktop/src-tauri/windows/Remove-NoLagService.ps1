@@ -2,26 +2,67 @@
 #requires -RunAsAdministrator
 [CmdletBinding()]
 param()
+
 $ErrorActionPreference = 'Stop'
 $serviceName = 'NoLagNetworkService'
+$scExe = Join-Path $env:SystemRoot 'System32\sc.exe'
+
+# Prevent the service from loading WinDivert again after a reboot if deletion is
+# pending. This is important on systems where Windows keeps a kernel image open.
 $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($null -ne $existing) {
-    if ($existing.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+    $scOutput = & $scExe config $serviceName 'start=' 'disabled' 2>&1
+    $scExitCode = $LASTEXITCODE
+    $scOutput | ForEach-Object { Write-Host $_ }
+    if ($scExitCode -ne 0) {
+        throw "Could not disable NoLag automatic startup (sc.exe exit code $scExitCode). NoLag files and configuration have been left in place."
+    }
+
+    $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+    if ($null -ne $existing -and $existing.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
         Stop-Service -Name $serviceName -Force -ErrorAction Stop
-        (Get-Service -Name $serviceName).WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(30))
+        $controller = [System.ServiceProcess.ServiceController]::new($serviceName)
+        try {
+            $controller.WaitForStatus(
+                [System.ServiceProcess.ServiceControllerStatus]::Stopped,
+                [TimeSpan]::FromSeconds(45)
+            )
+        }
+        finally {
+            $controller.Dispose()
+        }
     }
-    & "$env:SystemRoot\System32\sc.exe" delete $serviceName
-    if ($LASTEXITCODE -ne 0) { throw "Could not remove the NoLag service (sc.exe exit code $LASTEXITCODE). Files will be left in place." }
-    for ($attempt = 0; $attempt -lt 20; $attempt++) {
-        if ($null -eq (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) { break }
+
+    # The service must have stopped before its executable or driver files are
+    # removed. Do not require SCM to forget the service record immediately:
+    # Windows can legitimately report ERROR_SERVICE_MARKED_FOR_DELETE (1072)
+    # until the last service handle closes.
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        $serviceState = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $serviceName + "'")
+        if ($null -eq $serviceState -or ($serviceState.State -eq 'Stopped' -and [uint32]$serviceState.ProcessId -eq 0)) {
+            break
+        }
         Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+
+    if ($null -ne $serviceState -and ($serviceState.State -ne 'Stopped' -or [uint32]$serviceState.ProcessId -ne 0)) {
+        throw 'The NoLag service process is still running. Automatic startup has been disabled. Restart Windows once, then retry uninstall.'
     }
-    if ($null -ne (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) {
-        throw 'The NoLag service is still registered or pending deletion. Restart Windows and retry uninstall; installation files and registry configuration have been left in place.'
+
+    $deleteOutput = & $scExe delete $serviceName 2>&1
+    $deleteExitCode = $LASTEXITCODE
+    $deleteOutput | ForEach-Object { Write-Host $_ }
+    if ($deleteExitCode -notin @(0, 1060, 1072)) {
+        throw "Could not remove the NoLag service (sc.exe exit code $deleteExitCode). Automatic startup is disabled; retry uninstall after restarting Windows."
+    }
+    if ($deleteExitCode -eq 1072) {
+        Write-Host 'The NoLag service is marked for deletion. Windows will complete removal when its final service handle closes.'
     }
 }
+
 $registryPath = 'HKLM:\SOFTWARE\NoLag'
 if (Test-Path -LiteralPath $registryPath) {
     Remove-Item -LiteralPath $registryPath -Recurse -Force
 }
-Write-Host 'NoLag service stopped and removed. Protected NoLag session configuration was deleted.'
+Write-Host 'NoLag service stopped and disabled/removed. Protected NoLag session configuration was deleted.'

@@ -3,7 +3,7 @@
 # No instance, role, volume, EIP or security group is created.
 set -Eeuo pipefail
 
-REGION="${AWS_REGION:-eu-north-1}"
+REGION="${NOLAG_AWS_REGION:-eu-north-1}"
 INSTANCE_ID="${NOLAG_INSTANCE_ID:-i-03689e1af42827b20}"
 STATE_DIR="${HOME}/.nolag-cloudshell"
 BACKUP_FILE="$STATE_DIR/latest-backup.json"
@@ -31,7 +31,7 @@ Stages:
   deploy       After backup and ports, install via SSM and grant the EC2 role repo-scoped ECR pull.
 
 Defaults: existing NoLag instance in eu-north-1.
-Override with AWS_REGION or NOLAG_INSTANCE_ID.
+Override with NOLAG_AWS_REGION or NOLAG_INSTANCE_ID.
 The helper never stops, reboots, resizes or replaces the EC2 instance.
 USAGE
 }

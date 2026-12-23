@@ -148,7 +148,7 @@ impl PacketFlowRegistry {
                 }
                 self.next_flow_id += 1;
                 self.flows.insert(key, RegisteredPacketFlow {
-                    game_id: process.game_id.clone(),
+                    game_id: game_id.clone(),
                     process_id: event.process_id,
                     endpoint_id: event.endpoint_id,
                     tuple: event.tuple.clone(),

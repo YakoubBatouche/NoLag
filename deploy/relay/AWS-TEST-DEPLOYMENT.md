@@ -30,9 +30,9 @@ bash aws-cloudshell-setup.sh deploy
 
 The script defaults to the existing NoLag EC2 instance in `eu-north-1`; review the account/instance shown by `preflight`. The backup stage creates multi-volume EBS snapshots and waits for them to complete (storage charges apply). The next stage opens only TCP 80/443 and UDP 4434, after a typed confirmation. The deploy stage requires the instance to be online in Systems Manager and the immutable GHCR image to be anonymously pullable. It uses SSM Run Command and does not need an SSH private key. It will not modify IAM, stop/reboot/resize the instance or create an EIP.
 
-The relay image is published by GitHub Actions for pushes to `feature/route-measurements`. After the first publish, make `nolag-relay` **Public** in the package settings if you accept public access to the relay image. A public GHCR package can be pulled anonymously; GitHub warns that public visibility cannot be reversed to private. Package settings: https://github.com/users/YakoubBatouche/packages/container/package/nolag-relay/settings. <Cite refs={["turn904997search0","turn904997search4"]}/>
+The relay image is published by GitHub Actions for pushes to `feature/route-measurements`. After the first publish, make `nolag-relay` **Public** in the package settings only if you accept public access to the relay image. A public GHCR package can be pulled anonymously; GitHub warns that public visibility cannot be reversed to private. See [GitHub package visibility settings](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility) and [Container registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). Package settings: https://github.com/users/YakoubBatouche/packages/container/package/nolag-relay/settings.
 
-Systems Manager Run Command can manage online EC2 managed nodes without SSH; AWS states Run Command on EC2 has no additional charge. The instance must be SSM-managed and its role must have `AmazonSSMManagedInstanceCore`; this helper deliberately does not edit IAM. <Cite refs={["turn589034search0","turn589034search12"]}/>
+[Systems Manager Run Command](https://docs.aws.amazon.com/systems-manager/latest/userguide/run-command.html) can manage online EC2 managed nodes without SSH; AWS states Run Command on EC2 has no additional charge. The instance must be SSM-managed and its role must have `AmazonSSMManagedInstanceCore`; this helper deliberately does not edit IAM. See the [SSM setup requirements](https://docs.aws.amazon.com/en_en/systems-manager/latest/userguide/run-command-setting-up.html).
 
 The script prints the HTTPS coordinator URL and the one-time pairing code after deployment. The code expires 12 hours after setup. Pair one PC before expiry. Keep the pairing code private.
 
@@ -53,7 +53,7 @@ sudo install -m 0600 deploy/relay/.env.example /etc/nolag/relay.env
 sudoedit /etc/nolag/relay.env
 ```
 
-Set `NOLAG_RELAY_IMAGE_TAG` to an immutable published `sha-<40 hex>` tag. Generate separate 32-byte values for `NOLAG_RELAY_ADMIN_TOKEN` and `NOLAG_COORDINATOR_PAIRING_CODE` using `openssl rand -hex 32`. Set the current EC2 public IPv4 plus `:4434`, and your HTTPS hostname. If GHCR is private, authenticate Docker to `ghcr.io` with a GitHub token that has `read:packages`. Never paste that token into chat or commit it.
+Set `NOLAG_RELAY_IMAGE_TAG` to an immutable published `sha-<40 hex>` tag. Generate separate 32-byte values for `NOLAG_RELAY_ADMIN_TOKEN` and `NOLAG_COORDINATOR_PAIRING_CODE` using `openssl rand -hex 32`. Set the current EC2 public IPv4 plus `:4434`, and your HTTPS hostname. Set `NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX` to a Unix timestamp 12 hours in the future (for example, `date -u -d '+12 hours' +%s`). The coordinator refuses expired pairing codes and will not accept an expiry more than 24 hours away. If GHCR is private, either choose the public-package route described above or authenticate Docker securely on the host using a GitHub token with `read:packages`; never paste that token into chat or commit it.
 
 ## Generate the signing key on the server
 

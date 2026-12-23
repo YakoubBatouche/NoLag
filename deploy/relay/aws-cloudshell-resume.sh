@@ -17,7 +17,7 @@ STATE_DIR="$HOME/.nolag-cloudshell"
 
 fail() { printf 'NoLag resume: %s\n' "$*" >&2; exit 1; }
 
-for tool in aws jq base64 git; do
+for tool in aws jq git; do
   command -v "$tool" >/dev/null 2>&1 || fail "required CloudShell tool missing: $tool"
 done
 
@@ -179,9 +179,7 @@ printf 'RELAY_UDP=%s\n' "$RELAY_ADDRESS"
 printf 'Relay and HTTPS coordinator passed local health checks.\n'
 REMOTE_EOF
 
-REMOTE_B64="$(base64 -w 0 "$REMOTE_FILE")"
-COMMAND_TEXT="printf '%s' '$REMOTE_B64' | base64 -d > /tmp/nolag-cloudshell-resume.sh && chmod 0700 /tmp/nolag-cloudshell-resume.sh && /bin/bash /tmp/nolag-cloudshell-resume.sh"
-jq -n --arg command "$COMMAND_TEXT" '{commands:[$command]}' > "$PARAM_FILE"
+jq -n --rawfile command "$REMOTE_FILE" '{commands:[$command]}' > "$PARAM_FILE"
 COMMAND_ID="$(aws ssm send-command --region "$REGION" --instance-ids "$INSTANCE_ID" \
   --document-name AWS-RunShellScript --comment "NoLag resume after Compose tmpfs fix" \
   --timeout-seconds 1800 --parameters "file://$PARAM_FILE" \

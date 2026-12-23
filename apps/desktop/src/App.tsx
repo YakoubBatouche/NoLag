@@ -35,6 +35,7 @@ function App() {
     ? "Checking Windows service status…"
     : "Mock mode is active. All route values are simulated.");
   const [testing, setTesting] = useState(false);
+  const [testFeedback, setTestFeedback] = useState<{ kind: "running" | "success" | "error"; message: string } | null>(null);
   const [coordinatorUrl, setCoordinatorUrl] = useState("");
   const [pairingCode, setPairingCode] = useState("");
   const [pairing, setPairing] = useState(false);
@@ -182,26 +183,45 @@ function App() {
 
   const runRetest = async (pair = false) => {
     if (nativeApp) {
+      if (!serviceStatus) {
+        const message = "Relay test unavailable: waiting for the Windows service status.";
+        setTestFeedback({ kind: "error", message });
+        setNotice(message);
+        return;
+      }
+      if (!serviceStatus.coordinatorPaired) {
+        const message = "Pair this PC with the NoLag coordinator under Account before testing the relay.";
+        setTestFeedback({ kind: "error", message });
+        setNotice(message);
+        setPage("account");
+        return;
+      }
       if (locked || view.probeBlocked) {
         const reason = view.routed ? "Disconnect the active route first."
           : view.trialBusy ? "Stop the active trial and confirm network recovery first."
-          : !serviceStatus ? "Waiting for the Windows service status."
-          : !serviceStatus.coordinatorPaired ? "Pair this PC with the NoLag coordinator under Account first."
           : "Another service operation is in progress. Try again when it finishes.";
-        setNotice("Relay test unavailable: " + reason);
+        const message = "Relay test unavailable: " + reason;
+        setTestFeedback({ kind: "error", message });
+        setNotice(message);
         return;
       }
+      setPage("games");
       setTesting(true);
       setLastTest(null);
+      setTestFeedback({ kind: "running", message: "Requesting a fresh signed League session for the Stockholm relay. No game traffic is being redirected." });
       setNotice("Testing the League relay in Stockholm…");
       try {
         const result = await (pair ? compareLocal : measureRelay)(sendServiceCommand, selectedGame, regionId);
         setLastTest(result);
-        setNotice(result.scope + " test complete: " + result.rtt + " ms RTT, " +
-          result.jitter + " ms jitter, " + result.loss + " probe loss (" + result.replies + ").");
+        const message = result.scope + " relay test complete: " + result.rtt + " ms RTT, " +
+          result.jitter + " ms jitter, " + result.loss + " probe loss (" + result.replies + ").";
+        setTestFeedback({ kind: "success", message });
+        setNotice(message);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        setNotice("Relay test failed: " + message);
+        const detail = error instanceof Error ? error.message : String(error);
+        const message = "Relay test failed: " + detail;
+        setTestFeedback({ kind: "error", message });
+        setNotice(message);
       } finally {
         setTesting(false);
       }
@@ -401,9 +421,9 @@ function App() {
                   </button>
                 </>}
             </div>
-            <details className="relay-details" open={!!cards || testing}>
+            <details className="relay-details" open={!!cards || testing || !!testFeedback}>
               <summary>Signed relay diagnostics · {stale ? "Sample expired or provision changed. Test again." : sample ? "Last test" : "No relay sample"}</summary>
-              <p>{scope}</p>{cards}
+              <p>{scope}</p>{testFeedback && <p className={`relay-feedback ${testFeedback.kind}`} role="status">{testFeedback.message}</p>}{cards}
               <button className="subtle-button" disabled={locked || view.probeBlocked || !serviceStatus?.pairIdentity} onClick={() => runRetest(true)}>Compare local relays</button>
             </details>
           </section>}
@@ -543,7 +563,7 @@ function App() {
             </select>
           </label>
         </div>
-        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && (view.probeBlocked || !serviceStatus?.coordinatorPaired))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && session.pending !== "connect" && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={session.pending === "connect" ? handleCancel : sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending === "connect" ? "Cancel" : session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
+        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && view.probeBlocked)} title={nativeApp ? (serviceStatus?.coordinatorPaired ? "Test the signed Stockholm relay while disconnected" : "Click to open Account and pair this PC before testing.") : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && session.pending !== "connect" && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={session.pending === "connect" ? handleCancel : sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending === "connect" ? "Cancel" : session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
       </div>
     </div>
   );

@@ -104,7 +104,7 @@ function Remove-Files {
         }
         [IO.Directory]::Delete($private)
     }
-    foreach($leaf in 'nolag-desktop.exe','nolag-service.exe'){
+    foreach($leaf in 'nolag-desktop.exe','nolag-service.exe','NoLag-service-startup.log'){
         $p=Join-Path $root $leaf
         if(Test-Path -LiteralPath $p){Assert-Path $p;[IO.File]::Delete($p)}
     }

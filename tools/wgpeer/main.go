@@ -57,6 +57,7 @@ func must(e error){if e!=nil{panic("fixture initialization failed")}}
 func main(){
  if os.Getenv("RUNNER_ENVIRONMENT")!="github-hosted" || os.Getenv("GITHUB_JOB")!="windows-service" || len(os.Args)!=2 {os.Exit(2)}
  time.AfterFunc(110*time.Second,func(){os.Exit(3)})
+ if os.Args[1]=="installed"{installed();return}
  client,e:=ecdh.X25519().GenerateKey(rand.Reader);must(e)
  server,e:=ecdh.X25519().GenerateKey(rand.Reader);must(e)
  t:=tuntest.NewChannelTUN()

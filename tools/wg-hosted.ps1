@@ -100,7 +100,9 @@ if($Mode -eq 'recover'){
 }
 if($Mode -eq 'finish'){
  if(!(Clear-Lab)){throw 'residual tunnel'}
+ try{& "$PSScriptRoot\wg-installed.ps1"}finally{
  Assert-Publisher $msi
  $p=Start-Process msiexec.exe -ArgumentList @('/x',('"'+$msi+'"'),'/qn','/norestart') -PassThru -Wait -WindowStyle Hidden
  if($p.ExitCode -or (Baseline) -cne [IO.File]::ReadAllText("$base\before")){throw 'cleanup incomplete'}
+}
 }

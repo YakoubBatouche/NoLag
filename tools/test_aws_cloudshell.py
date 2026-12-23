@@ -98,6 +98,12 @@ class AwsCloudShellSafety(unittest.TestCase):
         self.assertIn('git -C "$WORK/repo" checkout --quiet --detach FETCH_HEAD', SOURCE)
         self.assertIn("Refusing to overwrite; inspect and back it up first.", SOURCE)
 
+
+    def test_remote_deploy_reuses_amazon_linux_curl_minimal(self):
+        self.assertIn("dnf install -y docker git jq openssl", SOURCE)
+        self.assertNotIn("dnf install -y docker curl git jq openssl", SOURCE)
+        self.assertIn('command -v curl >/dev/null 2>&1 || { echo "curl command is unavailable after package installation."; exit 1; }', SOURCE)
+
     def test_pinned_compose_binary_hash_matches_v561_release(self):
         self.assertIn('COMPOSE_VERSION="v5.6.1"', SOURCE)
         self.assertIn('COMPOSE_SHA256="47737f4236e6d3ccea7291995203f8f018058783b4c3a9469119811a0b5db8c0"', SOURCE)

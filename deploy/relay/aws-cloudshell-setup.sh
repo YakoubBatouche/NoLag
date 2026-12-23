@@ -8,7 +8,7 @@ INSTANCE_ID="${NOLAG_INSTANCE_ID:-i-03689e1af42827b20}"
 STATE_DIR="${HOME}/.nolag-cloudshell"
 BACKUP_FILE="$STATE_DIR/latest-backup.json"
 REPO="YakoubBatouche/NoLag"
-BRANCH="feature/route-measurements"
+BRANCH="main"
 IMAGE_NAME="ghcr.io/yakoubbatouche/nolag-relay"
 ECR_REPOSITORY="nolag-relay"
 ECR_PULL_POLICY_NAME="NoLagEcrPull"
@@ -184,7 +184,7 @@ publish_ecr_image() {
     docker_dir="$(mktemp -d)"
     chmod 0700 "$docker_dir"
     export DOCKER_CONFIG="$docker_dir"
-    trap 'rm -rf "$docker_dir"; unset DOCKER_CONFIG GHCR_READ_TOKEN' EXIT
+    trap 'rm -rf "$docker_dir"; unset DOCKER_CONFIG ghcr_token' EXIT
     aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$(ecr_registry)" >/dev/null
     printf 'A temporary GitHub credential is needed to read the private GHCR package.\n'
     printf 'Create a classic token with read:packages only; enter it here, not in chat or a command.\n'
@@ -221,13 +221,14 @@ ensure_instance_ecr_pull_policy() {
   repo_arn="arn:aws:ecr:$REGION:$ACCOUNT_ID:repository/$ECR_REPOSITORY"
   if existing="$(aws iam get-role-policy --role-name "$role" --policy-name "$ECR_PULL_POLICY_NAME" --query PolicyDocument --output json 2>/dev/null)"; then
     jq -e --arg arn "$repo_arn" '
-      def actions: if (.Action|type) == "array" then .Action else [.Action] end;
-      def has($action; $resource): any(.Statement[]?; .Effect == "Allow" and (actions | index($action)) and .Resource == $resource);
-      has("ecr:GetAuthorizationToken"; "*")
-      and has("ecr:BatchCheckLayerAvailability"; $arn)
-      and has("ecr:BatchGetImage"; $arn)
-      and has("ecr:GetDownloadUrlForLayer"; $arn)
-    ' <<<"$existing" >/dev/null || fail "An inline policy named $ECR_PULL_POLICY_NAME already exists on role $role but does not match the required scoped ECR read policy. Review it manually; it was not overwritten."
+      .Version == "2012-10-17"
+      and (.Statement | length) == 2
+      and any(.Statement[]; .Sid == "GetEcrAuthorizationToken" and .Effect == "Allow"
+        and .Action == ["ecr:GetAuthorizationToken"] and .Resource == "*")
+      and any(.Statement[]; .Sid == "PullOnlyNoLagRelayRepository" and .Effect == "Allow"
+        and .Action == ["ecr:BatchCheckLayerAvailability","ecr:BatchGetImage","ecr:GetDownloadUrlForLayer"]
+        and .Resource == $arn)
+    ' <<<"$existing" >/dev/null || fail "An inline policy named $ECR_PULL_POLICY_NAME already exists on role $role but is not exactly the required scoped ECR read policy. Review it manually; it was not overwritten."
     printf 'Existing scoped ECR pull policy verified on role %s.\n' "$role"
     return
   fi

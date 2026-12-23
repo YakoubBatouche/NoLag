@@ -24,7 +24,7 @@ foreach ($scriptPath in @($upgradeScript, $removeScript)) {
 }
 
 $upgradeText = Get-Content -LiteralPath $upgradeScript -Raw
-foreach ($required in @("start=' 'disabled'", 'Restart Windows once', 'nolag-service.exe')) {
+foreach ($required in @("start=' 'disabled'", 'restart Windows once', 'nolag-service.exe')) {
     if (-not $upgradeText.Contains($required)) {
         throw "Upgrade recovery safeguard missing: $required"
     }

@@ -85,6 +85,15 @@ class RelayPreflight(unittest.TestCase):
         self.assertEqual(compose.count(expected), 2)
         self.assertNotIn("tmpfs: [/tmp:rw,noexec,nosuid,nodev,size=16m]", compose)
 
+    def test_caddy_retains_minimal_bind_capability_without_no_new_privileges(self):
+        compose = (RELAY / "compose.yaml").read_text(encoding="utf-8")
+        relay_service, caddy_service = compose.split("  coordinator-https:", 1)
+        self.assertIn('security_opt: [no-new-privileges:true]', relay_service)
+        self.assertIn('user: "1000:1000"', caddy_service)
+        self.assertIn("cap_drop: [ALL]", caddy_service)
+        self.assertIn("cap_add: [NET_BIND_SERVICE]", caddy_service)
+        self.assertNotIn("no-new-privileges", caddy_service)
+
     def test_caddy_exposes_only_coordinator_api(self):
         compose = (RELAY / "compose.yaml").read_text(encoding="utf-8")
         caddy = (RELAY / "Caddyfile").read_text(encoding="utf-8")

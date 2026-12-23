@@ -19,6 +19,7 @@ use windows_service::service::{
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::service_dispatcher;
 use windows_sys::Win32::Foundation::{GetLastError, LocalFree};
+use windows_sys::Win32::System::Registry::RegFlushKey;
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -512,11 +513,20 @@ async fn enroll_coordinator_device(coordinator_url: &str, pairing_code: &str) ->
         .map_err(|_| "Could not store the coordinator verification key.".to_owned())?;
     key.set_value(COORDINATOR_DEVICE_TOKEN_VALUE, &*token_registry_value)
         .map_err(|_| "Could not store the device token in the protected machine registry.".to_owned())?;
-    key.flush().map_err(|_| "Could not flush the protected pairing settings.".to_owned())?;
+    flush_coordinator_registry(&key)?;
     token.zeroize();
     token_registry_value.zeroize();
     let _ = enrolled.paired_at_unix;
     Ok(())
+}
+
+fn flush_coordinator_registry(key: &RegKey) -> Result<(), String> {
+    let status = unsafe { RegFlushKey(key.raw_handle()) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!("Windows could not durably flush the protected NoLag registry key (error {status})."))
+    }
 }
 
 fn coordinator_settings() -> Result<(reqwest::Url, Zeroizing<String>, [u8; 32]), String> {
@@ -623,7 +633,7 @@ async fn request_fresh_session(
         .map_err(|_| "The protected NoLag machine registry is unavailable.".to_owned())?;
     key.set_value(PRIMARY, &*json)
         .map_err(|_| "Could not store the short-lived League session securely.".to_owned())?;
-    key.flush().map_err(|_| "Could not flush the signed League session to the protected registry.".to_owned())?;
+    flush_coordinator_registry(&key)?;
     Ok((signed, public_key))
 }
 

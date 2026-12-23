@@ -31,8 +31,10 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Security_Cryptography",
-  "Win32_Security_WinTrust"
+  "Win32_Security_WinTrust",
+  "Win32_System_Registry"
 ] }
+hex.workspace = true
 winreg = "0.56"
 libloading = "0.8.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

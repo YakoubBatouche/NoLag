@@ -704,8 +704,14 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             .worker_threads(2)
             .enable_all()
             .build()?;
-        startup_log("Tokio runtime built; creating protected named pipe");
-        let listening = create_pipe(true)?;
+        startup_log("Tokio runtime built; entering it to create the protected named pipe");
+        // Tokio's Windows named-pipe wrapper registers the handle with the
+        // runtime IOCP driver in PollEvented::new. Build the listener while
+        // this runtime is entered, then drop the guard before block_on below.
+        let listening = {
+            let _runtime_guard = async_runtime.enter();
+            create_pipe(true)?
+        };
         startup_log("protected named pipe created");
         Ok((service_runtime, async_runtime, listening))
     })();

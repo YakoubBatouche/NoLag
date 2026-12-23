@@ -135,7 +135,10 @@ fn decode_flow_address(
 ) -> Result<IpAddr, WindivertFlowDecodeError> {
     debug_assert_eq!(bytes.len(), 16);
     let mut octets = [0_u8; 16];
-    for (index, word) in bytes.chunks_exact(4).enumerate() {
+    // WinDivert stores the four UINT32 address words least-significant
+    // word first. Each word's bytes are interpreted in big-endian address
+    // order, so reverse the word order when reconstructing the 16-byte IP.
+    for (index, word) in bytes.chunks_exact(4).rev().enumerate() {
         let value = u32::from_le_bytes(word.try_into().expect("four-byte address word"));
         octets[index * 4..index * 4 + 4].copy_from_slice(&value.to_be_bytes());
     }
@@ -160,9 +163,11 @@ mod tests {
             IpAddr::V4(value) => value.to_ipv6_mapped().octets(),
             IpAddr::V6(value) => value.octets(),
         };
+        // WinDivert stores UINT32 address words least-significant first.
         for (index, chunk) in record[offset..offset + 16].chunks_exact_mut(4).enumerate() {
+            let source = 12 - index * 4;
             let word = u32::from_be_bytes(
-                octets[index * 4..index * 4 + 4].try_into().unwrap()
+                octets[source..source + 4].try_into().unwrap()
             );
             chunk.copy_from_slice(&word.to_le_bytes());
         }

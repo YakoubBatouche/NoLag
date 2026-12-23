@@ -284,9 +284,10 @@ case "$MODE" in
     cat <<'INFO'
 Preflight made no AWS changes.
 Run the next stages separately and review each prompt:
+  publish-ecr private GHCR-to-ECR image copy; requires hidden read:packages token.
   backup      billable EBS snapshots; requires typed confirmation.
   open-ports  TCP 80/443 and UDP 4434 only; requires typed confirmation.
-  deploy      SSM installation; requires backup, ports, public image and SSM Online.
+  deploy      SSM installation; requires backup, private ECR image, ports and SSM Online.
 INFO
     ;;
 

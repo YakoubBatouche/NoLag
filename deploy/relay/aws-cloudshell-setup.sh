@@ -16,8 +16,8 @@ usage() {
 Usage:
   bash aws-cloudshell-setup.sh preflight
   bash aws-cloudshell-setup.sh backup
-  bash aws-cloudshell-setup.sh open-ports
-  bash aws-cloudshell-setup.sh deploy [40-character-commit-sha]
+  bash aws-cloudshell-setup.sh open-ports [optional-commit-sha]
+  bash aws-cloudshell-setup.sh deploy [optional-commit-sha] [40-character-commit-sha]
 
 Stages:
   preflight   Read-only EC2, EBS, security-group and SSM review.
@@ -104,6 +104,30 @@ require_backup() {
   jq -r '.SnapshotIds[]' "$BACKUP_FILE" | sed 's/^/  /'
 }
 
+
+resolve_image_sha() {
+  local image_sha="§{1:-}"
+  if [[ -z "$image_sha" ]]; then
+    image_sha="$(curl -fsSL "https://api.github.com/repos/$REPO/git/ref/heads/$BRANCH" | jq -r '.object.sha')"
+  fi
+  [[ "$image_sha" =~ ^[0-9a-f]{40}$ ]] || fail "image SHA must be a 40-character lowercase commit SHA"
+  printf '%s' "$image_sha"
+}
+
+verify_public_image() {
+  local image_sha="$1" token http_code
+  token="$(curl -fsSL "https://ghcr.io/token?scope=repository:yakoubbatouche/nolag-relay:pull&service=ghcr.io" \
+    | jq -r '.token // .access_token // empty')"
+  [[ -n "$token" ]] || fail "could not obtain anonymous GHCR pull token"
+  http_code="$(curl -sS -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $token" \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+    "https://ghcr.io/v2/yakoubbatouche/nolag-relay/manifests/sha-$image_sha")"
+  unset token
+  [[ "$http_code" == "200" ]] || fail "GHCR image sha-$image_sha is not anonymously pullable (HTTP $http_code). Publish the image and make the package Public before changing AWS networking."
+  printf 'Verified anonymous pull for %s:sha-%s\n' "$IMAGE_NAME" "$image_sha"
+}
+
 rule_is_open_to_world() {
   local group="$1" protocol="$2" port="$3" sg_json
   sg_json="$(aws ec2 describe-security-groups --region "$REGION" --group-ids "$group" --output json)"
@@ -169,10 +193,12 @@ INFO
     FINAL="$(aws ec2 describe-snapshots --region "$REGION" --owner-ids self --snapshot-ids "${SNAPSHOT_IDS[@]}" --output json)"
     [[ "$(jq '[.Snapshots[] | select(.State == "completed")] | length' <<<"$FINAL")" -eq "${#VOLUME_IDS[@]}" ]] \
       || fail "not every snapshot reached completed state"
+    SG_BEFORE="$(aws ec2 describe-security-groups --region "$REGION" --group-ids "${SG_IDS[@]}" --output json)"
     jq -n --arg instance "$INSTANCE_ID" --arg region "$REGION" --arg set "$BACKUP_SET" \
       --argjson ids "$(jq -c '.Snapshots[].SnapshotId' <<<"$FINAL" | jq -s '.')" \
       --argjson snapshots "$(jq -c '.Snapshots' <<<"$FINAL")" \
-      '{InstanceId:$instance,Region:$region,BackupSet:$set,SnapshotIds:$ids,Snapshots:$snapshots,CreatedAt:(now|todate)}' \
+      --argjson security_groups "$SG_BEFORE" \
+      '{InstanceId:$instance,Region:$region,BackupSet:$set,SnapshotIds:$ids,Snapshots:$snapshots,SecurityGroupsBefore:$security_groups,CreatedAt:(now|todate)}' \
       > "$BACKUP_FILE"
     chmod 0600 "$BACKUP_FILE"
     printf '\nCompleted snapshot set saved in CloudShell: %s\n' "$BACKUP_FILE"
@@ -181,7 +207,16 @@ INFO
 
   open-ports)
     require_backup
+    IMAGE_SHA="$(resolve_image_sha "${2:-}")"
+    verify_public_image "$IMAGE_SHA"
     show_instance
+    # Preflight every attached group before adding any rule, to avoid partial
+    # exposure when a group is shared with another EC2 instance.
+    for group in "${SG_IDS[@]}"; do
+      ENI_JSON="$(aws ec2 describe-network-interfaces --region "$REGION" --filters "Name=group-id,Values=$group" --output json)"
+      OTHER_INSTANCES="$(jq -r --arg id "$INSTANCE_ID" '[.NetworkInterfaces[].Attachment.InstanceId | select(. != null and . != $id)] | unique | join(",")' <<<"$ENI_JSON")"
+      [[ -z "$OTHER_INSTANCES" ]] || fail "security group $group is shared with other instances ($OTHER_INSTANCES); refusing to broaden it"
+    done
     cat <<'PORTS'
 This stage can add only:
   TCP 80    Caddy HTTP/ACME challenge
@@ -189,6 +224,7 @@ This stage can add only:
   UDP 4434  authenticated NoLag relay
 All three are opened to 0.0.0.0/0. No SSH, admin (8090), health (8088) or coordinator HTTP (8091) rule is changed.
 INFO
+    printf 'The selected immutable image is: %s:sha-%s\n' "$IMAGE_NAME" "$IMAGE_SHA"
     read -r -p 'Type OPEN NOLAG TEST PORTS to continue: ' approval
     [[ "$approval" == "OPEN NOLAG TEST PORTS" ]] || fail "security-group changes cancelled"
     for group in "${SG_IDS[@]}"; do
@@ -208,22 +244,9 @@ INFO
     done
     [[ "$SSM_STATUS" == "Online" ]] || fail "SSM is not Online. Attach AmazonSSMManagedInstanceCore to the existing instance role and ensure SSM Agent can reach Systems Manager; this helper will not edit IAM."
 
-    IMAGE_SHA="${2:-}"
-    if [[ -z "$IMAGE_SHA" ]]; then
-      IMAGE_SHA="$(curl -fsSL "https://api.github.com/repos/$REPO/git/ref/heads/$BRANCH" | jq -r '.object.sha')"
-    fi
-    [[ "$IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "image SHA must be a 40-character lowercase commit SHA"
+    IMAGE_SHA="$(resolve_image_sha "${2:-}")"
+    verify_public_image "$IMAGE_SHA"
     IMAGE_TAG="sha-$IMAGE_SHA"
-    note "Checking that the immutable GHCR image is publicly pullable"
-    GHCR_TOKEN="$(curl -fsSL "https://ghcr.io/token?scope=repository:yakoubbatouche/nolag-relay:pull&service=ghcr.io" \
-      | jq -r '.token // .access_token // empty')"
-    [[ -n "$GHCR_TOKEN" ]] || fail "could not obtain anonymous GHCR pull token"
-    HTTP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' \
-      -H "Authorization: Bearer $GHCR_TOKEN" \
-      -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
-      "https://ghcr.io/v2/yakoubbatouche/nolag-relay/manifests/$IMAGE_TAG")"
-    unset GHCR_TOKEN
-    [[ "$HTTP_CODE" == "200" ]] || fail "GHCR image $IMAGE_TAG is not anonymously pullable (HTTP $HTTP_CODE). Publish the image and set its package visibility to Public before deploying."
     note "Ready to deploy existing EC2 test node"
     printf 'Instance: %s\nImage: %s:%s\nDomain: https://%s.nip.io\n' "$INSTANCE_ID" "$IMAGE_NAME" "$IMAGE_TAG" "$PUBLIC_IPV4"
     printf 'A 12-hour one-time device-pairing code will be generated on the EC2 host.\n'

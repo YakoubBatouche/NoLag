@@ -40,7 +40,7 @@ Start the NoLag Windows service and desktop app, then launch the game you want t
 Export a narrow policy using the endpoints the NoLag FLOW observer has recorded for that game:
 
 ~~~powershell
-.\tools\local-relay\Export-NoLagLocalGamePolicy.ps1 -GameId valorant
+.\tools\local-relay\Export-NoLagLocalGamePolicy.ps1 -GameId league-of-legends
 ~~~
 
 This release build routes League of Legends only.
@@ -74,7 +74,7 @@ To stop it:
 Keep the relay running, then run for your selected game and in-game region:
 
 ~~~powershell
-.\tools\local-relay\New-NoLagLocalSession.ps1 -GameId valorant -RegionId frankfurt
+.\tools\local-relay\New-NoLagLocalSession.ps1 -GameId league-of-legends -RegionId stockholm
 ~~~
 
 The provisioner signs a one-path, one-hour session, registers it with the loopback admin API, and requests UAC elevation to import it into the protected NoLag registry. The temporary provision file is deleted after a successful import. The coordinator private key remains in the local profile.

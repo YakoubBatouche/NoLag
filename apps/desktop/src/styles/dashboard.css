@@ -47,3 +47,8 @@
 .app-shell .topline{height:41px;margin-bottom:9px}
 .app-shell .league-home .relay-details summary{width:fit-content}
 @media(max-height:700px){.app-shell .topline{height:34px}.app-shell .titlebar{height:35px}.league-home .trial-strip{padding:6px 10px}}
+
+.relay-feedback{margin:10px 0!important;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--raised);line-height:1.5;overflow-wrap:anywhere}
+.relay-feedback.running{border-color:#5b9dff70;color:var(--info)}
+.relay-feedback.success{border-color:#26a26970;color:var(--accent)}
+.relay-feedback.error{border-color:#e5484d70;color:#e0737a}

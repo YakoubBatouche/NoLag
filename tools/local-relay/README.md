@@ -43,7 +43,7 @@ Export a narrow policy using the endpoints the NoLag FLOW observer has recorded 
 .\tools\local-relay\Export-NoLagLocalGamePolicy.ps1 -GameId valorant
 ~~~
 
-Other supported values are league-of-legends and counter-strike-2.
+This release build routes League of Legends only.
 
 The command reads the service's bounded observedGameDestinations status field, selects only the chosen game's flows, discards private, loopback, link-local, multicast, documentation and other non-public addresses, then writes exact IP (/32 or /128) and observed UDP-port entries to the local policy. It does not use broad provider ranges or invented endpoints.
 
@@ -83,7 +83,9 @@ The relay address embedded in the signed provision is 127.0.0.1:4434.
 
 ## 5. Connect from NoLag
 
-Open the NoLag desktop app, select the same game and region used for provisioning, and choose Smart or Single Best. Connect while the game is still running so the exact UDP flow is present.
+For this local test, use `-RegionId stockholm` because the native test app defaults to Stockholm. Open NoLag, leave the Account page unpaired with a remote HTTPS coordinator, select League of Legends / Stockholm, and choose Smart or Single Best. Connect while the game is still running so the exact UDP flow is present.
+
+When no remote coordinator is paired, the Windows service accepts only the imported, signature-verified v1 provision that names `127.0.0.1:4434`. It rejects local provisions that name a remote relay, a different port, another game or region, multiple paths, or an expired session. Once a remote HTTPS coordinator is paired, it takes precedence and local provisions are not used.
 
 Check that the native app status reports traffic redirected. If connection fails, disconnect first, inspect the relay logs under %LOCALAPPDATA%\NoLag\LocalRelay, and check the NoLag service status before retrying.
 

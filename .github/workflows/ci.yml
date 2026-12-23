@@ -64,6 +64,8 @@ jobs:
             'tools/package/Test-PrivateTrialRegistration.ps1',
             'apps/desktop/src-tauri/windows/Register-NoLagService.ps1',
             'apps/desktop/src-tauri/windows/Remove-NoLagService.ps1',
+            'apps/desktop/src-tauri/windows/Prepare-NoLagUpgrade.ps1',
+            'tools/package/Test-NoLagServiceRecovery.ps1',
             'tools/local-relay/Initialize-NoLagLocalRelay.ps1',
             'tools/local-relay/Start-NoLagLocalRelay.ps1',
             'tools/local-relay/Stop-NoLagLocalRelay.ps1',

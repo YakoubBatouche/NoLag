@@ -1,0 +1,114 @@
+name: Build Windows test installer
+
+on:
+  push:
+    branches: [main, feature/route-measurements]
+    paths:
+      - ".github/workflows/windows-test-installer.yml"
+      - "apps/desktop/**"
+      - "crates/**"
+      - "tools/package/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "pnpm-lock.yaml"
+      - "package.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-test-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-installer:
+    name: Build verified NoLag Windows test installer
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Node.js and pnpm
+        uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install desktop dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Download the upstream WinDivert 2.2.2-A archives
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $downloadDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windivert-upstream'
+          New-Item -ItemType Directory -Path $downloadDirectory -Force | Out-Null
+          $binaryArchive = Join-Path $downloadDirectory 'WinDivert-2.2.2-A.zip'
+          $sourceArchive = Join-Path $downloadDirectory 'WinDivert-2.2.2-Source.zip'
+
+          # Download only the upstream release files. Never disable Defender,
+          # restore quarantined files, or add exclusions in this workflow.
+          & curl.exe --fail --location --silent --show-error --output $binaryArchive 'https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip'
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $binaryArchive -PathType Leaf)) {
+            throw 'The official WinDivert binary archive could not be downloaded or was removed by endpoint protection.'
+          }
+          & curl.exe --fail --location --silent --show-error --output $sourceArchive 'https://reqrypt.org/download/WinDivert-2.2.2-Source.zip'
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $sourceArchive -PathType Leaf)) {
+            throw 'The official WinDivert source archive could not be downloaded or was removed by endpoint protection.'
+          }
+
+          $binaryHash = (Get-FileHash -LiteralPath $binaryArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sourceHash = (Get-FileHash -LiteralPath $sourceArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($binaryHash -ne '63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15') {
+            throw "Official WinDivert binary archive SHA-256 mismatch: $binaryHash"
+          }
+          if ($sourceHash -ne '8e904fbeef2a6180ffc533e9b636afd14282af7510e421a9cb381d978302acd9') {
+            throw "Official WinDivert source archive SHA-256 mismatch: $sourceHash"
+          }
+          Write-Host 'Both upstream WinDivert archive hashes match the maintainer-confirmed values.'
+
+      - name: Verify and stage official WinDivert files
+        shell: pwsh
+        run: |
+          $downloadDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windivert-upstream'
+          $stagingDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging'
+          ./tools/package/Prepare-WinDivert.ps1 -ArchivePath (Join-Path $downloadDirectory 'WinDivert-2.2.2-A.zip') -SourceArchivePath (Join-Path $downloadDirectory 'WinDivert-2.2.2-Source.zip') -OutputDirectory $stagingDirectory
+
+      - name: Build the per-machine NSIS test installer
+        shell: pwsh
+        run: |
+          $outputDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer'
+          ./tools/package/Build-NoLagWindows.ps1 -WinDivertStagingDirectory (Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging') -OutputDirectory $outputDirectory
+
+          $installers = @(Get-ChildItem -LiteralPath $outputDirectory -Filter '*.exe' -File)
+          if ($installers.Count -ne 1 -or $installers[0].Length -le 0) {
+            throw "Expected exactly one non-empty installer; found $($installers.Count)."
+          }
+          $signature = Get-AuthenticodeSignature -FilePath $installers[0].FullName
+          $hash = (Get-FileHash -LiteralPath $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $info = @(
+            'NoLag internal Windows test installer'
+            "Source commit: $env:GITHUB_SHA"
+            "Installer: $($installers[0].Name)"
+            "SHA256: $hash"
+            "Authenticode status: $($signature.Status)"
+            'Publisher signature: not provided by this internal build'
+            'WinDivert package: upstream 2.2.2-A; binary and driver hashes plus driver signer were verified before packaging'
+            'Do not install if Microsoft Defender or another endpoint protection product quarantines or blocks any file. Do not disable protection or add exclusions.'
+            'This is a test build. League/Vanguard compatibility and lower in-game latency are not certified.'
+          )
+          $info | Set-Content -LiteralPath (Join-Path $outputDirectory 'BUILD-INFO.txt') -Encoding utf8
+
+      - name: Upload the Windows test installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: nolag-windows-test-installer
+          path: ${{ runner.temp }}/nolag-windows-test-installer/*
+          if-no-files-found: error
+          retention-days: 30

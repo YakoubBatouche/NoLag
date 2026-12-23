@@ -1,13 +1,19 @@
+import type { RelaySample } from "./measureRelay";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
 export type RoutingMode = "smart" | "single_best" | "always_multipath" | "manual";
 
 export type ServiceCommand =
   | { type: "ping" }
+  | { type: "start_private_trial" }
+  | { type: "start_league_trial" }
+  | { type: "stop_private_trial" }
   | { type: "get_status" }
+  | { type: "pair_device"; coordinatorUrl: string; pairingCode: string }
   | { type: "disconnect" }
   | { type: "connect"; gameId: string; regionId: string; routingMode: RoutingMode }
-  | { type: "probe"; gameId: string };
+  | { type: "compare_local"; gameId: string; regionId: string }
+  | { type: "probe"; gameId: string; regionId: string };
 
 export interface UdpEndpoint {
   localAddress: string;
@@ -31,6 +37,15 @@ export interface ObservedGameDestination {
 }
 
 export interface ServiceStatus {
+  privateEcho?: import("../echo").Echo;
+  leagueTrial?: boolean;
+  trialDestination?: string;
+  tunnelBytes?: [number, number];
+  wireguardTrial?: "disabled" | "idle" | "preparing" | "verified" | "cleanup_required" | "stopping" | "completed" | "cancelled" | "failed";
+  relaySample?: RelaySample;
+  pairIdentity?: string;
+  probeIdentity?: string;
+  localSamples?: [RelaySample | null, RelaySample | null];
   serviceVersion: string;
   serviceState: string;
   captureBackend: string;
@@ -38,6 +53,7 @@ export interface ServiceStatus {
   trafficRedirected: boolean;
   flowObserverActive: boolean;
   flowObserverMessage: string;
+  coordinatorPaired: boolean;
   observedGameDestinations?: ObservedGameDestination[];
   activeGameId: string | null;
   activeRegionId: string | null;
@@ -81,5 +97,6 @@ export async function discoverGames(): Promise<DetectedGame[]> {
   if (!isTauri()) {
     throw new Error("Live process discovery is only available in the native Windows app.");
   }
-  return invoke<DetectedGame[]>("discover_games");
+  const games = await invoke<DetectedGame[]>("discover_games");
+  return games.filter(game => game.gameId === "league-of-legends");
 }

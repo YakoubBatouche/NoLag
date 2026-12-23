@@ -22,6 +22,15 @@ pub struct IpcRequest {
 pub enum IpcCommand {
     Ping,
     GetStatus,
+    StartPrivateTrial {},
+    StartLeagueTrial {},
+    StopPrivateTrial {},
+    PairDevice {
+        #[serde(rename = "coordinatorUrl")]
+        coordinator_url: String,
+        #[serde(rename = "pairingCode")]
+        pairing_code: String,
+    },
     Connect {
         #[serde(rename = "gameId")]
         game_id: String,
@@ -31,7 +40,15 @@ pub enum IpcCommand {
         routing_mode: String,
     },
     Disconnect,
+    CompareLocal {
+        #[serde(rename = "gameId")]
+        game_id: String,
+        #[serde(rename = "regionId")]
+        region_id: String,
+    },
     Probe {
+        #[serde(rename = "regionId")]
+        region_id: String,
         #[serde(rename = "gameId")]
         game_id: String,
     },
@@ -39,7 +56,43 @@ pub enum IpcCommand {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct RelaySample {
+    pub loopback: bool,
+    pub sent: u32,
+    pub received: u32,
+    pub median_rtt_us: u64,
+    pub jitter_p95_us: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateEcho {
+    pub relay_id: String,
+    pub sampled_at: u64,
+    pub rtt_us: [u64; 10],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ServiceStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_echo: Option<PrivateEcho>,
+    #[serde(default)]
+    pub league_trial: bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub trial_destination: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub tunnel_bytes: Option<[u64;2]>,
+    #[serde(default)]
+    pub wireguard_trial: crate::wireguard_trial::Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_sample: Option<RelaySample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_samples: Option<[Option<RelaySample>; 2]>,
     pub service_version: String,
     pub service_state: String,
     pub capture_backend: String,
@@ -47,6 +100,8 @@ pub struct ServiceStatus {
     pub traffic_redirected: bool,
     pub flow_observer_active: bool,
     pub flow_observer_message: String,
+    #[serde(default)]
+    pub coordinator_paired: bool,
     #[serde(default)]
     pub observed_game_destinations: Vec<ObservedGameDestination>,
     pub active_game_id: Option<String>,
@@ -57,6 +112,15 @@ pub struct ServiceStatus {
 impl Default for ServiceStatus {
     fn default() -> Self {
         Self {
+            private_echo: None,
+            league_trial: false,
+            trial_destination: None,
+            tunnel_bytes: None,
+            wireguard_trial: crate::wireguard_trial::native_status(),
+            relay_sample: None,
+            probe_identity: None,
+            pair_identity: None,
+            local_samples: None,
             service_version: SERVICE_VERSION.to_owned(),
             service_state: "ready".to_owned(),
             capture_backend: "unavailable".to_owned(),
@@ -64,6 +128,7 @@ impl Default for ServiceStatus {
             traffic_redirected: false,
             flow_observer_active: false,
             flow_observer_message: "The FLOW observer is not running. Packet routing is disabled.".to_owned(),
+            coordinator_paired: false,
             observed_game_destinations: Vec::new(),
             active_game_id: None,
             active_region_id: None,
@@ -171,6 +236,10 @@ pub fn handle_request(line: &[u8]) -> IpcResponse {
 
     match request.command {
         IpcCommand::Ping | IpcCommand::GetStatus => IpcResponse::success(request_id, status),
+        IpcCommand::StartPrivateTrial {} | IpcCommand::StartLeagueTrial {} | IpcCommand::StopPrivateTrial {} =>
+            IpcResponse::failure(request_id, status, "trial_unavailable", "No verified private trial is available."),
+        IpcCommand::PairDevice { .. } =>
+            IpcResponse::failure(request_id, status, "pairing_unavailable", "Device pairing is only available in the installed Windows service."),
         IpcCommand::Disconnect => {
             let mut status = status;
             status.message = "No capture session is active. Windows networking is unchanged.".to_owned();
@@ -201,13 +270,14 @@ pub fn handle_request(line: &[u8]) -> IpcResponse {
                 "NoLag cannot connect yet because the signed Windows packet-capture backend is not installed. No Windows routes or filters were changed.",
             )
         }
-        IpcCommand::Probe { game_id } => {
-            if !valid_slug(&game_id) {
+        IpcCommand::CompareLocal { game_id, region_id } |
+        IpcCommand::Probe { game_id, region_id } => {
+            if !valid_slug(&game_id) || !valid_slug(&region_id) {
                 return IpcResponse::failure(
                     request_id,
                     status,
                     "invalid_game_selection",
-                    "The game ID is not valid.",
+                    "The game or region ID is not valid.",
                 );
             }
             IpcResponse::failure(
@@ -257,6 +327,16 @@ mod tests {
         let response = handle_request(&request(r#"{"type":"disconnect"}"#));
         assert!(response.ok);
         assert!(!response.status.traffic_redirected);
+    }
+
+    #[test]
+    fn private_commands_are_parameterless_and_unavailable_without_owner() {
+        for kind in ["start_private_trial", "stop_private_trial"] {
+            let clean = format!(r#"{{"type":"{kind}"}}"#);
+            assert_eq!(handle_request(&request(&clean)).error.unwrap().code, "trial_unavailable");
+            let extra = format!(r#"{{"type":"{kind}","endpoint":"forbidden"}}"#);
+            assert_eq!(handle_request(&request(&extra)).error.unwrap().code, "invalid_request");
+        }
     }
 
     #[test]
@@ -320,6 +400,29 @@ mod tests {
         }"#;
         let status: ServiceStatus = serde_json::from_str(legacy).unwrap();
         assert!(status.observed_game_destinations.is_empty());
+        assert!(status.relay_sample.is_none());
+    }
+
+    #[test]
+    fn probe_accepts_only_game_and_region_slugs() {
+        let valid = request(r#"{"type":"probe","gameId":"league-of-legends","regionId":"frankfurt"}"#);
+        assert_eq!(handle_request(&valid).error.unwrap().code, "probe_backend_unavailable");
+        let invalid = request(r#"{"type":"probe","gameId":"league-of-legends","regionId":"bad region"}"#);
+        assert_eq!(handle_request(&invalid).error.unwrap().code, "invalid_game_selection");
+        let extra = request(r#"{"type":"probe","gameId":"league-of-legends","regionId":"frankfurt","address":"127.0.0.1"}"#);
+        assert_eq!(handle_request(&extra).error.unwrap().code, "invalid_request");
+    }
+
+    #[test]
+    fn relay_sample_wire_format() {
+        let mut response = handle_request(&request(r#"{"type":"get_status"}"#));
+        response.status.relay_sample = Some(RelaySample {
+            loopback: true, sent: 5, received: 4, median_rtt_us: 420, jitter_p95_us: Some(70),
+        });
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(json["status"]["relaySample"], serde_json::json!({
+            "loopback": true, "sent": 5, "received": 4, "medianRttUs": 420, "jitterP95Us": 70
+        }));
     }
 
     #[test]

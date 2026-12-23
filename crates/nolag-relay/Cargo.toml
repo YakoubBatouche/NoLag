@@ -8,6 +8,10 @@ license.workspace = true
 name = "nolag-relay"
 path = "src/main.rs"
 
+[[bin]]
+name = "nolag-relay-keygen"
+path = "src/bin/keygen.rs"
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
@@ -24,8 +28,12 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 zeroize.workspace = true
+rand.workspace = true
+ed25519-dalek.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
-ed25519-dalek.workspace = true
+nolag-service = { path = "../nolag-service" }
+tokio = { workspace = true, features = ["test-util"] }
 x25519-dalek.workspace = true
 nolag-core = { path = "../nolag-core" }

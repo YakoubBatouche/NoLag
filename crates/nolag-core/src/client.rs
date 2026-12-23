@@ -320,7 +320,10 @@ impl TunnelSession {
             };
             let frame = seal(&self.session_key, &header, payload, Direction::ClientToRelay)?;
             let path = self.paths.get(path_id).ok_or(TunnelClientError::UnknownPath)?;
-            match path.socket.send(&frame).await {
+            // Bound each copy individually so a stalled second path cannot
+            // erase an earlier success and cause duplicate direct reinjection.
+            match tokio::time::timeout(Duration::from_millis(200), path.socket.send(&frame))
+                .await.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())) {
                 Ok(_) => sent += 1,
                 Err(error) => {
                     // Best-effort multipath send: a partial success must be reported as
@@ -345,6 +348,17 @@ impl TunnelSession {
 
     pub fn local_addr(&self, path_id: u8) -> Option<SocketAddr> {
         self.paths.get(&path_id).map(|path| path.local_addr)
+    }
+
+    /// Finish the initial authenticated sample before starting the game receiver.
+    /// Includes the first successful path probe. Never run on a forwarding session.
+    pub async fn startup_sample(&mut self, path_id: u8) -> Result<ProbeStats, TunnelClientError> {
+        let mut stats = ProbeStats::default();
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            stats = self.probe_path(path_id, Duration::from_millis(500)).await?;
+        }
+        Ok(stats)
     }
 
     pub fn path_snapshot(
@@ -469,6 +483,8 @@ mod tests {
             "127.0.0.1:0".parse().unwrap(), 1, Duration::from_millis(500),
         ).await.unwrap();
         assert_eq!(second.received, 1);
+        let sample = client.startup_sample(0).await.unwrap();
+        assert_eq!((sample.sent, sample.received, sample.lost), (5, 5, 0));
         assert_eq!(client.path_ids(), vec![0, 1]);
         assert_ne!(client.local_addr(0), client.local_addr(1));
 

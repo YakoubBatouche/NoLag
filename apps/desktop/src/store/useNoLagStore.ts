@@ -23,7 +23,7 @@ interface NoLagState {
 }
 
 export const useNoLagStore = create<NoLagState>((set) => ({
-  selectedGame: "valorant",
+  selectedGame: "league-of-legends",
   selectedRegion: "Frankfurt",
   routeMode: "smart",
   routes: initialRoutes,

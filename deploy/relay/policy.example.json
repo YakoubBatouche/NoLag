@@ -1,4 +1,5 @@
 {
   "allowedDestinations": [],
-  "allowedUdpPorts": []
+  "allowedUdpPorts": [],
+  "sessionDestinationsOnly": true
 }

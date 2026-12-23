@@ -155,6 +155,67 @@ mod tests {
         }
     }
 
+    async fn local_endpoint(id: u8) -> (ProvisionedConnection, tokio::net::UdpSocket) {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut p = provision();
+        p.game_id = crate::RELEASE_GAME.to_owned();
+        p.local_binds = vec!["127.0.0.1:0".parse().unwrap()];
+        p.relay_addr = socket.local_addr().unwrap();
+        p.session_id = id.into();
+        p.psk = [id; 32];
+        (p, socket)
+    }
+
+    async fn serve_probes(socket: tokio::net::UdpSocket, id: u8) {
+        use nolag_crypto::{HandshakeServer, crypto::{open, seal, Direction}};
+        use nolag_proto::{PacketKind, TunnelHeader, HEADER_LEN};
+        let handshake = HandshakeServer::new(std::collections::HashMap::from([(id as u64, [id; 32])]));
+        let mut buf = [0u8; 2048];
+        let (len, peer) = socket.recv_from(&mut buf).await.unwrap();
+        assert!(peer.ip().is_loopback());
+        let accepted = handshake.accept(id as u64, &buf[HEADER_LEN..len]).unwrap();
+        let mut hello = TunnelHeader::default();
+        hello.kind = PacketKind::HandshakeReply;
+        hello.session_id = id as u64;
+        let mut reply = hello.encode().to_vec();
+        reply.extend_from_slice(&accepted.reply_payload);
+        socket.send_to(&reply, peer).await.unwrap();
+        for sequence in 1..=5 {
+            let (len, addr) = socket.recv_from(&mut buf).await.unwrap();
+            assert_eq!(addr, peer);
+            let (mut header, payload) = open(&accepted.session_key, &buf[..len], Direction::ClientToRelay).unwrap();
+            assert_eq!(header.kind, PacketKind::Probe);
+            header.kind = PacketKind::ProbeReply;
+            header.sequence = sequence;
+            let reply = seal(&accepted.session_key, &header, &payload, Direction::RelayToClient).unwrap();
+            socket.send_to(&reply, peer).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn independent_relays_and_silent_peer() {
+        for silent in [false, true] {
+            let (a, first) = local_endpoint(1).await;
+            let (b, second) = local_endpoint(2).await;
+            let task = tokio::spawn(serve_probes(first, 1));
+            let mut second = Some(second);
+            let other = (!silent).then(|| tokio::spawn(serve_probes(second.take().unwrap(), 2)));
+            let [left, right] = windows::compare_local([a, b]).await.unwrap();
+            assert_eq!(left.unwrap().received, 5);
+            assert_eq!(right.map(|s| s.received), (!silent).then_some(5));
+            task.await.unwrap();
+            if let Some(other) = other { other.await.unwrap(); }
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_reused_candidate_before_measurement() {
+        let (a, _first) = local_endpoint(1).await;
+        let (mut b, _second) = local_endpoint(2).await;
+        b.relay_addr = a.relay_addr;
+        assert!(windows::compare_local([a, b]).await.is_err());
+    }
+
     #[test]
     fn accepts_a_valid_single_path_session_provision() {
         assert!(provision().validate().is_ok());
@@ -216,23 +277,73 @@ pub mod windows {
     use super::{ConnectionError, ProvisionedConnection};
     use crate::windivert_observer::{WinDivertFlowObserver, WinDivertNetworkBridge};
     use nolag_core::{PathSnapshot, RouteSelector, SelectorConfig, TunnelSession};
-    use std::sync::{Arc, RwLock};
+    use std::sync::Arc;
+    use crate::handover::WorkerRoutes;
     use std::time::Duration;
     use tokio::runtime::Handle;
     use tokio::time::{sleep, timeout};
 
+    /// Own a fresh UDP socket and tunnel exclusively for the duration of this test.
+    /// Caller holds the connect lock and checks that no game session is active.
+    pub async fn measure(provision: ProvisionedConnection)
+        -> Result<crate::protocol::RelaySample, ConnectionError>
+    {
+        provision.validate()?;
+        let mut diagnostic = TunnelSession::connect(
+            provision.local_binds[0], provision.relay_addr, provision.session_id,
+            &provision.psk, 0, Duration::from_millis(500),
+        ).await?;
+        let stats = diagnostic.startup_sample(0).await?;
+        Ok(crate::protocol::RelaySample {
+            loopback: match provision.relay_addr.ip() {
+                std::net::IpAddr::V4(ip) => ip.is_loopback(),
+                std::net::IpAddr::V6(ip) => ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v| v.is_loopback()),
+            },
+            sent: stats.sent,
+            received: stats.received,
+            median_rtt_us: (stats.median_rtt_ms * 1000.0).round() as u64,
+            jitter_p95_us: (stats.received >= 2)
+                .then(|| (stats.jitter_p95_ms * 1000.0).round() as u64),
+        })
+    }
+
+    /// Only dedicated IPv4 loopback provisions can enter this comparison.
+    /// Validate both before opening either socket. No active tunnel is borrowed.
+    pub async fn compare_local(
+        [a, b]: [ProvisionedConnection; 2],
+    ) -> Result<[Option<crate::protocol::RelaySample>; 2], ConnectionError> {
+        for p in [&a, &b] {
+            p.validate()?;
+            if p.relay_addr.ip() != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                || p.local_binds.as_slice() != [std::net::SocketAddr::from(([127, 0, 0, 1], 0))]
+            {
+                return Err(ConnectionError::InvalidProvision("comparison requires loopback"));
+            }
+        }
+        if a.game_id != b.game_id || a.region_id != b.region_id ||
+            a.relay_addr == b.relay_addr || a.session_id == b.session_id || a.psk == b.psk {
+            return Err(ConnectionError::InvalidProvision("expected two independent local sessions"));
+        }
+        async fn candidate(p: ProvisionedConnection) -> Option<crate::protocol::RelaySample> {
+            timeout(Duration::from_secs(4), measure(p)).await.ok()?.ok()
+                .filter(|s| s.sent == 5 && s.received > 0)
+        }
+        let (first, second) = tokio::join!(candidate(a), candidate(b));
+        Ok([first, second])
+    }
+
     pub struct ActiveConnection {
+        pub(crate) owner: Option<Arc<()>>,
         pub game_id: String,
         pub region_id: String,
         pub primary_path_id: u8,
-        active_paths: Arc<RwLock<Vec<u8>>>,
+        routes: Option<WorkerRoutes>,
         bridge: Option<WinDivertNetworkBridge>,
-        session: Option<Arc<TunnelSession>>,
     }
 
     impl ActiveConnection {
         pub fn active_path_ids(&self) -> Vec<u8> {
-            self.active_paths.read().map(|paths| paths.clone()).unwrap_or_default()
+            self.routes.as_ref().and_then(WorkerRoutes::snapshot).unwrap_or_default()
         }
 
         pub fn is_healthy(&self) -> bool {
@@ -243,10 +354,7 @@ pub mod windows {
             if let Some(mut bridge) = self.bridge.take() {
                 bridge.stop();
             }
-            if let Ok(mut paths) = self.active_paths.write() {
-                paths.clear();
-            }
-            self.session.take();
+            self.routes.take();
         }
     }
 
@@ -331,25 +439,23 @@ pub mod windows {
         .await
         .map_err(|_| ConnectionError::GameFlowTimeout)??;
 
-        let session = Arc::new(session);
-        let active_paths = Arc::new(RwLock::new(active_paths));
+        let routes = WorkerRoutes::connected(session, active_paths);
         let bridge = observer
             .start_network_bridge(
-                session.clone(),
-                active_paths.clone(),
+                routes.clone(),
                 Handle::current(),
             )
             .map_err(|error| ConnectionError::Bridge(error.to_string()))?;
 
         Ok(ActiveConnection {
+            owner: None,
             game_id: provision.game_id.clone(),
             region_id: provision.region_id.clone(),
             primary_path_id: selection.primary.parse().map_err(|_| {
                 ConnectionError::Registry("route selector returned an invalid primary path ID".to_owned())
             })?,
-            active_paths,
+            routes: Some(routes),
             bridge: Some(bridge),
-            session: Some(session),
         })
     }
 }

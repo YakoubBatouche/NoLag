@@ -1,6 +1,6 @@
 # Relay node deployment
 
-The relay is deliberately fail-closed. It refuses to start unless its policy contains at least one explicit destination CIDR and one explicit UDP port range. The checked-in example policy is empty and cannot forward traffic.
+The relay is deliberately fail-closed. It supports either (a) an explicit operator-verified static destination/port allowlist, or (b) strict `sessionDestinationsOnly` mode, where only exact public UDP endpoints carried in signed v2 session provisions are permitted. The checked-in example selects session-only mode and cannot forward traffic until a valid v2 provision is issued.
 
 For a free-first Oracle Cloud Ubuntu 24.04 VM setup (including ARM64), see [the OCI deployment guide](../oci/README.md).
 
@@ -9,18 +9,45 @@ For a free-first Oracle Cloud Ubuntu 24.04 VM setup (including ARM64), see [the 
 The `.github/workflows/relay-publish.yml` workflow builds and publishes a multi-platform Docker image for **linux/amd64 and linux/arm64**:
 
 - `ghcr.io/yakoubbatouche/nolag-relay:main` for pushes to `main`;
-- `ghcr.io/yakoubbatouche/nolag-relay:sha-<commit>` for every published build;
+- `ghcr.io/yakoubbatouche/nolag-relay:sha-<commit>` for every published build, including pushes to `feature/route-measurements`;
 - `ghcr.io/yakoubbatouche/nolag-relay:vX.Y.Z` for version tags beginning with `v`.
 
-Each published image includes BuildKit provenance and an SBOM. CI verifies that the immutable commit tag's manifest includes both architectures. The immutable `sha-` tag is preferred for controlled rollouts. GitHub Container Registry packages may be private by default. Either make the package public in GitHub's package settings after reviewing the image, or authenticate the VPS to GHCR using a token with `read:packages` permission. Never put that token in this repository.
+Each published image includes BuildKit provenance and an SBOM. CI verifies that the immutable commit tag's manifest includes both architectures. The immutable `sha-` tag is preferred for controlled rollouts. GitHub Container Registry packages stay private. The AWS CloudShell helper uses a temporary GitHub token entered through a hidden prompt to copy the exact `linux/amd64` build into a private, tag-immutable Amazon ECR repository. The EC2 instance receives only repository-scoped ECR pull permissions through its existing instance-profile role. The token is not written to the repository, EC2 instance, or deployment state. **Do not make the GHCR package public.** The user-side token needs only the `read:packages` scope and should be revoked after the image has been copied if it was created only for this transfer.
+
+## Existing AWS test instance (private ECR)
+
+For the already-running Amazon Linux 2023 EC2 test instance in `eu-north-1`, use the staged CloudShell helper. It does not create, stop, resize, reboot or replace the instance. Run these stages separately from AWS CloudShell after the merge commit's private GHCR publish workflow has succeeded:
+
+```bash
+curl --fail --location --silent --show-error \
+  https://raw.githubusercontent.com/YakoubBatouche/NoLag/main/deploy/relay/aws-cloudshell-setup.sh \
+  --output ~/aws-cloudshell-setup.sh
+chmod 0700 ~/aws-cloudshell-setup.sh
+bash ~/aws-cloudshell-setup.sh preflight
+bash ~/aws-cloudshell-setup.sh publish-ecr
+bash ~/aws-cloudshell-setup.sh backup
+bash ~/aws-cloudshell-setup.sh open-ports
+bash ~/aws-cloudshell-setup.sh deploy
+```
+
+The `publish-ecr` stage creates a private immutable ECR repository with scan-on-push enabled, then asks for a classic GitHub personal access token through a hidden prompt. The token needs only `read:packages` so CloudShell can copy the exact immutable AMD64 image from the private GHCR package into ECR. Never paste the token into a command, chat or source file; revoke it after the copy if it was created only for this transfer. The helper uses a temporary Docker configuration and removes it on success or failure.
+
+The `backup` stage creates and waits for one crash-consistent EBS snapshot per attached volume; snapshot storage is billable. The `open-ports` stage asks before adding only TCP 80, TCP 443 and UDP 4434 to the instance's security group. The `deploy` stage asks before adding one inline IAM policy to the existing EC2 role: ECR token access plus read-only pull permissions scoped to the NoLag ECR repository. SSM permissions and unrelated security-group rules are not edited. Each stage verifies prerequisites and fails closed if the account, instance, snapshot, ECR image, IAM role or service state does not match expectations.
+
+The CloudShell caller must be allowed to inspect the EC2 instance, volumes, network interfaces and security groups; create and describe EBS snapshots; create, scan, inspect resource policies, authenticate to, and push images to the private ECR repository; authorize the three ingress rules; send and inspect SSM commands; and list/read/add the single inline policy on the existing instance role (`iam:ListRolePolicies`, `iam:GetRolePolicy`, `iam:PutRolePolicy`). The EC2 instance role must retain its existing Systems Manager permissions. The helper does not attach or replace an IAM role.
+
+The deployed coordinator uses a one-time pairing code that expires after 12 hours. Keep the code private. Pair the NoLag Windows app using the printed HTTPS URL and code; do not paste the code into chat. Deployment output includes the public UDP relay endpoint, but a successful health check does not prove League forwarding or lower in-game ping.
+
+`open-ports` exposes the relay only on UDP 4434 and the HTTPS coordinator on TCP 80/443. Health (8088) and admin (8090/8091) endpoints remain loopback-only. The single test relay is in Stockholm; it is not a multi-region production network.
 
 ## Required game policy (do not guess)
 
-1. Verify the game's real UDP destination CIDRs and destination port ranges from authoritative discovery for the exact game and current game version.
-2. Create `/etc/nolag/relay-policy.json` with only those verified destinations and ports. Do not use broad cloud-provider allocations or default routes.
-3. The deployment script validates that the policy is non-empty, contains valid CIDRs and valid explicit UDP ranges, and does not contain the placeholder or a default route. The Rust relay remains the final enforcement layer and rejects private, loopback, link-local, shared-address-space, multicast, broadcast and unspecified destinations even if ranges are configured.
+1. Prefer `sessionDestinationsOnly: true` for League test sessions. It requires empty global lists and accepts only exact public UDP IP:port tuples in a coordinator-signed v2 provision (up to 16 endpoints per session).
+2. The temporary operator provisioner can issue v2 grants with repeated `--udp-destination IP:PORT` arguments after the actual League process endpoints have been observed and verified. Never guess these endpoints or convert local router-forwarding ports into server allowlists.
+3. If static mode is used for another purpose, create `/etc/nolag/relay-policy.json` with only authoritative verified destinations and ports. Do not use broad cloud-provider allocations or default routes. The Rust relay remains the final enforcement layer and denies private, loopback, link-local, shared-address-space, multicast, broadcast and unspecified destinations.
+4. In session-only mode, unprovisioned/legacy sessions cannot forward any game data. Grant entries are attached to the authenticated session, removed on revocation and cleaned up at provision expiry. Idle-but-unhandshaken grants are retained until expiry so they cannot be lost before the first client handshake.
 
-There are no production allowlists checked in because the game endpoints have not yet been authoritatively established. The relay must not be deployed as a usable game route until that work is complete.
+No production Riot destination list is checked in because the server endpoint set has not been authoritatively established. Session-only mode makes the policy deployable without guessing a static CIDR, but it does not itself discover endpoints or provide an end-user coordinator.
 
 ## VPS requirements
 
@@ -64,13 +91,13 @@ Then deploy:
 sudo /opt/nolag/relay/deploy.sh
 ```
 
-The script checks Docker/Compose, validates the JSON policy and secret configuration without executing the env file, validates the Compose model, pulls the selected image, starts the service and checks `http://127.0.0.1:8088/healthz`. Select an immutable build with `sudo env NOLAG_RELAY_IMAGE_TAG=sha-<commit> /opt/nolag/relay/deploy.sh`; the default is `main`.
+The script checks Docker/Compose, validates either strict session-only mode or a verified static JSON policy and the secret configuration without executing the env file, validates the Compose model, pulls the selected image, starts the service and checks `http://127.0.0.1:8088/healthz`. Select an immutable build with `sudo env NOLAG_RELAY_IMAGE_TAG=sha-<commit> /opt/nolag/relay/deploy.sh`; the default is `main`.
 
 ## Network exposure
 
 - Allow inbound **UDP 4434** to the VPS from client networks. The tunnel protocol authenticates sessions, but an exposed UDP service still needs provider-level DDoS protection and operational monitoring.
 - Do **not** publish TCP 8088 or 8090 to the internet. Health, metrics and session administration bind to loopback only.
-- The admin API is protected by a high-entropy bearer token and verifies the signed session provision against the pinned Ed25519 public key.
+- The admin API is protected by a high-entropy bearer token and verifies the signed session provision against the pinned Ed25519 public key. League v2 claims bind the exact UDP destination IP:port tuples to the signature; keep the signing private key and admin token off client devices.
 - Do not place secrets in Git, shell history, logs or image layers. Keep `/etc/nolag/relay.env` root-readable only (`0600`) and the policy read-only to the relay process.
 
 ## Verify and monitor

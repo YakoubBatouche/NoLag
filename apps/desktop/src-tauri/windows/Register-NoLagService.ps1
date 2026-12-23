@@ -69,21 +69,31 @@ try {
 
     $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
     $quotedServiceExe = '"' + $serviceExe + '"'
+    $scExe = Join-Path $env:SystemRoot 'System32\sc.exe'
     if ($null -ne $existing) {
         if ($existing.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
             Stop-Service -Name $serviceName -Force -ErrorAction Stop
             (Get-Service -Name $serviceName).WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(20))
         }
-        & "$env:SystemRoot\System32\sc.exe" config $serviceName ("binPath= " + $quotedServiceExe) "start= auto" "obj= LocalSystem"
-        if ($LASTEXITCODE -ne 0) { throw "sc.exe config failed with exit code $LASTEXITCODE." }
+        # sc.exe expects each option name and value as separate command-line arguments.
+        # Keeping "binPath= <path>" or "start= auto" in one PowerShell string makes
+        # sc.exe parse the option incorrectly, especially for Program Files paths.
+        $scOutput = & $scExe config $serviceName 'binPath=' $quotedServiceExe 'start=' 'auto' 'obj=' 'LocalSystem' 2>&1
+        $scExitCode = $LASTEXITCODE
+        $scOutput | ForEach-Object { Write-Host $_ }
+        if ($scExitCode -ne 0) { throw "sc.exe config failed with exit code $scExitCode." }
     }
     else {
-        & "$env:SystemRoot\System32\sc.exe" create $serviceName ("binPath= " + $quotedServiceExe) "start= auto" "obj= LocalSystem" "DisplayName= NoLag Network Service"
-        if ($LASTEXITCODE -ne 0) { throw "sc.exe create failed with exit code $LASTEXITCODE." }
+        $scOutput = & $scExe create $serviceName 'binPath=' $quotedServiceExe 'start=' 'auto' 'obj=' 'LocalSystem' 'DisplayName=' 'NoLag Network Service' 2>&1
+        $scExitCode = $LASTEXITCODE
+        $scOutput | ForEach-Object { Write-Host $_ }
+        if ($scExitCode -ne 0) { throw "sc.exe create failed with exit code $scExitCode." }
         $createdService = $true
     }
-    & "$env:SystemRoot\System32\sc.exe" description $serviceName "NoLag per-game UDP network routing service"
-    if ($LASTEXITCODE -ne 0) { throw "sc.exe description failed with exit code $LASTEXITCODE." }
+    $scOutput = & $scExe description $serviceName 'NoLag per-game UDP network routing service' 2>&1
+    $scExitCode = $LASTEXITCODE
+    $scOutput | ForEach-Object { Write-Host $_ }
+    if ($scExitCode -ne 0) { throw "sc.exe description failed with exit code $scExitCode." }
 
     Start-Service -Name $serviceName -ErrorAction Stop
     (Get-Service -Name $serviceName).WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds(20))

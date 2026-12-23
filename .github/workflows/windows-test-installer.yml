@@ -40,6 +40,10 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Validate Windows service registration argument syntax
+        shell: pwsh
+        run: ./tools/package/Test-NoLagServiceRegistrationArgs.ps1
+
       - name: Install desktop dependencies
         run: pnpm install --no-frozen-lockfile
 

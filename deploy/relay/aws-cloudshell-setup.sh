@@ -3,9 +3,9 @@
 # No instance, role, volume, EIP or security group is created.
 set -Eeuo pipefail
 
-REGION="§{AWS_REGION:-eu-north-1}"
-INSTANCE_ID="§{NOLAG_INSTANCE_ID:-i-03689e1af42827b20}"
-STATE_DIR="§{HOME}/.nolag-cloudshell"
+REGION="${AWS_REGION:-eu-north-1}"
+INSTANCE_ID="${NOLAG_INSTANCE_ID:-i-03689e1af42827b20}"
+STATE_DIR="${HOME}/.nolag-cloudshell"
 BACKUP_FILE="$STATE_DIR/latest-backup.json"
 REPO="YakoubBatouche/NoLag"
 BRANCH="feature/route-measurements"
@@ -30,7 +30,7 @@ Override with AWS_REGION or NOLAG_INSTANCE_ID.
 The helper never stops, reboots, resizes or replaces the EC2 instance.
 USAGE
 }
-MODE="§{1:-preflight}"
+MODE="${1:-preflight}"
 if [[ "$MODE" == "-h" || "$MODE" == "--help" || "$MODE" == "help" ]]; then usage; exit 0; fi
 case "$MODE" in preflight|backup|open-ports|deploy) ;; *) usage >&2; exit 2 ;; esac
 
@@ -59,8 +59,8 @@ SG_IDS=($(jq -r '.SecurityGroups[].GroupId' <<<"$INSTANCE_JSON"))
 VOLUME_IDS=($(jq -r '.BlockDeviceMappings[].Ebs.VolumeId' <<<"$INSTANCE_JSON"))
 [[ "$INSTANCE_STATE" == "running" ]] || fail "instance is $INSTANCE_STATE; this helper will not start or stop it"
 [[ -n "$PUBLIC_IPV4" ]] || fail "instance has no public IPv4; public HTTPS relay cannot be configured"
-[[ §{#SG_IDS[@]} -gt 0 ]] || fail "instance has no security groups"
-[[ §{#VOLUME_IDS[@]} -gt 0 ]] || fail "instance has no EBS volumes"
+[[ ${#SG_IDS[@]} -gt 0 ]] || fail "instance has no security groups"
+[[ ${#VOLUME_IDS[@]} -gt 0 ]] || fail "instance has no EBS volumes"
 
 SSM_STATUS="$(aws ssm describe-instance-information --region "$REGION" \
   --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
@@ -72,12 +72,12 @@ show_instance() {
   printf 'Account:       %s\nCaller:        %s\nRegion:        %s\nInstance:      %s\nState/type:    %s / %s\nPublic IPv4:   %s\nPrivate IPv4:  %s\nTest hostname: %s.nip.io\nSSM status:    %s\n' \
     "$ACCOUNT_ID" "$CALLER_ARN" "$REGION" "$INSTANCE_ID" "$INSTANCE_STATE" "$INSTANCE_TYPE" \
     "$PUBLIC_IPV4" "$PRIVATE_IPV4" "$PUBLIC_IPV4" "$SSM_STATUS"
-  printf 'Security groups: %s\nEBS volumes:     %s\n' "§{SG_IDS[*]}" "§{VOLUME_IDS[*]}"
-  aws ec2 describe-volumes --region "$REGION" --volume-ids "§{VOLUME_IDS[@]}" \
+  printf 'Security groups: %s\nEBS volumes:     %s\n' "${SG_IDS[*]}" "${VOLUME_IDS[*]}"
+  aws ec2 describe-volumes --region "$REGION" --volume-ids "${VOLUME_IDS[@]}" \
     --query 'Volumes[].{VolumeId:VolumeId,GiB:Size,Type:VolumeType,Encrypted:Encrypted,State:State}' \
     --output table
   printf '\nCurrent ingress rules:\n'
-  aws ec2 describe-security-groups --region "$REGION" --group-ids "§{SG_IDS[@]}" \
+  aws ec2 describe-security-groups --region "$REGION" --group-ids "${SG_IDS[@]}" \
     --query 'SecurityGroups[].{GroupId:GroupId,GroupName:GroupName,Ingress:IpPermissions}' --output json \
     | jq -r '.[] | "GROUP \(.GroupId) (\(.GroupName))\n" + (.Ingress | tojson)'
 }
@@ -90,8 +90,8 @@ backup_is_complete() {
   snapshot_json="$(aws ec2 describe-snapshots --region "$REGION" --owner-ids self \
     --snapshot-ids $(jq -r '.SnapshotIds[]' "$BACKUP_FILE") --output json 2>/dev/null)" || return 1
   completed_count="$(jq '[.Snapshots[] | select(.State == "completed")] | length' <<<"$snapshot_json")"
-  [[ "$completed_count" -eq "§{#VOLUME_IDS[@]}" ]] || return 1
-  [[ "$(jq '.Snapshots | length' <<<"$snapshot_json")" -eq "§{#VOLUME_IDS[@]}" ]] || return 1
+  [[ "$completed_count" -eq "${#VOLUME_IDS[@]}" ]] || return 1
+  [[ "$(jq '.Snapshots | length' <<<"$snapshot_json")" -eq "${#VOLUME_IDS[@]}" ]] || return 1
   jq -e --arg id "$INSTANCE_ID" --arg set "$set" \
     'all(.Snapshots[]; any(.Tags[]?; .Key == "NoLagInstanceId" and .Value == $id) and any(.Tags[]?; .Key == "NoLagBackupSet" and .Value == $set))' \
     <<<"$snapshot_json" >/dev/null || return 1
@@ -148,11 +148,11 @@ INFO
 
   backup)
     show_instance
-    VOLUME_JSON="$(aws ec2 describe-volumes --region "$REGION" --volume-ids "§{VOLUME_IDS[@]}" --output json)"
+    VOLUME_JSON="$(aws ec2 describe-volumes --region "$REGION" --volume-ids "${VOLUME_IDS[@]}" --output json)"
     TOTAL_GIB="$(jq '[.Volumes[].Size] | add' <<<"$VOLUME_JSON")"
     BACKUP_SET="$(date -u +%Y%m%dT%H%M%SZ)"
     printf 'This creates one crash-consistent snapshot per attached EBS volume.\n'
-    printf 'Instance: %s | volumes: %s | provisioned capacity: %s GiB\n' "$INSTANCE_ID" "§{#VOLUME_IDS[@]}" "$TOTAL_GIB"
+    printf 'Instance: %s | volumes: %s | provisioned capacity: %s GiB\n' "$INSTANCE_ID" "${#VOLUME_IDS[@]}" "$TOTAL_GIB"
     printf 'EBS snapshots incur storage charges. Actual stored data/cost cannot be inferred from provisioned GiB alone; review current EBS pricing for %s.\n' "$REGION"
     read -r -p 'Type CREATE NOLAG SNAPSHOTS to continue: ' approval
     [[ "$approval" == "CREATE NOLAG SNAPSHOTS" ]] || fail "snapshot creation cancelled"
@@ -163,11 +163,11 @@ INFO
       --tag-specifications "ResourceType=snapshot,Tags=[{Key=Name,Value=NoLag-predeploy-$BACKUP_SET},{Key=NoLagInstanceId,Value=$INSTANCE_ID},{Key=NoLagBackupSet,Value=$BACKUP_SET},{Key=Purpose,Value=predeployment-rollback}]" \
       --output json)"
     SNAPSHOT_IDS=($(jq -r '.Snapshots[].SnapshotId' <<<"$RAW"))
-    [[ "§{#SNAPSHOT_IDS[@]}" -eq "§{#VOLUME_IDS[@]}" ]] || fail "AWS did not return one snapshot per attached volume"
-    printf 'Created snapshots: %s\n' "§{SNAPSHOT_IDS[*]}"
-    aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "§{SNAPSHOT_IDS[@]}"
-    FINAL="$(aws ec2 describe-snapshots --region "$REGION" --owner-ids self --snapshot-ids "§{SNAPSHOT_IDS[@]}" --output json)"
-    [[ "$(jq '[.Snapshots[] | select(.State == "completed")] | length' <<<"$FINAL")" -eq "§{#VOLUME_IDS[@]}" ]] \
+    [[ "${#SNAPSHOT_IDS[@]}" -eq "${#VOLUME_IDS[@]}" ]] || fail "AWS did not return one snapshot per attached volume"
+    printf 'Created snapshots: %s\n' "${SNAPSHOT_IDS[*]}"
+    aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "${SNAPSHOT_IDS[@]}"
+    FINAL="$(aws ec2 describe-snapshots --region "$REGION" --owner-ids self --snapshot-ids "${SNAPSHOT_IDS[@]}" --output json)"
+    [[ "$(jq '[.Snapshots[] | select(.State == "completed")] | length' <<<"$FINAL")" -eq "${#VOLUME_IDS[@]}" ]] \
       || fail "not every snapshot reached completed state"
     jq -n --arg instance "$INSTANCE_ID" --arg region "$REGION" --arg set "$BACKUP_SET" \
       --argjson ids "$(jq -c '.Snapshots[].SnapshotId' <<<"$FINAL" | jq -s '.')" \
@@ -191,7 +191,7 @@ All three are opened to 0.0.0.0/0. No SSH, admin (8090), health (8088) or coordi
 INFO
     read -r -p 'Type OPEN NOLAG TEST PORTS to continue: ' approval
     [[ "$approval" == "OPEN NOLAG TEST PORTS" ]] || fail "security-group changes cancelled"
-    for group in "§{SG_IDS[@]}"; do
+    for group in "${SG_IDS[@]}"; do
       ensure_port "$group" tcp 80
       ensure_port "$group" tcp 443
       ensure_port "$group" udp 4434
@@ -201,14 +201,14 @@ INFO
 
   deploy)
     require_backup
-    for group in "§{SG_IDS[@]}"; do
+    for group in "${SG_IDS[@]}"; do
       rule_is_open_to_world "$group" tcp 80 || fail "TCP 80 is not open in $group; run open-ports first"
       rule_is_open_to_world "$group" tcp 443 || fail "TCP 443 is not open in $group; run open-ports first"
       rule_is_open_to_world "$group" udp 4434 || fail "UDP 4434 is not open in $group; run open-ports first"
     done
     [[ "$SSM_STATUS" == "Online" ]] || fail "SSM is not Online. Attach AmazonSSMManagedInstanceCore to the existing instance role and ensure SSM Agent can reach Systems Manager; this helper will not edit IAM."
 
-    IMAGE_SHA="§{2:-}"
+    IMAGE_SHA="${2:-}"
     if [[ -z "$IMAGE_SHA" ]]; then
       IMAGE_SHA="$(curl -fsSL "https://api.github.com/repos/$REPO/git/ref/heads/$BRANCH" | jq -r '.object.sha')"
     fi
@@ -307,8 +307,8 @@ printf 'RELAY_UDP=%s:4434\n' "$PUBLIC_IPV4"
 printf 'Pair this one PC before expiry. Private key and admin token were not printed.\n'
 REMOTE_EOF
 )"
-    REMOTE_SCRIPT="§{REMOTE_SCRIPT//@@IMAGE_SHA@@/$IMAGE_SHA}"
-    REMOTE_SCRIPT="§{REMOTE_SCRIPT//@@PUBLIC_IPV4@@/$PUBLIC_IPV4}"
+    REMOTE_SCRIPT="${REMOTE_SCRIPT//@@IMAGE_SHA@@/$IMAGE_SHA}"
+    REMOTE_SCRIPT="${REMOTE_SCRIPT//@@PUBLIC_IPV4@@/$PUBLIC_IPV4}"
     B64="$(printf '%s' "$REMOTE_SCRIPT" | base64 | tr -d '\n')"
     COMMAND_TEXT="printf '%s' '$B64' | base64 -d > /tmp/nolag-cloudshell-deploy.sh && chmod 0700 /tmp/nolag-cloudshell-deploy.sh && /bin/bash /tmp/nolag-cloudshell-deploy.sh"
     PARAM_FILE="$(mktemp)"

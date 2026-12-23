@@ -209,6 +209,8 @@ INFO
     require_backup
     IMAGE_SHA="$(resolve_image_sha "${2:-}")"
     verify_public_image "$IMAGE_SHA"
+    printf '%s\n' "$IMAGE_SHA" > "$STATE_DIR/selected-image-sha"
+    chmod 0600 "$STATE_DIR/selected-image-sha"
     show_instance
     # Preflight every attached group before adding any rule, to avoid partial
     # exposure when a group is shared with another EC2 instance.
@@ -244,7 +246,13 @@ INFO
     done
     [[ "$SSM_STATUS" == "Online" ]] || fail "SSM is not Online. Attach AmazonSSMManagedInstanceCore to the existing instance role and ensure SSM Agent can reach Systems Manager; this helper will not edit IAM."
 
-    IMAGE_SHA="$(resolve_image_sha "${2:-}")"
+    if [[ -n "${2:-}" ]]; then
+      IMAGE_SHA="$(resolve_image_sha "$2")"
+    else
+      [[ -s "$STATE_DIR/selected-image-sha" ]] || fail "No image SHA was pinned by open-ports. Run open-ports first."
+      IMAGE_SHA="$(cat "$STATE_DIR/selected-image-sha")"
+      [[ "$IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "Pinned image SHA in CloudShell state is invalid."
+    fi
     verify_public_image "$IMAGE_SHA"
     IMAGE_TAG="sha-$IMAGE_SHA"
     note "Ready to deploy existing EC2 test node"

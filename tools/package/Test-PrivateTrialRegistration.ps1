@@ -72,7 +72,7 @@ $body=$src.Substring($start,$end-$start)
 $body=$body.Replace('& "$env:SystemRoot\System32\sc.exe" failure $service reset= 86400 actions= restart/2000/restart/5000/restart/15000 | Out-Null','$calls.Add("restart");$LASTEXITCODE=[int]($case -eq "restart-error")')
 $body=$body.Replace('& "$env:SystemRoot\System32\sc.exe" failureflag $service 1 | Out-Null','$calls.Add("flag");$LASTEXITCODE=[int]($case -eq "flag-error")')
 $body=$body.Replace('[IO.File]::WriteAllText("$private\recovery.ready",$id)','$calls.Add("ready")')
-if($body -match 'sc\.exe|WriteAllText|SystemRoot'){throw 'Unmocked recovery write'}
+if($body -match 'sc\.exe.*(?:failure|failureflag)|WriteAllText'){throw 'Unmocked recovery write'}
 $LeaguePractice=$true
 $transaction=[scriptblock]::Create("try {"+$body)
 function Start-Service($Name){

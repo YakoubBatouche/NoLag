@@ -68,6 +68,8 @@ struct Slot {
 type Window = Arc<std::sync::OnceLock<(u64, [u64; 10])>>;
 
 pub struct Controller {
+    pub(crate) destination: Option<String>,
+    traffic: Arc<Mutex<Option<[u64;2]>>>,
     active: Arc<AtomicBool>,
     echo: Option<(String, Window)>,
     slot: Arc<Mutex<Slot>>,
@@ -77,7 +79,7 @@ pub struct Controller {
 impl Default for Controller {
     fn default() -> Self {
         Self {
-            active: Arc::default(), echo: None,
+            destination: None, traffic: Arc::default(), active: Arc::default(), echo: None,
             slot: Arc::new(Mutex::new(Slot {
                 state: Status::Disabled, operation: None, running: false,
             })),
@@ -93,7 +95,12 @@ impl Controller {
         c
     }
     fn new(op: Box<dyn Operation>, state: Status, cancel: Arc<AtomicBool>) -> Self {
-        Self { active: Arc::default(), echo: None, slot: Arc::new(Mutex::new(Slot { state, operation: Some(op), running: false })), cancel }
+        Self { destination: None, traffic: Arc::default(), active: Arc::default(), echo: None, slot: Arc::new(Mutex::new(Slot { state, operation: Some(op), running: false })), cancel }
+    }
+
+    pub fn verified_bytes(&self)->Option<[u64;2]> {
+        if self.status()!=Status::Verified {return None;}
+        *self.traffic.lock().ok()?
     }
 
     pub fn completed_echo(&self) -> Option<crate::protocol::PrivateEcho> {
@@ -215,6 +222,12 @@ mod tests {
 #[test]
 fn publish_echo_only_after_verified_teardown() {
     let mut c = Controller::default();
+    *c.traffic.lock().unwrap()=Some([10,20]);
+    assert_eq!(c.verified_bytes(),None);
+    c.slot.lock().unwrap().state=Status::Verified;
+    assert_eq!(c.verified_bytes(),Some([10,20]));
+    c.slot.lock().unwrap().state=Status::Stopping;
+    assert_eq!(c.verified_bytes(),None);
     let window = Window::default();
     c.echo = Some(("test".into(), window.clone()));
     window.set((123, [65000; 10])).unwrap();
@@ -229,6 +242,7 @@ fn publish_echo_only_after_verified_teardown() {
 }
 
 struct League {
+    traffic: Arc<Mutex<Option<[u64;2]>>>,
     active: Arc<AtomicBool>,
     bytes: Vec<u8>,
     client: String,
@@ -241,14 +255,19 @@ impl Operation for League {
     }
     fn run(&mut self,cancel:&AtomicBool)->bool {
         let Some(profile)=crate::league_profile::approved(&self.bytes) else {return false};
-        super::game::run(&self.bytes,&self.client,&mut self.host,cancel,&self.active,|target,port|{
+        let _held=if profile.manual.is_some(){
+            let Some(file)=super::guard::arm(&self.bytes,&profile) else{return false};
+            Some(file)
+        }else{None};
+        super::game::run(&self.bytes,&self.client,&mut self.host,cancel,&self.active,&self.traffic,|target,port|{
+            if profile.manual.is_some(){super::guard::held(&self.bytes);}
             target==profile.target && port==profile.client_port &&
-                super::monitor::league_socket(profile.pid,port)
+                super::monitor::league_socket(profile.pid,port,profile.manual.as_ref().map(|m|m.path.as_str()))
         })==super::game::Outcome::Completed
     }
     fn cleanup(&mut self)->bool {
         use super::super::WindowsHost;
-        self.host.remove_owned()
+        self.host.remove_owned() && super::guard::release(&self.bytes)
     }
 }
 
@@ -256,10 +275,14 @@ pub(super) fn league(bytes:Vec<u8>,client:String,receipt:Receipt,monitor:LiveMon
     ->Option<Controller> {
     let host=ServiceHost::open(receipt,monitor)?;
     let active=Arc::default();
-    let mut op=League{bytes,client,host,active:Arc::clone(&active)};
+    let traffic=Arc::default();
+    let destination=crate::league_profile::recovery(&bytes)?.target.to_string();
+    let mut op=League{traffic:Arc::clone(&traffic),bytes,client,host,active:Arc::clone(&active)};
     let state=if !op.cleanup() {Status::CleanupRequired}
         else if fresh && op.valid() {Status::Idle} else {Status::Cancelled};
     let mut controller=Controller::new(Box::new(op),state,Arc::default());
+    controller.destination=Some(destination);
+    controller.traffic=traffic;
     controller.active=active;
     Some(controller)
 }

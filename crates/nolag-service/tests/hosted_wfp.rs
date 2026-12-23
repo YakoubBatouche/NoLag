@@ -16,111 +16,7 @@ fn hosted() -> bool {
         .iter().all(|(k,v)|env::var(k).as_deref()==Ok(*v))
 }
 
-fn check(op:&str, code:u32) {
-    assert_eq!(code,0,"{op} returned {code:#010x}");
-}
-
-struct Engine(HANDLE);
-impl Engine {
-    fn open()->Self {
-        assert!(hosted());
-        let mut raw=null_mut();
-        // Local BFE, RPC_C_AUTHN_WINNT, caller token, non-dynamic session.
-        unsafe {check("open BFE",FwpmEngineOpen0(null(),10,null(),null(),&mut raw))}
-        Self(raw)
-    }
-    fn transaction(&self, f:impl FnOnce()) {
-        unsafe {check("begin",FwpmTransactionBegin0(self.0,0))}
-        // On panic the engine handle is dropped and aborts the transaction.
-        f();
-        unsafe {check("commit",FwpmTransactionCommit0(self.0))}
-    }
-    fn present(&self,k:&GUID)->bool {
-        let mut ptr=null_mut();
-        unsafe {
-            let code=FwpmFilterGetByKey0(self.0,k,&mut ptr);
-            if code==0x80320003 {return false;} // FWP_E_FILTER_NOT_FOUND
-            check("read back guard",code);
-            let expected=(*ptr).action.r#type==FWP_ACTION_BLOCK &&
-                (*ptr).flags & FWPM_FILTER_FLAG_PERSISTENT != 0;
-            FwpmFreeMemory0((&mut ptr as *mut *mut FWPM_FILTER0).cast());
-            assert!(expected);
-        }
-        true
-    }
-}
-impl Drop for Engine {
-    fn drop(&mut self){unsafe{FwpmEngineClose0(self.0);}}
-}
-
-fn condition(key:GUID,ty:FWP_DATA_TYPE)->FWPM_FILTER_CONDITION0 {
-    let mut c=FWPM_FILTER_CONDITION0::default();
-    c.fieldKey=key;
-    c.matchType=FWP_MATCH_EQUAL;
-    c.conditionValue.r#type=ty;
-    c
-}
-
-fn apply(ip:Ipv4Addr,engine:&Engine,key:GUID,port:u16,extra:Option<FWPM_FILTER_CONDITION0>) {
-    let mut addr=condition(FWPM_CONDITION_IP_REMOTE_ADDRESS,FWP_UINT32);
-    addr.conditionValue.Anonymous.uint32=u32::from(ip);
-    let mut protocol=condition(FWPM_CONDITION_IP_PROTOCOL,FWP_UINT8);
-    protocol.conditionValue.Anonymous.uint8=17;
-    let mut remote=condition(FWPM_CONDITION_IP_REMOTE_PORT,FWP_UINT16);
-    remote.conditionValue.Anonymous.uint16=port;
-    let mut conditions=vec![addr,protocol,remote];
-    conditions.extend(extra);
-    let mut name:Vec<u16>="NoLag disposable CI loopback guard\0".encode_utf16().collect();
-    let mut f=FWPM_FILTER0::default();
-    f.filterKey=key;
-    f.displayData.name=name.as_mut_ptr();
-    f.layerKey=FWPM_LAYER_ALE_AUTH_CONNECT_V4;
-    f.subLayerKey=FWPM_SUBLAYER_UNIVERSAL;
-    f.flags=FWPM_FILTER_FLAG_PERSISTENT;
-    f.action.r#type=FWP_ACTION_BLOCK;
-    f.numFilterConditions=conditions.len() as u32;
-    f.filterCondition=conditions.as_mut_ptr();
-    // Condition array, name and optional application blob live through the call.
-    unsafe {check("add loopback block",FwpmFilterAdd0(engine.0,&f,null_mut(),null_mut()))}
-}
-
-struct App(*mut FWP_BYTE_BLOB);
-impl Drop for App {
-    fn drop(&mut self){unsafe{FwpmFreeMemory0((&mut self.0 as *mut *mut FWP_BYTE_BLOB).cast());}}
-}
-
-fn install(ip:Ipv4Addr,e:&Engine,keys:&[GUID;3], dst:u16, wrong:u16, src:u16) {
-    assert!(keys.iter().all(|k| !e.present(k)));
-    let path:Vec<u16>=env::current_exe().unwrap().as_os_str().encode_wide().chain([0]).collect();
-    let mut id=null_mut();
-    unsafe {check("get fixture app ID",FwpmGetAppIdFromFileName0(path.as_ptr(),&mut id))}
-    let app=App(id);
-    let mut identity=condition(FWPM_CONDITION_ALE_APP_ID,FWP_BYTE_BLOB_TYPE);
-    identity.matchType=FWP_MATCH_NOT_EQUAL;
-    identity.conditionValue.Anonymous.byteBlob=app.0;
-    let mut local=condition(FWPM_CONDITION_IP_LOCAL_PORT,FWP_UINT16);
-    local.matchType=FWP_MATCH_NOT_EQUAL;
-    local.conditionValue.Anonymous.uint16=src;
-    e.transaction(|| {
-        apply(ip,e,keys[0],dst,Some(identity));
-        apply(ip,e,keys[1],dst,Some(local));
-        apply(ip,e,keys[2],wrong,None);
-    });
-}
-
-fn verify(keys:&[GUID;3]) {
-    let e=Engine::open();
-    assert!(keys.iter().all(|k| e.present(k)));
-}
-
-fn remove(keys:&[GUID;3]) {
-    let e=Engine::open();
-    e.transaction(||for k in keys {
-        assert!(e.present(k));
-        unsafe{check("delete own guard",FwpmFilterDeleteByKey0(e.0,k))}
-    });
-    assert!(keys.iter().all(|k| !e.present(k)));
-}
+include!("../src/wireguard_trial/windows/host/filters.rs");
 
 fn udp(ip:Ipv4Addr)->UdpSocket {
     let s=UdpSocket::bind((ip,0)).unwrap();
@@ -207,8 +103,8 @@ while($null -ne ($line=[Console]::ReadLine())){
     }
 }
 
-fn keys_for(nonce:u128)->[GUID;3]{
-    [0u128,1,2].map(|i|GUID::from_u128((0x749cba09137d44adu128<<64) | ((nonce<<2)+i)))
+fn keys_for(nonce:u128)->[GUID;4]{
+    [0u128,1,2,3].map(|i|GUID::from_u128((0x749cba09137d44adu128<<64) | ((nonce<<2)+i)))
 }
 
 #[test]
@@ -219,7 +115,7 @@ fn guard_writer(){
     let keys=keys_for(env::var("LAB_NONCE").unwrap().parse().unwrap());
     let engine=Engine::open();
     let ip=if env::var("LAB_WG").as_deref()==Ok("1"){WG_IP}else{IP};
-    install(ip,&engine,&keys,port("LAB_PORT"),port("LAB_ALT"),port("LAB_LOCAL"));
+    install(ip,&engine,&keys,port("LAB_PORT"),&env::current_exe().unwrap(),port("LAB_LOCAL"));
     // Keep the original BFE handle open until the supervisor kills this child.
     std::thread::sleep(Duration::from_secs(70));
     drop(engine);

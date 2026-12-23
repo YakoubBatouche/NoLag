@@ -121,6 +121,8 @@ impl ServiceRuntime {
         ServiceStatus {
             league_trial: crate::wireguard_trial::windows::host::provision::league_build(),
             wireguard_trial: trial_state,
+            trial_destination: self.trial.destination.clone(),
+            tunnel_bytes: self.trial.verified_bytes(),
             private_echo: self.trial.completed_echo(),
             service_version: crate::protocol::SERVICE_VERSION.to_owned(),
             service_state: if redirected || verified { "connected" } else { "ready" }.to_owned(),
@@ -683,8 +685,9 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         service_runtime.disconnect().await;
         result
     });
+    let restored=!service_runtime.trial.busy();
     drop(service_runtime);
-    let exit_code = if result.is_ok() { 0 } else { 1 };
+    let exit_code = if restored && result.is_ok() { 0 } else { 1 };
     status.set_service_status(service_status(ServiceState::Stopped, false, exit_code))?;
     result?;
     Ok(())

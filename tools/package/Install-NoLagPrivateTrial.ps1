@@ -98,7 +98,7 @@ function New-PrivateDirectory([string]$Path,[bool]$Desktop) {
 function Remove-Files {
     if(Test-Path -LiteralPath $private){
         Assert-Path $private
-        foreach($leaf in 'approved.json','trial.json','claimed','client.pub','NoLagPrivateTrial.conf.dpapi'){
+        foreach($leaf in 'recovery.ready','approved.json','trial.json','claimed','client.pub','NoLagPrivateTrial.conf.dpapi'){
             $p=Join-Path $private $leaf
             if(Test-Path -LiteralPath $p){Assert-Path $p;[IO.File]::Delete($p)}
         }
@@ -122,6 +122,10 @@ if($Mode -eq 'Remove'){
             $k.SubKeyCount -or $k.ValueCount -ne 2){throw 'Unexpected receipt or shared registry state.'}
     }finally{$k.Dispose()}
     foreach($n in $commands.Keys){Assert-Identity $n}
+    # Synchronize with the worker before removing recovery material.
+    $svc=Get-Service -Name $service
+    if($svc.Status -ne 'Stopped'){$svc.Stop();$svc.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(45))}
+    if(Test-Path -LiteralPath "$private\guard.pending"){throw 'Guard pending. Restart NoLag for recovery before removal.'}
     foreach($n in $commands.Keys){Remove-Owned $n}
     if(Get-NetAdapter -IncludeHidden | Where-Object Name -eq 'NoLagPrivateTrial'){throw 'Tunnel still present.'}
     Remove-Files
@@ -185,6 +189,15 @@ try {
         $ownKey=$true
         try{$k.SetValue('InstallerUserSid',$me.User.Value);$k.SetValue('TrialReceipt',$id);$k.Flush()}finally{$k.Dispose()}
         Register-TrialServices
+        if($LeaguePractice){
+            # SCM is independent of the UI and service worker. A consumed journal
+            # can only recover on restart, never initiate another connection.
+            & "$env:SystemRoot\System32\sc.exe" failure $service reset= 86400 actions= restart/2000/restart/5000/restart/15000 | Out-Null
+            if($LASTEXITCODE){throw 'SCM recovery policy failed.'}
+            & "$env:SystemRoot\System32\sc.exe" failureflag $service 1 | Out-Null
+            if($LASTEXITCODE){throw 'SCM failure flag failed.'}
+            [IO.File]::WriteAllText("$private\recovery.ready",$id)
+        }
         Start-Service -Name $service
         Write-Output 'NoLag service registered. Open the desktop as a standard user after operator peer confirmation.'
     } catch {

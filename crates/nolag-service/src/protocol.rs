@@ -73,6 +73,10 @@ pub struct ServiceStatus {
     pub private_echo: Option<PrivateEcho>,
     #[serde(default)]
     pub league_trial: bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub trial_destination: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub tunnel_bytes: Option<[u64;2]>,
     #[serde(default)]
     pub wireguard_trial: crate::wireguard_trial::Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,6 +106,8 @@ impl Default for ServiceStatus {
         Self {
             private_echo: None,
             league_trial: false,
+            trial_destination: None,
+            tunnel_bytes: None,
             wireguard_trial: crate::wireguard_trial::native_status(),
             relay_sample: None,
             probe_identity: None,

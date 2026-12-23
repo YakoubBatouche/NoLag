@@ -40,7 +40,7 @@ fn clock() -> Option<u64> {
 /// Only the protected service provisioner can create the receipt and monitor.
 /// The trusted observation callback must reject process, socket or endpoint drift.
 pub(super) fn run(bytes: &[u8], client:&str, host:&mut ServiceHost<ReservedService,LiveMonitor>, cancel: &AtomicBool,
-    active:&AtomicBool, observed: impl Fn(std::net::SocketAddrV4, u16) -> bool) -> Outcome {
+    active:&AtomicBool, traffic:&std::sync::Mutex<Option<[u64;2]>>, observed: impl Fn(std::net::SocketAddrV4, u16) -> bool) -> Outcome {
     let Some(p) = crate::league_profile::approved(bytes) else { return Outcome::Rejected };
     let binding = p.binding();
     if !host.monitor.matches(&binding) || host.receipt.binding != binding
@@ -67,6 +67,7 @@ pub(super) fn run(bytes: &[u8], client:&str, host:&mut ServiceHost<ReservedServi
                 if pair.0>last.0 && pair.1>last.1 {
                     progress=Instant::now();
                     last=pair;
+                    *traffic.lock().unwrap()=Some([pair.0,pair.1]);
                     active.store(true,Ordering::Release);
                     if first.get_or_insert(progress).elapsed() >= Duration::from_secs(600) {
                         return clock().is_some_and(|t| t<p.expires_at) && observed(p.target,p.client_port);

@@ -179,11 +179,15 @@ impl LiveMonitor {
     }
 }
 
-pub(super) fn league_socket(pid:u32,port:u16)->bool {
+pub(super) fn league_socket(pid:u32,port:u16,manual:Option<&str>)->bool {
     let script=r#"
 $ErrorActionPreference='Stop'
+if($env:NOLAG_SIGNED_FILE){
+$p=@{ExecutablePath=$env:NOLAG_SIGNED_FILE}
+}else{
 $p=Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId="+[uint32]$env:NOLAG_GAME_PID) -Property Name,ExecutablePath,CreationDate
 if($p.Name -ne 'League of Legends.exe' -or !$p.ExecutablePath){exit 1}
+}
 $s=Get-AuthenticodeSignature -LiteralPath $p.ExecutablePath
 if($s.Status -ne 'Valid' -or $s.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'Riot Games, Inc.'){exit 1}
 $u=@(Get-NetUDPEndpoint -LocalPort ([uint16]$env:NOLAG_GAME_PORT))
@@ -192,6 +196,7 @@ if($u.Count -ne 1 -or $u[0].OwningProcess -ne [uint32]$env:NOLAG_GAME_PID -or $u
 "#;
     let mut command=Command::new(POWERSHELL);
     command.env("PSModulePath",r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules")
+        .env("NOLAG_SIGNED_FILE",manual.unwrap_or(""))
         .env("NOLAG_GAME_PID",pid.to_string()).env("NOLAG_GAME_PORT",port.to_string())
         .args(["-NoProfile","-NonInteractive","-Command",script]);
     output(&mut command).is_some_and(|v| v==b"confirmed\r\n" || v==b"confirmed\n")

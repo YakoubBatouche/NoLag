@@ -6,6 +6,8 @@ use std::{io::Read, net::SocketAddrV4, time::{SystemTime, UNIX_EPOCH}};
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
+    #[serde(default)]
+    pub(crate) manual: Option<Manual>,
     game: String,
     region: String,
     pub(crate) relay: SocketAddrV4,
@@ -17,6 +19,14 @@ pub(crate) struct Profile {
     pub(crate) client_port: u16,
     observed_at: u64,
     pub(crate) expires_at: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Manual {
+    pub(crate) path: String,
+    pub(crate) digest: [u8;32],
+    accept_shared_ip_block: bool,
 }
 
 fn public(addr: SocketAddrV4) -> bool {
@@ -39,6 +49,14 @@ fn validated(bytes: &[u8], pin: &str, now:u64) -> Option<Profile> {
         || p.pid==0 || p.server_key==[0;32] || p.executable==[0;32] || p.tool==[0;32]
         || now.checked_sub(p.observed_at)? > 60 || p.expires_at<=now
         || p.expires_at.checked_sub(p.observed_at)? > 900 {return None;}
+    if let Some(m)=&p.manual {
+        let path=std::path::Path::new(&m.path);
+        if !m.accept_shared_ip_block || m.digest==[0;32] || !path.is_absolute()
+            || !matches!(path.components().next(),Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(),std::path::Prefix::Disk(_)))
+            || !m.path.ends_with(r"\Game\League of Legends.exe")
+            || m.path.chars().any(char::is_control) || m.path.contains("..")
+            || m.path.matches(':').count()!=1 {return None;}
+    }
     Some(p)
 }
 
@@ -68,7 +86,7 @@ mod tests {
     use super::*;
     #[test]
     fn league_profile_scope(){
-        let mut p=Profile{game:crate::RELEASE_GAME.into(),region:"stockholm".into(),relay:"11.10.10.1:4434".parse().unwrap(),
+        let mut p=Profile{manual:None,game:crate::RELEASE_GAME.into(),region:"stockholm".into(),relay:"11.10.10.1:4434".parse().unwrap(),
             server_key:[1;32],pid:10,executable:[2;32],tool:[3;32],target:"11.10.10.2:5000".parse().unwrap(),
             client_port:6000,observed_at:100,expires_at:1000};
         let encode=|p:&Profile|serde_json::to_vec(p).unwrap();
@@ -76,6 +94,14 @@ mod tests {
         assert!(valid(&p,160));
         for t in [99,161,1000]{assert!(!valid(&p,t));}
         let pin=format!("{:x}",Sha256::digest(encode(&p)));
+        p.manual=Some(Manual{path:r"C:\Fixture\Game\League of Legends.exe".into(),digest:[4;32],accept_shared_ip_block:false});
+        assert!(!valid(&p,100));
+        p.manual.as_mut().unwrap().accept_shared_ip_block=true;
+        assert!(valid(&p,100));
+        assert!(validated(&encode(&p),&pin,100).is_none());
+        p.manual.as_mut().unwrap().path=r"\\server\Game\League of Legends.exe".into();
+        assert!(!valid(&p,100));
+        p.manual=None;
         p.client_port+=1;
         assert!(validated(&encode(&p),&pin,100).is_none());
         for bad in ["10.0.0.1:5000","11.10.10.1:5000","127.0.0.1:5000","0.0.0.0:5000","224.0.0.1:5000","11.10.10.2:53"] {

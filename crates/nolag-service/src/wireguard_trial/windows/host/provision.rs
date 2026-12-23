@@ -335,6 +335,7 @@ fn league_controller() -> Option<Controller> {
     let mut client=String::new();
     if fresh {
         approved(&bytes)?;
+        if p.manual.is_some() && !root.join("recovery.ready").is_file(){return None;}
         let monitor=LiveMonitor::capture(binding.clone(),p.target.port(),p.tool,Arc::default())?;
         let secret=generate_secret().ok()?;
         let public=public_key(&secret)?;

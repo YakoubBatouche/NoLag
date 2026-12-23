@@ -352,7 +352,10 @@ function App() {
             <div className="trial-strip" data-action={!!view.trialAction}><ShieldCheck size={16}/>
                 {nativeApp && <p role="status">{view.trialDetail}</p>}
                 {nativeApp && view.trialAction && <>
-                  <p>{view.leagueTrial ? "One game IP for all apps. May interrupt the match. Stops automatically." :
+                  <p>{view.leagueTrial ? (serviceStatus?.wireguardTrial === "verified" && serviceStatus.tunnelBytes ?
+                    "WireGuard RX / TX (bytes) " + serviceStatus.tunnelBytes.join(" / ") :
+                    ("UDP " + (serviceStatus?.trialDestination ?? "destination unavailable") +
+                    " - Other apps to this IP may be blocked. Match may disconnect. Auto-stop enabled.")) :
                     "One private address for all apps. The test disconnects automatically."}</p>
                   <button className="subtle-button" disabled={!!session.pending || testing || (view.routed && view.trialAction !== "stop_private_trial")}
                     onClick={() => { if (view.trialAction) void controller.request({ type: view.trialAction }); }}>
@@ -373,7 +376,10 @@ function App() {
                 <p>{view.routed ? view.detail : "Choose the region on your signed session and test the relay before connecting."}</p>
                 {nativeApp && <p role="status">{view.trialDetail}</p>}
                 {nativeApp && view.trialAction && <>
-                  <p>{view.leagueTrial ? "One game IP for all apps. May interrupt the match. Stops automatically." :
+                  <p>{view.leagueTrial ? (serviceStatus?.wireguardTrial === "verified" && serviceStatus.tunnelBytes ?
+                    "WireGuard RX / TX (bytes) " + serviceStatus.tunnelBytes.join(" / ") :
+                    ("UDP " + (serviceStatus?.trialDestination ?? "destination unavailable") +
+                    " - Other apps to this IP may be blocked. Match may disconnect. Auto-stop enabled.")) :
                     "One private address for all apps. The test disconnects automatically."}</p>
                   <button className="subtle-button" disabled={!!session.pending || testing || (view.routed && view.trialAction !== "stop_private_trial")}
                     onClick={() => { if (view.trialAction) void controller.request({ type: view.trialAction }); }}>

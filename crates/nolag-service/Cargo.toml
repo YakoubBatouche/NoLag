@@ -24,7 +24,7 @@ zeroize.workspace = true
 sha2.workspace = true
 windows-service = "0.8.1"
 windows-sys = { version = "0.61.2", features = [
-  "Win32_Foundation",
+  "Win32_Foundation", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_System_Rpc",
   "Win32_NetworkManagement_IpHelper",
   "Win32_Networking_WinSock",
   "Win32_System_Diagnostics_ToolHelp",
@@ -35,6 +35,3 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 winreg = "0.56"
 libloading = "0.8.9"
-
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_System_Rpc"] }

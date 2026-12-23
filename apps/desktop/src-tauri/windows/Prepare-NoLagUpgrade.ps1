@@ -61,6 +61,22 @@ if ($null -ne $service) {
     }
 }
 
+# The service may already have been deleted by the old uninstaller. Still wait for
+# its process image to exit before testing whether Windows released the driver DLL.
+$processDeadline = [DateTime]::UtcNow.AddSeconds(15)
+do {
+    $remainingProcesses = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='nolag-service.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and [System.IO.Path]::GetFullPath($_.ExecutablePath) -ieq $expectedServiceExe })
+    if ($remainingProcesses.Count -eq 0) {
+        break
+    }
+    Start-Sleep -Milliseconds 250
+} while ([DateTime]::UtcNow -lt $processDeadline)
+
+if ($remainingProcesses.Count -gt 0) {
+    throw 'The previous NoLag service process is still exiting and has not released its WinDivert handles. Restart Windows before updating.'
+}
+
 function Protect-LockedPinnedFile {
     param(
         [Parameter(Mandatory = $true)][string]$Path,

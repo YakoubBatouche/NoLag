@@ -879,14 +879,16 @@ async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime, owner: &A
             if response.error.as_ref().map(|e| e.code.as_str()) != Some("probe_backend_unavailable") {
                 return response;
             }
-            let expected = response.status.probe_identity.clone();
+            // measure() deliberately obtains and installs a fresh signed provision
+            // before probing. Comparing against the pre-request identity would reject
+            // every successful first test (and every refreshed session) as "changed".
             match runtime.measure(&game_id, &region_id).await {
                 Ok(sample) => {
                     let mut status = runtime.status().await;
-                    if expected.is_none() || expected != status.probe_identity {
+                    if status.probe_identity.is_none() {
                         return runtime_response(request_id, false, status, Some(IpcError {
-                            code: "probe_changed".to_owned(),
-                            message: "Relay provision changed during testing.".to_owned(),
+                            code: "probe_provision_missing".to_owned(),
+                            message: "The fresh signed relay provision could not be confirmed after testing.".to_owned(),
                         }));
                     }
                     status.relay_sample = Some(sample);

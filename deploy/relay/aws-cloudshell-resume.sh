@@ -12,7 +12,7 @@ IMAGE_DIGEST="sha256:8ff36b7f8b2a8dd0ca76dd8e1133b9cf74024f1d373b780d603f1a0cd74
 ECR_REPOSITORY="nolag-relay"
 ECR_REGISTRY="$ACCOUNT_ID_EXPECTED.dkr.ecr.$REGION.amazonaws.com"
 ECR_IMAGE_REPOSITORY="$ECR_REGISTRY/$ECR_REPOSITORY"
-COMPOSE_FIX_COMMIT="645814cf09b3ae942ac12f81ccfa63128d79563d"
+COMPOSE_FIX_COMMIT="4b3a83e32d1ac0f3975428e66fc7de9e64f76709"
 STATE_DIR="$HOME/.nolag-cloudshell"
 
 fail() { printf 'NoLag resume: %s\n' "$*" >&2; exit 1; }
@@ -76,7 +76,7 @@ trap 'rm -f "$REMOTE_FILE" "$PARAM_FILE"' EXIT
 cat >"$REMOTE_FILE" <<'REMOTE_EOF'
 #!/usr/bin/env bash
 set -Eeuo pipefail
-FIX_COMMIT="645814cf09b3ae942ac12f81ccfa63128d79563d"
+FIX_COMMIT="4b3a83e32d1ac0f3975428e66fc7de9e64f76709"
 IMAGE_SHA="2ce31276333ce5d355fea1760c2d18c499dcf298"
 REGION="eu-north-1"
 ACCOUNT_ID="464948468464"
@@ -126,6 +126,18 @@ grep -Fq 'tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]' "$FIXED_COMPOSE" || {
 [[ "$(grep -Fc 'tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]' "$FIXED_COMPOSE")" -eq 2 ]] || {
   echo "Pinned Compose file is missing one of the two tmpfs fixes."; exit 1;
 }
+
+RELAY_SECTION="$(sed -n '/^  relay:/,/^  coordinator-https:/p' "$FIXED_COMPOSE")"
+CADDY_SECTION="$(sed -n '/^  coordinator-https:/,$p' "$FIXED_COMPOSE")"
+grep -Fq 'security_opt: [no-new-privileges:true]' <<<"$RELAY_SECTION" || {
+  echo "Pinned Compose file unexpectedly removed relay no-new-privileges."; exit 1;
+}
+grep -Fq 'cap_add: [NET_BIND_SERVICE]' <<<"$CADDY_SECTION" || {
+  echo "Pinned Caddy service is missing NET_BIND_SERVICE."; exit 1;
+}
+if grep -Fq 'no-new-privileges' <<<"$CADDY_SECTION"; then
+  echo "Pinned Caddy service still blocks the verified bind capability."; exit 1;
+fi
 
 cp -a "$COMPOSE_FILE" "$COMPOSE_FILE.pre-tmpfs-fix-$(date -u +%Y%m%dT%H%M%SZ)"
 install -m 0644 "$FIXED_COMPOSE" "$COMPOSE_FILE"

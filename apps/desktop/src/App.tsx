@@ -47,7 +47,7 @@ function App() {
   const view = sessionView(session);
   const isActive = view.routed && serviceStatus?.activeGameId === selectedGame;
   const locked = nativeApp && (view.routed || view.trialBusy || !!session.pending || testing);
-  const regionId = selectedRegion.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const regionId = nativeApp ? "stockholm" : selectedRegion.toLowerCase().replace(/[^a-z0-9]+/g, "-");
   const [lastTest, setLastTest] = useState<Measurement | null>(null);
   const [expired, setExpired] = useState<Measurement | null>(null);
   useEffect(() => {
@@ -182,15 +182,26 @@ function App() {
 
   const runRetest = async (pair = false) => {
     if (nativeApp) {
-      if (locked || view.probeBlocked) return;
+      if (locked || view.probeBlocked) {
+        const reason = view.routed ? "Disconnect the active route first."
+          : view.trialBusy ? "Stop the active trial and confirm network recovery first."
+          : !serviceStatus ? "Waiting for the Windows service status."
+          : !serviceStatus.coordinatorPaired ? "Pair this PC with the NoLag coordinator under Account first."
+          : "Another service operation is in progress. Try again when it finishes.";
+        setNotice("Relay test unavailable: " + reason);
+        return;
+      }
       setTesting(true);
       setLastTest(null);
+      setNotice("Testing the League relay in Stockholm…");
       try {
         const result = await (pair ? compareLocal : measureRelay)(sendServiceCommand, selectedGame, regionId);
         setLastTest(result);
-        setNotice(result.scope + " test complete. " + result.replies + ".");
+        setNotice(result.scope + " test complete: " + result.rtt + " ms RTT, " +
+          result.jitter + " ms jitter, " + result.loss + " probe loss (" + result.replies + ").");
       } catch (error) {
-        setNotice(String(error));
+        const message = error instanceof Error ? error.message : String(error);
+        setNotice("Relay test failed: " + message);
       } finally {
         setTesting(false);
       }
@@ -374,7 +385,7 @@ function App() {
               </svg>
               <button className="subtle-button" onClick={handleScanGames}><RefreshCw size={15}/> Scan League</button>
             </article>
-            <RoutePanel echo={serviceStatus?.wireguardTrial === "completed" ? serviceStatus.privateEcho : undefined} region={view.region ?? selectedRegion} routed={isActive}
+            <RoutePanel echo={serviceStatus?.wireguardTrial === "completed" ? serviceStatus.privateEcho : undefined} region={nativeApp ? "Stockholm" : (view.region ?? selectedRegion)} routed={isActive}
                 sample={sample?.kind === "single" ? sample : undefined}/>
             <div className="trial-strip" data-action={!!view.trialAction}><ShieldCheck size={16}/>
                 {nativeApp && <p role="status">{view.trialDetail}</p>}

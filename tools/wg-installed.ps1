@@ -87,7 +87,12 @@ try {
   $info.UseShellExecute=$false
   $info.RedirectStandardInput=$true
   $info.RedirectStandardOutput=$true
-  $peer=[Diagnostics.Process]::Start($info)
+  # The peer also reads an exact Base64 line over redirected stdin.
+  $previous=[Console]::InputEncoding
+  try{
+   [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+   $peer=[Diagnostics.Process]::Start($info)
+  }finally{[Console]::InputEncoding=$previous}
   $installed=$false
   try {
    $key=[Convert]::FromBase64String($peer.StandardOutput.ReadLine())

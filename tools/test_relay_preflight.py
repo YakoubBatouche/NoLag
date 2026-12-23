@@ -14,7 +14,8 @@ VALIDATE = SCRIPT.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
 
 class RelayPreflight(unittest.TestCase):
     def run_check(self, admin="127.0.0.1:8090", coordinator="127.0.0.1:8091",
-                  domain="192.0.2.10.nip.io", session_only=True, image_tag=None):
+                  domain="192.0.2.10.nip.io", session_only=True, image_tag=None,
+                  pairing_expiry=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             policy, env = root / "policy.json", root / "relay.env"
@@ -38,7 +39,10 @@ class RelayPreflight(unittest.TestCase):
                 "NOLAG_COORDINATOR_BIND": coordinator,
                 "NOLAG_COORDINATOR_RELAY_ADDRESS": "1.1.1.1:4434",
                 "NOLAG_COORDINATOR_PAIRING_CODE": secrets.token_hex(32),
-                "NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX": str(int(__import__("time").time()) + 12 * 60 * 60),
+                "NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX": str(
+                    pairing_expiry if pairing_expiry is not None
+                    else int(__import__("time").time()) + 12 * 60 * 60
+                ),
                 "NOLAG_COORDINATOR_DOMAIN": domain,
                 "NOLAG_COORDINATOR_SIGNING_KEY_FILE": "/etc/nolag/coordinator-private.hex",
                 "NOLAG_COORDINATOR_SIGNING_KEY_HOST_FILE": str(private_key),
@@ -67,6 +71,13 @@ class RelayPreflight(unittest.TestCase):
 
     def test_rejects_floating_relay_image_tags(self):
         self.assertNotEqual(self.run_check(image_tag="main").returncode, 0)
+
+    def test_expired_pairing_code_does_not_block_relay_deploy(self):
+        self.assertEqual(self.run_check(pairing_expiry=1).returncode, 0)
+
+    def test_pairing_expiry_too_far_in_future_is_rejected(self):
+        future = int(__import__("time").time()) + 24 * 60 * 60 + 1
+        self.assertNotEqual(self.run_check(pairing_expiry=future).returncode, 0)
 
     def test_caddy_exposes_only_coordinator_api(self):
         compose = (RELAY / "compose.yaml").read_text(encoding="utf-8")

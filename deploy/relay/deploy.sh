@@ -52,8 +52,8 @@ try:
     pairing_expiry = int(settings.get("NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX", ""))
 except ValueError:
     raise SystemExit("NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX must be a Unix timestamp")
-if pairing_expiry <= int(time.time()) or pairing_expiry > int(time.time()) + 86400:
-    raise SystemExit("coordinator pairing code must expire within the next 24 hours")
+if pairing_expiry > int(time.time()) + 86400:
+    raise SystemExit("coordinator pairing expiry cannot be more than 24 hours in the future")
 if not re.fullmatch(r"sha-[0-9a-f]{40}", settings.get("NOLAG_RELAY_IMAGE_TAG", "")):
     raise SystemExit("NOLAG_RELAY_IMAGE_TAG must be immutable sha-<40 lowercase hex>")
 try:

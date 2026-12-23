@@ -724,13 +724,11 @@ impl RelayServer {
             "coordinator pairing code must contain at least 32 characters");
         let now_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let device = read_coordinator_device(&config.state_file)?;
-        // A code expiry blocks new enrollments, not restarts of an already-paired
-        // device. An unpaired coordinator must still have a live, short-lived code.
-        if device.is_none() {
-            anyhow::ensure!(config.pairing_expires_unix > now_unix
-                && config.pairing_expires_unix <= now_unix.saturating_add(MAX_COORDINATOR_PAIRING_WINDOW_SECS),
-                "unpaired coordinator needs a live pairing code expiring within the next 24 hours");
-        }
+        // Expiry is enforced by /v1/enroll, not process startup. This keeps the
+        // relay and existing paired sessions available after the one-time code expires.
+        anyhow::ensure!(config.pairing_expires_unix
+            <= now_unix.saturating_add(MAX_COORDINATOR_PAIRING_WINDOW_SECS),
+            "coordinator pairing expiry cannot be more than 24 hours in the future");
         let pairing_code_sha256: [u8; 32] = Sha256::digest(config.pairing_code.as_bytes()).into();
         let state = CoordinatorState {
             admin: AdminState {

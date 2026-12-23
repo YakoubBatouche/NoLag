@@ -11,9 +11,12 @@ use thiserror::Error;
 use zeroize::Zeroize;
 
 pub const SESSION_PROVISION_VERSION: u16 = 1;
+pub const SESSION_PROVISION_VERSION_V2: u16 = 2;
 pub const MAX_PROVISION_LIFETIME_SECS: u64 = 24 * 60 * 60;
 pub const MAX_PROVISIONED_PATHS: u8 = 3;
+pub const MAX_SESSION_UDP_DESTINATIONS: usize = 16;
 const DOMAIN: &[u8] = b"NoLag relay session provision v1\0";
+const DOMAIN_V2: &[u8] = b"NoLag relay session provision v2\0";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -26,6 +29,9 @@ pub struct SessionProvisionClaims {
     pub issued_at_unix: u64,
     pub expires_at_unix: u64,
     pub max_paths: u8,
+    /// Exact remote UDP endpoints permitted for this session. Present only in v2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_udp_destinations: Vec<SocketAddr>,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -153,7 +159,7 @@ fn validate_claims(
     claims: &SessionProvisionClaims,
     now_unix: u64,
 ) -> Result<(), ProvisionError> {
-    if claims.version != SESSION_PROVISION_VERSION {
+    if !matches!(claims.version, SESSION_PROVISION_VERSION | SESSION_PROVISION_VERSION_V2) {
         return Err(ProvisionError::UnsupportedVersion);
     }
     if !matches!(
@@ -169,6 +175,29 @@ fn validate_claims(
     {
         return Err(ProvisionError::InvalidClaims);
     }
+    match claims.version {
+        SESSION_PROVISION_VERSION if !claims.allowed_udp_destinations.is_empty() => {
+            return Err(ProvisionError::InvalidClaims);
+        }
+        SESSION_PROVISION_VERSION_V2 => {
+            if claims.game_id != "league-of-legends"
+                || claims.max_paths != 1
+                || claims.allowed_udp_destinations.is_empty()
+                || claims.allowed_udp_destinations.len() > MAX_SESSION_UDP_DESTINATIONS
+            {
+                return Err(ProvisionError::InvalidClaims);
+            }
+            for (index, endpoint) in claims.allowed_udp_destinations.iter().enumerate() {
+                if endpoint.port() == 0
+                    || !is_public_unicast(endpoint.ip())
+                    || claims.allowed_udp_destinations[..index].contains(endpoint)
+                {
+                    return Err(ProvisionError::InvalidClaims);
+                }
+            }
+        }
+        _ => {}
+    }
     if claims.issued_at_unix > now_unix.saturating_add(60) {
         return Err(ProvisionError::NotYetValid);
     }
@@ -179,6 +208,33 @@ fn validate_claims(
         return Err(ProvisionError::LifetimeTooLong);
     }
     Ok(())
+}
+
+fn is_public_unicast(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let octets = ip.octets();
+            let shared = octets[0] == 100 && (64..=127).contains(&octets[1]);
+            let protocol = octets[0] == 192 && octets[1] == 0 && octets[2] == 0;
+            let documentation =
+                (octets[0] == 192 && octets[1] == 0 && octets[2] == 2)
+                || (octets[0] == 198 && octets[1] == 51 && octets[2] == 100)
+                || (octets[0] == 203 && octets[1] == 0 && octets[2] == 113);
+            let benchmarking = octets[0] == 198 && (18..=19).contains(&octets[1]);
+            !ip.is_private() && !ip.is_loopback() && !ip.is_link_local()
+                && !ip.is_broadcast() && !ip.is_multicast() && !ip.is_unspecified()
+                && !shared && !protocol && !documentation && !benchmarking
+                && octets[0] != 0 && octets[0] < 224 && octets[0] != 255
+        }
+        IpAddr::V6(ip) => {
+            let segments = ip.segments();
+            let global_unicast = (segments[0] & 0xe000) == 0x2000;
+            let documentation = segments[0] == 0x2001 && segments[1] == 0x0db8;
+            global_unicast && !documentation && !ip.is_loopback()
+                && !ip.is_multicast() && !ip.is_unspecified()
+                && ip.to_ipv4_mapped().is_none()
+        }
+    }
 }
 
 fn valid_slug(value: &str) -> bool {
@@ -193,8 +249,12 @@ fn valid_slug(value: &str) -> bool {
 }
 
 fn signing_message(claims: &SessionProvisionClaims, psk: &[u8; 32]) -> Vec<u8> {
-    let mut message = Vec::with_capacity(160);
-    message.extend_from_slice(DOMAIN);
+    let mut message = Vec::with_capacity(192);
+    message.extend_from_slice(if claims.version == SESSION_PROVISION_VERSION {
+        DOMAIN
+    } else {
+        DOMAIN_V2
+    });
     message.extend_from_slice(&claims.version.to_be_bytes());
     append_string(&mut message, &claims.game_id);
     append_string(&mut message, &claims.region_id);
@@ -213,6 +273,22 @@ fn signing_message(claims: &SessionProvisionClaims, psk: &[u8; 32]) -> Vec<u8> {
     message.extend_from_slice(&claims.issued_at_unix.to_be_bytes());
     message.extend_from_slice(&claims.expires_at_unix.to_be_bytes());
     message.push(claims.max_paths);
+    if claims.version == SESSION_PROVISION_VERSION_V2 {
+        message.push(claims.allowed_udp_destinations.len() as u8);
+        for endpoint in &claims.allowed_udp_destinations {
+            match endpoint.ip() {
+                IpAddr::V4(address) => {
+                    message.push(4);
+                    message.extend_from_slice(&address.octets());
+                }
+                IpAddr::V6(address) => {
+                    message.push(6);
+                    message.extend_from_slice(&address.octets());
+                }
+            }
+            message.extend_from_slice(&endpoint.port().to_be_bytes());
+        }
+    }
     message.extend_from_slice(psk);
     message
 }
@@ -260,6 +336,7 @@ mod tests {
             issued_at_unix: 1_800_000_000,
             expires_at_unix: 1_800_003_600,
             max_paths: 3,
+            allowed_udp_destinations: Vec::new(),
         }
     }
 
@@ -344,6 +421,57 @@ mod tests {
         assert_eq!(
             altered_psk.verify(&signing_key.verifying_key(), 1_800_000_100),
             Err(ProvisionError::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn v2_binds_exact_public_league_udp_destinations_into_the_signature() {
+        let signing_key = key();
+        let now = 1_800_000_100;
+        let mut claims = claims();
+        claims.version = SESSION_PROVISION_VERSION_V2;
+        claims.game_id = "league-of-legends".to_owned();
+        claims.max_paths = 1;
+        claims.allowed_udp_destinations = vec!["1.1.1.1:5000".parse().unwrap()];
+        let provision = SignedSessionProvision::sign(claims, [0x55; 32], &signing_key, now).unwrap();
+        assert!(provision.verify(&signing_key.verifying_key(), now).is_ok());
+
+        let mut altered = provision;
+        altered.claims.allowed_udp_destinations[0] = "1.0.0.1:5000".parse().unwrap();
+        assert_eq!(
+            altered.verify(&signing_key.verifying_key(), now),
+            Err(ProvisionError::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn v2_rejects_non_public_or_unbounded_league_destinations() {
+        let signing_key = key();
+        for endpoint in [
+            "127.0.0.1:5000", "10.0.0.1:5000", "169.254.1.1:5000",
+            "100.64.0.1:5000", "192.0.2.1:5000", "198.51.100.1:5000",
+            "203.0.113.1:5000", "224.0.0.1:5000", "0.0.0.0:5000"
+        ] {
+            let mut invalid = claims();
+            invalid.version = SESSION_PROVISION_VERSION_V2;
+            invalid.game_id = "league-of-legends".to_owned();
+            invalid.max_paths = 1;
+            invalid.allowed_udp_destinations = vec![endpoint.parse().unwrap()];
+            assert_eq!(
+                SignedSessionProvision::sign(invalid, [0x55; 32], &signing_key, 1_800_000_100).unwrap_err(),
+                ProvisionError::InvalidClaims,
+                "{endpoint}"
+            );
+        }
+        let mut invalid = claims();
+        invalid.version = SESSION_PROVISION_VERSION_V2;
+        invalid.game_id = "league-of-legends".to_owned();
+        invalid.max_paths = 1;
+        invalid.allowed_udp_destinations = (1..=MAX_SESSION_UDP_DESTINATIONS + 1)
+            .map(|port| SocketAddr::from(([1, 1, 1, 1], port as u16))).collect();
+        assert_eq!(
+            SignedSessionProvision::sign(invalid, [0x55; 32], &signing_key, 1_800_000_100).unwrap_err(),
+            ProvisionError::InvalidClaims
         );
     }
 

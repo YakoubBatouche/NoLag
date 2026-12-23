@@ -1,6 +1,6 @@
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use thiserror::Error;
 
@@ -13,6 +13,8 @@ pub struct PortRange { pub start: u16, pub end: u16 }
 pub struct RelayPolicyFile {
     pub allowed_destinations: Vec<String>,
     pub allowed_udp_ports: Vec<PortRange>,
+    #[serde(default)]
+    pub session_destinations_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -20,6 +22,7 @@ pub struct RelayPolicy {
     allowed_destinations: Vec<IpNet>,
     allowed_udp_ports: Vec<PortRange>,
     allow_non_public_destinations: bool,
+    session_destinations_only: bool,
 }
 
 #[derive(Debug, Error)]
@@ -57,6 +60,7 @@ impl RelayPolicy {
             allowed_destinations: vec!["127.0.0.0/8".parse().expect("valid test CIDR")],
             allowed_udp_ports: vec![PortRange { start: port, end: port }],
             allow_non_public_destinations: true,
+            session_destinations_only: false,
         }
     }
 
@@ -65,14 +69,36 @@ impl RelayPolicy {
         self.allowed_destinations.iter().any(|network| network.contains(&destination))
             && self.allowed_udp_ports.iter().any(|range| port >= range.start && port <= range.end)
     }
+
+    /// Prefer a signed session's exact UDP endpoint grants. In session-only mode,
+    /// unprovisioned and legacy v1 sessions are denied rather than falling back globally.
+    pub fn authorize_session_udp(
+        &self,
+        session_destinations: &[SocketAddr],
+        destination: IpAddr,
+        port: u16,
+    ) -> bool {
+        if !session_destinations.is_empty() {
+            return !is_forbidden_destination(destination)
+                && session_destinations.contains(&SocketAddr::new(destination, port));
+        }
+        if self.session_destinations_only {
+            return false;
+        }
+        self.authorize_udp(destination, port)
+    }
 }
 
 impl TryFrom<RelayPolicyFile> for RelayPolicy {
     type Error = PolicyError;
 
     fn try_from(file: RelayPolicyFile) -> Result<Self, Self::Error> {
-        if file.allowed_destinations.is_empty() { return Err(PolicyError::EmptyDestinations); }
-        if file.allowed_udp_ports.is_empty() { return Err(PolicyError::EmptyPorts); }
+        if !file.session_destinations_only && file.allowed_destinations.is_empty() {
+            return Err(PolicyError::EmptyDestinations);
+        }
+        if !file.session_destinations_only && file.allowed_udp_ports.is_empty() {
+            return Err(PolicyError::EmptyPorts);
+        }
         let mut allowed_destinations = Vec::with_capacity(file.allowed_destinations.len());
         for cidr in file.allowed_destinations {
             if cidr == "PROFILE_DISCOVERY_REQUIRED" { return Err(PolicyError::InvalidCidr(cidr)); }
@@ -93,6 +119,7 @@ impl TryFrom<RelayPolicyFile> for RelayPolicy {
             allowed_destinations,
             allowed_udp_ports: file.allowed_udp_ports,
             allow_non_public_destinations: false,
+            session_destinations_only: file.session_destinations_only,
         })
     }
 }
@@ -138,6 +165,29 @@ mod tests {
         for address in ["127.0.0.1","10.0.0.1","169.254.1.2","224.0.0.1","100.64.0.1","::1","fc00::1","ff02::1"] {
             assert!(!policy.authorize_udp(address.parse().unwrap(), 27015), "{address}");
         }
+    }
+
+    #[test]
+    fn session_destination_only_policy_requires_exact_signed_endpoint_grants() {
+        let policy = RelayPolicy::from_json(
+            r#"{"allowedDestinations":[],"allowedUdpPorts":[],"sessionDestinationsOnly":true}"#
+        ).unwrap();
+        let granted = vec!["1.1.1.1:5000".parse::<SocketAddr>().unwrap()];
+        assert!(policy.authorize_session_udp(&granted, "1.1.1.1".parse().unwrap(), 5000));
+        assert!(!policy.authorize_session_udp(&granted, "1.1.1.1".parse().unwrap(), 5001));
+        assert!(!policy.authorize_session_udp(&granted, "1.0.0.1".parse().unwrap(), 5000));
+        assert!(!policy.authorize_session_udp(&[], "1.1.1.1".parse().unwrap(), 5000));
+    }
+
+    #[test]
+    fn signed_session_grants_are_narrower_than_legacy_global_policy() {
+        let policy = RelayPolicy::from_json(
+            r#"{"allowedDestinations":["1.1.1.0/24"],"allowedUdpPorts":[{"start":5000,"end":5005}]}"#
+        ).unwrap();
+        let granted = vec!["1.1.1.1:5000".parse::<SocketAddr>().unwrap()];
+        assert!(policy.authorize_session_udp(&granted, "1.1.1.1".parse().unwrap(), 5000));
+        assert!(!policy.authorize_session_udp(&granted, "1.1.1.2".parse().unwrap(), 5000));
+        assert!(policy.authorize_session_udp(&[], "1.1.1.2".parse().unwrap(), 5000));
     }
 
     #[test]

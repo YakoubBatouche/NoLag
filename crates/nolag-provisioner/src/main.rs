@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand};
 use ed25519_dalek::SigningKey;
 use nolag_crypto::provision::{
     SessionProvisionClaims, SignedSessionProvision, MAX_PROVISION_LIFETIME_SECS,
-    SESSION_PROVISION_VERSION,
+    SESSION_PROVISION_VERSION, SESSION_PROVISION_VERSION_V2, MAX_SESSION_UDP_DESTINATIONS,
 };
 use rand::{rngs::OsRng, RngCore};
 use reqwest::Url;
@@ -45,6 +45,9 @@ enum Command {
         region_id: String,
         #[arg(long, default_value_t = 3600)]
         lifetime_secs: u64,
+        /// Exact public League UDP destination. Repeat for each observed endpoint.
+        #[arg(long = "udp-destination", value_name = "IP:PORT")]
+        udp_destinations: Vec<SocketAddr>,
         /// The output JSON contains the session PSK. Store it securely.
         #[arg(long)]
         output: PathBuf,
@@ -149,11 +152,16 @@ fn issue_session(
     game_id: String,
     region_id: String,
     lifetime_secs: u64,
+    udp_destinations: Vec<SocketAddr>,
     output: PathBuf,
 ) -> Result<()> {
     ensure!(matches!(game_id.as_str(), "league-of-legends" | "valorant" | "counter-strike-2"),
         "unsupported game ID; use league-of-legends, valorant, or counter-strike-2");
     ensure!(valid_slug(&region_id), "region ID must be a lowercase slug such as frankfurt");
+    ensure!(udp_destinations.len() <= MAX_SESSION_UDP_DESTINATIONS,
+        "at most 16 exact UDP destinations may be provisioned");
+    ensure!(udp_destinations.is_empty() || game_id == "league-of-legends",
+        "exact destination grants are currently supported only for League of Legends");
     ensure!((60..=MAX_PROVISION_LIFETIME_SECS).contains(&lifetime_secs),
         "lifetime must be between 60 seconds and 24 hours");
     ensure!(relay_address.port() != 0 && !relay_address.ip().is_unspecified() && !relay_address.ip().is_multicast(),
@@ -176,7 +184,11 @@ fn issue_session(
     rng.fill_bytes(&mut *psk);
 
     let claims = SessionProvisionClaims {
-        version: SESSION_PROVISION_VERSION,
+        version: if udp_destinations.is_empty() {
+            SESSION_PROVISION_VERSION
+        } else {
+            SESSION_PROVISION_VERSION_V2
+        },
         game_id,
         region_id,
         relay_addr: relay_address,
@@ -184,6 +196,7 @@ fn issue_session(
         issued_at_unix: now_unix,
         expires_at_unix: now_unix.saturating_add(lifetime_secs),
         max_paths: 1,
+        allowed_udp_destinations: udp_destinations,
     };
     let signed = SignedSessionProvision::sign(claims, *psk, &signing_key, now_unix)
         .context("could not sign session provision")?;
@@ -223,6 +236,9 @@ fn issue_session(
     println!("Coordinator public key (configure on relay and Windows PC): {public_hex}");
     println!("Game: {} | Region: {} | Lifetime: {} seconds | Paths: 1",
         signed.claims.game_id, signed.claims.region_id, lifetime_secs);
+    if !signed.claims.allowed_udp_destinations.is_empty() {
+        println!("Exact signed UDP destinations: {}", signed.claims.allowed_udp_destinations.len());
+    }
     println!("Transfer the provision securely, import into the protected Windows registry, then securely delete the file.");
     Ok(())
 }
@@ -231,8 +247,8 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Keygen { private_key, public_key } => keygen(private_key, public_key),
         Command::IssueSession {
-            signing_key, admin_url, relay_address, game_id, region_id, lifetime_secs, output,
-        } => issue_session(signing_key, admin_url, relay_address, game_id, region_id, lifetime_secs, output),
+            signing_key, admin_url, relay_address, game_id, region_id, lifetime_secs, udp_destinations, output,
+        } => issue_session(signing_key, admin_url, relay_address, game_id, region_id, lifetime_secs, udp_destinations, output),
     }
 }
 

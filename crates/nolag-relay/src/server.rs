@@ -148,6 +148,7 @@ impl RelayMetrics {
 struct SessionState {
     session_id: u64,
     key: [u8; 32],
+    allowed_udp_destinations: Vec<SocketAddr>,
     replay: AsyncMutex<ReplayWindow>,
     paths: RwLock<HashMap<u8, SocketAddr>>,
     flows: AsyncMutex<HashMap<u32, Arc<FlowState>>>,
@@ -162,10 +163,11 @@ impl Drop for SessionState {
 }
 
 impl SessionState {
-    fn new(session_id: u64, key: [u8; 32]) -> Self {
+    fn new(session_id: u64, key: [u8; 32], allowed_udp_destinations: Vec<SocketAddr>) -> Self {
         Self {
             session_id,
             key,
+            allowed_udp_destinations,
             replay: AsyncMutex::new(ReplayWindow::default()),
             paths: RwLock::new(HashMap::new()),
             flows: AsyncMutex::new(HashMap::new()),
@@ -229,6 +231,7 @@ impl FlowState {
 struct AdminState {
     handshake: Arc<HandshakeServer>,
     sessions: Arc<RwLock<HashMap<u64, Arc<SessionState>>>>,
+    session_destinations: Arc<RwLock<HashMap<u64, Vec<SocketAddr>>>>,
     metrics: Arc<RelayMetrics>,
     bearer_token: Arc<Zeroizing<String>>,
     coordinator_public_key: [u8; 32],
@@ -284,19 +287,23 @@ async fn admin_provision_session(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if !expired_ids.is_empty() {
         let mut sessions = state.sessions.write().await;
-        for expired_id in expired_ids {
-            sessions.remove(&expired_id);
+        for expired_id in &expired_ids {
+            sessions.remove(expired_id);
         }
+        state.session_destinations.write().await.retain(|id, _| !expired_ids.contains(id));
         state.metrics.active_sessions.store(sessions.len(), Ordering::Relaxed);
     }
 
     let session_id = provision.claims.session_id;
     let expires_at = provision.claims.expires_at_unix;
+    let allowed_destinations = provision.claims.allowed_udp_destinations.clone();
     let psk = Zeroizing::new(*provision.psk());
-    state
-        .handshake
-        .insert_session(session_id, *psk, expires_at)
-        .map_err(|_| StatusCode::CONFLICT)?;
+    // Publish grants before the provision becomes handshakable. Any race fails closed.
+    state.session_destinations.write().await.insert(session_id, allowed_destinations);
+    if state.handshake.insert_session(session_id, *psk, expires_at).is_err() {
+        state.session_destinations.write().await.remove(&session_id);
+        return Err(StatusCode::CONFLICT);
+    }
 
     info!(session_id, expires_at, "accepted signed relay session provision");
     Ok(Json(AdminMutationResponse { session_id, updated: true }))
@@ -317,6 +324,7 @@ async fn admin_revoke_session(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if revoked {
         state.sessions.write().await.remove(&request.session_id);
+        state.session_destinations.write().await.remove(&request.session_id);
         state.metrics.active_sessions.store(
             state.sessions.read().await.len(),
             Ordering::Relaxed,
@@ -339,6 +347,7 @@ pub struct RelayServer {
     policy: Arc<RelayPolicy>,
     handshake: Arc<HandshakeServer>,
     sessions: Arc<RwLock<HashMap<u64, Arc<SessionState>>>>,
+    session_destinations: Arc<RwLock<HashMap<u64, Vec<SocketAddr>>>>,
     metrics: Arc<RelayMetrics>,
     config: RelayConfig,
     handler_slots: Arc<Semaphore>,
@@ -373,6 +382,7 @@ impl RelayServer {
             policy: Arc::new(policy),
             handshake: Arc::new(HandshakeServer::new(session_secrets)),
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            session_destinations: Arc::new(RwLock::new(HashMap::new())),
             metrics: Arc::new(RelayMetrics::default()),
             config,
             handler_slots: Arc::new(Semaphore::new(MAX_PARALLEL_HANDLERS)),
@@ -434,6 +444,7 @@ impl RelayServer {
         let state = AdminState {
             handshake: self.handshake.clone(),
             sessions: self.sessions.clone(),
+            session_destinations: self.session_destinations.clone(),
             metrics: self.metrics.clone(),
             bearer_token: Arc::new(config.bearer_token),
             coordinator_public_key: config.coordinator_public_key,
@@ -454,6 +465,7 @@ impl RelayServer {
 
     fn start_session_cleanup(self: &Arc<Self>) {
         let sessions = self.sessions.clone();
+        let session_destinations = self.session_destinations.clone();
         let handshake = self.handshake.clone();
         let metrics = self.metrics.clone();
         let idle_timeout = self.config.session_idle_timeout;
@@ -467,11 +479,12 @@ impl RelayServer {
                 match handshake.remove_expired_session_ids(now_unix) {
                     Ok(expired_ids) if !expired_ids.is_empty() => {
                         let mut sessions = sessions.write().await;
-                        for session_id in expired_ids {
+                        for session_id in &expired_ids {
                             // Dropping the relay's Arc zeroizes the traffic key once any
                             // in-flight packet handler releases its own reference.
-                            sessions.remove(&session_id);
+                            sessions.remove(session_id);
                         }
+                        session_destinations.write().await.retain(|id, _| !expired_ids.contains(id));
                     }
                     Ok(_) => {}
                     Err(error) => warn!(%error, "could not prune expired relay session provisions"),
@@ -483,6 +496,8 @@ impl RelayServer {
                         .map(|last_seen| last_seen.elapsed() < idle_timeout)
                         .unwrap_or(false)
                 });
+                let active_ids = sessions.keys().copied().collect::<std::collections::HashSet<_>>();
+                session_destinations.write().await.retain(|id, _| active_ids.contains(id));
                 metrics.active_sessions.store(sessions.len(), Ordering::Relaxed);
             }
         });
@@ -531,7 +546,11 @@ impl RelayServer {
             }
         };
 
-        let session = Arc::new(SessionState::new(header.session_id, accepted.session_key));
+        let allowed_destinations = self.session_destinations.read().await
+            .get(&header.session_id).cloned().unwrap_or_default();
+        let session = Arc::new(SessionState::new(
+            header.session_id, accepted.session_key, allowed_destinations
+        ));
         session.paths.write().await.insert(header.path_id, peer);
         session.touch();
         let mut sessions = self.sessions.write().await;
@@ -619,7 +638,8 @@ impl RelayServer {
             }
             PacketKind::Keepalive => Ok(()),
             PacketKind::Data => {
-                if !self.policy.authorize_udp(
+                if !self.policy.authorize_session_udp(
+                    &session.allowed_udp_destinations,
                     authenticated_header.destination_ip,
                     authenticated_header.destination_port,
                 ) {
@@ -908,11 +928,13 @@ mod admin_api_tests {
 
         let handshake = Arc::new(HandshakeServer::new(HashMap::new()));
         let sessions = Arc::new(RwLock::new(HashMap::new()));
+        let session_destinations = Arc::new(RwLock::new(HashMap::new()));
         let metrics = Arc::new(RelayMetrics::default());
         let token = "a-test-admin-token-that-is-at-least-32-bytes-long";
         let state = AdminState {
             handshake: handshake.clone(),
             sessions: sessions.clone(),
+            session_destinations: session_destinations.clone(),
             metrics: metrics.clone(),
             bearer_token: Arc::new(Zeroizing::new(token.to_owned())),
             coordinator_public_key: signing_key.verifying_key().to_bytes(),
@@ -937,7 +959,7 @@ mod admin_api_tests {
 
         sessions.write().await.insert(
             session_id,
-            Arc::new(SessionState::new(session_id, [0x55; 32])),
+            Arc::new(SessionState::new(session_id, [0x55; 32], Vec::new())),
         );
         metrics.active_sessions.store(1, Ordering::Relaxed);
 
@@ -961,9 +983,11 @@ mod admin_api_tests {
         let state = AdminState {
             handshake: Arc::new(HandshakeServer::new(HashMap::new())),
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            session_destinations: Arc::new(RwLock::new(HashMap::new())),
             metrics: Arc::new(RelayMetrics::default()),
             bearer_token: Arc::new(Zeroizing::new("a-test-admin-token-that-is-at-least-32-bytes-long".to_owned())),
             coordinator_public_key: [0x39; 32],
+            session_destinations,
         };
         let mut headers = HeaderMap::new();
         headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer incorrect-token-of-long-enough-size"));

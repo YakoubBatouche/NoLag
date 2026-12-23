@@ -4,12 +4,21 @@ $ErrorActionPreference='Stop'
 if($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or
    $env:GITHUB_REPOSITORY -cne 'YakoubBatouche/NoLag' -or $env:GITHUB_JOB -ne 'windows-service' -or
    $env:GITHUB_HEAD_REF -ne 'feature/route-measurements' -or $env:GITHUB_EVENT_NAME -ne 'pull_request'){throw 'CI only'}
+$env:PSModulePath=Join-Path $PSHOME 'Modules'
 $base=Join-Path $env:RUNNER_TEMP 'NoLagIsolatedLab'
 $exe="$env:ProgramFiles\WireGuard\wireguard.exe"
 $msi="$base\wireguard.msi"
 $conf="$base\NoLagCiPeer.conf"
 $svc='WireGuardTunnel$NoLagCiPeer'
 $target='10.253.241.2/32'
+function Assert-Digest($path){
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try{
+  $stream=[IO.File]::OpenRead($path)
+  try{$digest=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')}finally{$stream.Dispose()}
+ }finally{$sha.Dispose()}
+ if($digest -cne '7BFED60AD61B785C914B38B61555A975488E1D3EC472DBFB2FCDF498FCA75242'){throw 'MSI digest'}
+}
 function Assert-Publisher($path){
  $sig=Get-AuthenticodeSignature -LiteralPath $path
  if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'WireGuard LLC'){throw 'WireGuard publisher'}
@@ -54,7 +63,7 @@ if($Mode -eq 'prepare'){
  Push-Location "$PSScriptRoot\wgpeer"
  try{go build -mod=mod -o "$base\peer.exe" .;if($LASTEXITCODE){throw 'peer build'}}finally{Pop-Location}
  Invoke-WebRequest -UseBasicParsing 'https://download.wireguard.com/windows-client/wireguard-amd64-1.1.1.msi' -OutFile $msi
- if((Get-FileHash $msi).Hash -ne '7BFED60AD61B785C914B38B61555A975488E1D3EC472DBFB2FCDF498FCA75242'){throw 'MSI digest'}
+ Assert-Digest $msi
  Assert-Publisher $msi
  $proc=Start-Process msiexec.exe -ArgumentList @('/i',('"'+$msi+'"'),'/qn','/norestart','DO_NOT_LAUNCH=1') -PassThru -Wait -WindowStyle Hidden
  if($proc.ExitCode){throw 'MSI unavailable'}

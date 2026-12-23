@@ -269,7 +269,7 @@ PUBLIC_IPV4="@@PUBLIC_IPV4@@"
 IMAGE="ghcr.io/yakoubbatouche/nolag-relay:sha-$IMAGE_SHA"
 DOMAIN="$PUBLIC_IPV4.nip.io"
 COMPOSE_VERSION="v5.6.1"
-COMPOSE_SHA256="822036fa8641d8fb144184480e1e76d2d3700f4351b242bd22a165af9cf5f273"
+COMPOSE_SHA256="47737f4236e6d3ccea7291995203f8f018058783b4c3a9469119811a0b5db8c0"
 
 source /etc/os-release
 [[ "$ID" == "amzn" && "$VERSION_ID" == 2023* ]] || { echo "Expected Amazon Linux 2023; found $PRETTY_NAME"; exit 1; }

@@ -58,6 +58,11 @@ class AwsCloudShellSafety(unittest.TestCase):
         self.assertIn('git -C "$WORK/repo" checkout --quiet --detach FETCH_HEAD', SOURCE)
         self.assertIn("Refusing to overwrite; inspect and back it up first.", SOURCE)
 
+    def test_pinned_compose_binary_hash_matches_v561_release(self):
+        self.assertIn('COMPOSE_VERSION="v5.6.1"', SOURCE)
+        self.assertIn('COMPOSE_SHA256="47737f4236e6d3ccea7291995203f8f018058783b4c3a9469119811a0b5db8c0"', SOURCE)
+        self.assertNotIn("822036fa8641d8fb144184480e1e76d2d3700f4351b242bd22a165af9cf5f273", SOURCE)
+
     def test_never_stops_reboots_or_resizes_the_instance(self):
         for forbidden in ("ec2 stop-instances", "ec2 reboot-instances",
                           "ec2 terminate-instances", "ec2 modify-instance-attribute"):

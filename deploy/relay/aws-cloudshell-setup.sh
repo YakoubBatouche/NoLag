@@ -431,7 +431,7 @@ aws --version
 aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY" >>"$BOOTSTRAP_LOG" 2>&1 || { tail -n 80 "$BOOTSTRAP_LOG"; exit 1; }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+trap 'docker logout "$ECR_REGISTRY" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/repo"
 git -C "$WORK/repo" init -q
 git -C "$WORK/repo" remote add origin https://github.com/YakoubBatouche/NoLag.git

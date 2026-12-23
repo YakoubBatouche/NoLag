@@ -198,7 +198,37 @@ try {
             if($LASTEXITCODE){throw 'SCM failure flag failed.'}
             [IO.File]::WriteAllText("$private\recovery.ready",$id)
         }
-        Start-Service -Name $service
+        try {
+            Start-Service -Name $service -ErrorAction Stop
+        }
+        catch {
+            Write-Host 'SCM startup diagnostics (disposable CI fixture):'
+            try {
+                & "$env:SystemRoot\System32\sc.exe" queryex $service 2>&1 | ForEach-Object { Write-Host $_ }
+            }
+            catch { Write-Host ("sc.exe queryex failed: " + $_.Exception.Message) }
+            try {
+                $record = Get-CimInstance Win32_Service -Filter ("Name='" + $service + "'")
+                if ($record) {
+                    Write-Host ("Service state={0}; Win32ExitCode={1}; ServiceSpecificExitCode={2}; ProcessId={3}; PathName={4}" -f
+                        $record.State, $record.ExitCode, $record.ServiceSpecificExitCode, $record.ProcessId, $record.PathName)
+                }
+            }
+            catch { Write-Host ("WMI service query failed: " + $_.Exception.Message) }
+            try {
+                $events = @(Get-WinEvent -FilterHashtable @{
+                    LogName = 'System'
+                    ProviderName = 'Service Control Manager'
+                    StartTime = (Get-Date).AddMinutes(-5)
+                } -ErrorAction Stop | Where-Object { $_.Message -match [regex]::Escape($service) } | Select-Object -First 8)
+                foreach ($event in $events) {
+                    Write-Host ("SCM event {0} at {1}: {2}" -f $event.Id, $event.TimeCreated, $event.Message)
+                }
+                if ($events.Count -eq 0) { Write-Host 'No matching Service Control Manager events were found.' }
+            }
+            catch { Write-Host ("SCM event query failed: " + $_.Exception.Message) }
+            throw
+        }
         Write-Output 'NoLag service registered. Open the desktop as a standard user after operator peer confirmation.'
     } catch {
         foreach($n in $created){Remove-Owned $n}

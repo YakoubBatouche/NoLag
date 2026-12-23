@@ -79,6 +79,12 @@ class RelayPreflight(unittest.TestCase):
         future = int(__import__("time").time()) + 24 * 60 * 60 + 1
         self.assertNotEqual(self.run_check(pairing_expiry=future).returncode, 0)
 
+    def test_compose_tmpfs_options_are_a_single_mount_entry(self):
+        compose = (RELAY / "compose.yaml").read_text(encoding="utf-8")
+        expected = 'tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]'
+        self.assertEqual(compose.count(expected), 2)
+        self.assertNotIn("tmpfs: [/tmp:rw,noexec,nosuid,nodev,size=16m]", compose)
+
     def test_caddy_exposes_only_coordinator_api(self):
         compose = (RELAY / "compose.yaml").read_text(encoding="utf-8")
         caddy = (RELAY / "Caddyfile").read_text(encoding="utf-8")

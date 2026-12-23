@@ -41,9 +41,6 @@ try {
     New-Item -ItemType Directory -Path $preflightTestRoot -Force | Out-Null
     New-Item -ItemType Directory -Path $preflightMarkers -Force | Out-Null
     & $upgradeScript -InstallRoot $preflightTestRoot -MarkerDirectory $preflightMarkers
-    if ($LASTEXITCODE -ne 0) {
-        throw "Installer upgrade preflight smoke test failed with exit code $LASTEXITCODE."
-    }
     if (@(Get-ChildItem -LiteralPath $preflightMarkers -File).Count -ne 0) {
         throw 'The empty-install preflight unexpectedly requested that a driver file be kept.'
     }

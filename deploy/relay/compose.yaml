@@ -1,6 +1,6 @@
 services:
   relay:
-    image: ghcr.io/yakoubbatouche/nolag-relay:${NOLAG_RELAY_IMAGE_TAG}
+    image: ${NOLAG_RELAY_IMAGE_REPOSITORY:-ghcr.io/yakoubbatouche/nolag-relay}:${NOLAG_RELAY_IMAGE_TAG}
     container_name: nolag-relay
     user: "65532:65532"
     network_mode: host

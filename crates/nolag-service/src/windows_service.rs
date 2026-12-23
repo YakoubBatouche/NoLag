@@ -111,7 +111,11 @@ impl ServiceRuntime {
         let flow_observer_message = if redirected {
             "FLOW observation is active and the selected game's exact UDP flows are being handled by the NETWORK bridge.".to_owned()
         } else if flow_observer_active {
-            self.observer_status.message.clone()
+            format!(
+                "{} {}",
+                self.observer_status.message,
+                self.observer.as_ref().map(|observer| observer.diagnostics()).unwrap_or_default()
+            )
         } else if self.observer.is_some() {
             "The WinDivert FLOW observer stopped unexpectedly. Restart the NoLag service before connecting.".to_owned()
         } else {

@@ -22,7 +22,7 @@ use libloading::os::windows::{
 };
 use std::ffi::{c_char, c_void, CString};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -161,8 +161,35 @@ impl WinDivertApi {
     }
 }
 
+#[derive(Default)]
+struct FlowObserverCounters {
+    events_received: AtomicU64,
+    events_decoded: AtomicU64,
+    accepted_game_events: AtomicU64,
+    ignored_events: AtomicU64,
+    decode_errors: AtomicU64,
+    registry_errors: AtomicU64,
+    last_receive_error: AtomicU32,
+}
+
+impl FlowObserverCounters {
+    fn diagnostics(&self) -> String {
+        format!(
+            "FLOW diagnostics — received: {}; decoded: {}; accepted game events: {}; ignored/unmatched: {}; decode errors: {}; registry errors: {}; last receive error: {}.",
+            self.events_received.load(Ordering::Relaxed),
+            self.events_decoded.load(Ordering::Relaxed),
+            self.accepted_game_events.load(Ordering::Relaxed),
+            self.ignored_events.load(Ordering::Relaxed),
+            self.decode_errors.load(Ordering::Relaxed),
+            self.registry_errors.load(Ordering::Relaxed),
+            self.last_receive_error.load(Ordering::Relaxed),
+        )
+    }
+}
+
 pub struct WinDivertFlowObserver {
     api: Arc<WinDivertApi>,
+    counters: Arc<FlowObserverCounters>,
     handle: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     tracker: Arc<Mutex<PacketFlowRegistry>>,
@@ -215,12 +242,14 @@ impl WinDivertFlowObserver {
         }
 
         let stop = Arc::new(AtomicBool::new(false));
+        let counters = Arc::new(FlowObserverCounters::default());
         let shared_handle = Arc::new(AtomicUsize::new(handle as usize));
 
         let worker_api = api.clone();
         let worker_tracker = tracker.clone();
         let worker_stop = stop.clone();
         let worker_shared_handle = shared_handle.clone();
+        let worker_counters = counters.clone();
         let handle_value = handle as usize;
         let worker = match thread::Builder::new()
             .name("NoLag-WinDivert-FLOW".to_owned())
@@ -231,6 +260,7 @@ impl WinDivertFlowObserver {
                     worker_tracker,
                     worker_stop,
                     worker_shared_handle,
+                    worker_counters,
                 );
             })
         {
@@ -268,6 +298,7 @@ impl WinDivertFlowObserver {
 
         Ok(Self {
             api,
+            counters,
             handle: shared_handle,
             stop,
             tracker,
@@ -292,6 +323,12 @@ impl WinDivertFlowObserver {
 
     pub fn packet_flow_registry(&self) -> Arc<Mutex<PacketFlowRegistry>> {
         self.tracker.clone()
+    }
+
+    /// A read-only snapshot for the Diagnostics page. It exposes counters only,
+    /// never packet contents or routing state.
+    pub fn diagnostics(&self) -> String {
+        self.counters.diagnostics()
     }
 
     pub fn select_game(&self, game_id: &str) -> Result<(), crate::packet_flow_registry::PacketFlowRegistryError> {
@@ -471,6 +508,7 @@ fn receive_flow_events(
     tracker: Arc<Mutex<PacketFlowRegistry>>,
     stop: Arc<AtomicBool>,
     shared_handle: Arc<AtomicUsize>,
+    counters: Arc<FlowObserverCounters>,
 ) {
     let handle = handle_value as *mut c_void;
     // Ten u64 words provide 8-byte alignment for the native 80-byte address record.
@@ -497,6 +535,7 @@ fn receive_flow_events(
             {
                 break;
             }
+            counters.last_receive_error.store(error, Ordering::Relaxed);
             eprintln!("NoLag WinDivert FLOW receive failed with Windows error {error}");
             break;
         }
@@ -507,8 +546,10 @@ fn receive_flow_events(
                 WINDIVERT_ADDRESS_SIZE,
             )
         };
+        counters.events_received.fetch_add(1, Ordering::Relaxed);
         match decode_flow_event(bytes) {
             Ok(Some(event)) => {
+                counters.events_decoded.fetch_add(1, Ordering::Relaxed);
                 let known_process = tracker
                     .lock()
                     .map(|registry| registry.contains_process(event.process_id))
@@ -523,16 +564,29 @@ fn receive_flow_events(
                 }
 
                 if let Ok(mut registry) = tracker.lock() {
-                    if let Err(error) = registry.apply_flow_event(
-                        &event,
-                        Instant::now(),
-                    ) {
-                        eprintln!("NoLag rejected game UDP flow event: {error}");
+                    match registry.apply_flow_event(&event, Instant::now()) {
+                        Ok(true) => {
+                            counters.accepted_game_events.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Ok(false) => {
+                            counters.ignored_events.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            counters.registry_errors.fetch_add(1, Ordering::Relaxed);
+                            eprintln!("NoLag rejected game UDP flow event: {error}");
+                        }
                     }
+                } else {
+                    counters.registry_errors.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            Ok(None) => {}
-            Err(error) => eprintln!("NoLag ignored malformed WinDivert FLOW event: {error}"),
+            Ok(None) => {
+                counters.ignored_events.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(error) => {
+                counters.decode_errors.fetch_add(1, Ordering::Relaxed);
+                eprintln!("NoLag ignored malformed WinDivert FLOW event: {error}");
+            }
         }
     }
     // A receive-worker exit is terminal for the observer. Stop the process refresher

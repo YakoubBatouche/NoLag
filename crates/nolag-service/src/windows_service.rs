@@ -633,8 +633,8 @@ async fn request_fresh_session(
     let destinations = {
         let tracker = registry.lock()
             .map_err(|_| "The League UDP flow registry is unavailable.".to_owned())?;
-        tracker.observed_game_destinations().into_iter()
-            .filter(|entry| entry.game_id == game_id && entry.port != 0)
+        tracker.observed_game_destinations(Instant::now()).into_iter()
+            .filter(|entry| entry.game_id == game_id && entry.port != 0 && entry.active)
             .filter_map(|entry| {
                 let ip = entry.address.parse::<IpAddr>().ok()?;
                 is_public_unicast_destination(ip).then_some(SocketAddr::new(ip, entry.port))

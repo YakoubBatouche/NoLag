@@ -37,6 +37,21 @@ foreach ($required in @("start=' 'disabled'", '1072', 'marked for deletion')) {
     }
 }
 
+$configPath = Join-Path $tauriRoot 'tauri.conf.json'
+$templatePath = Join-Path $tauriRoot 'windows\\installer-template.nsi'
+$config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -ErrorAction Stop
+if ($config.bundle.windows.nsis.template -ne './windows/installer-template.nsi') {
+    throw 'Tauri NSIS must use the NoLag stale-registration repair template.'
+}
+if (-not (Test-Path -LiteralPath $templatePath -PathType Leaf)) {
+    throw 'The NoLag custom NSIS installer template is missing.'
+}
+$templateText = Get-Content -LiteralPath $templatePath -Raw
+if ($templateText.IndexOf('Call RestorePreviousInstallLocation') -gt $templateText.IndexOf('Removing stale NoLag uninstall registration') -or
+    -not $templateText.Contains('DeleteRegKey SHCTX "${UNINSTKEY}"')) {
+    throw 'The custom NSIS template does not clean stale NoLag registration before the maintenance page.'
+}
+
 $hookText = Get-Content -LiteralPath $hookScript -Raw
 foreach ($required in @('NSIS_HOOK_PREINSTALL', 'Prepare-NoLagUpgrade.ps1', 'NSIS_HOOK_PREUNINSTALL', 'Remove-NoLagService.ps1')) {
     if (-not $hookText.Contains($required)) {

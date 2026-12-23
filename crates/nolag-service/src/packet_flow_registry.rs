@@ -638,6 +638,7 @@ mod tests {
 
         let visible = registry.observed_game_destinations(now + Duration::from_secs(1));
         assert_eq!(visible.len(), 64);
+        assert_eq!(registry.recent_destinations.len(), MAX_RECENT_DESTINATIONS);
         assert_eq!(registry.flow_count_for_game("valorant"), MAX_RECENT_DESTINATIONS + 40);
     }
 

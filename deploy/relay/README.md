@@ -9,10 +9,10 @@ For a free-first Oracle Cloud Ubuntu 24.04 VM setup (including ARM64), see [the 
 The `.github/workflows/relay-publish.yml` workflow builds and publishes a multi-platform Docker image for **linux/amd64 and linux/arm64**:
 
 - `ghcr.io/yakoubbatouche/nolag-relay:main` for pushes to `main`;
-- `ghcr.io/yakoubbatouche/nolag-relay:sha-<commit>` for every published build;
+- `ghcr.io/yakoubbatouche/nolag-relay:sha-<commit>` for every published build, including pushes to `feature/route-measurements`;
 - `ghcr.io/yakoubbatouche/nolag-relay:vX.Y.Z` for version tags beginning with `v`.
 
-Each published image includes BuildKit provenance and an SBOM. CI verifies that the immutable commit tag's manifest includes both architectures. The immutable `sha-` tag is preferred for controlled rollouts. GitHub Container Registry packages may be private by default. Either make the package public in GitHub's package settings after reviewing the image, or authenticate the VPS to GHCR using a token with `read:packages` permission. Never put that token in this repository.
+Each published image includes BuildKit provenance and an SBOM. CI verifies that the immutable commit tag's manifest includes both architectures. The immutable `sha-` tag is preferred for controlled rollouts. GitHub Container Registry packages are private by default. The CloudShell helper checks for anonymous image pulls before it changes the EC2 host. To use that no-token path, change the package to **Public** in GitHub package settings after reviewing it. GitHub warns that a package made public cannot later be made private again. If you do not accept public binary distribution, do not deploy with this helper; use a separately reviewed private-registry authentication procedure instead. Never put a registry token in this repository.
 
 ## Required game policy (do not guess)
 

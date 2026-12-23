@@ -16,7 +16,27 @@ Never open TCP 8088, 8090 or 8091. League policy requires signed per-session end
 
 Use a public DNS hostname pointing to the current EC2 IPv4. A free hostname such as `<EC2-IP>.nip.io` can be used for a first test. Verify that it resolves to the EC2 address before deploying. Caddy automatically obtains and renews a trusted certificate when public DNS and inbound TCP 80/443 work. Keep the Caddy data directory persistent.
 
-## Install on the existing instance
+## Recommended AWS CloudShell sequence
+
+The repository includes `aws-cloudshell-setup.sh`, which stages the AWS changes with separate typed confirmations. Run it from AWS CloudShell in the intended account:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YakoubBatouche/NoLag/feature/route-measurements/deploy/relay/aws-cloudshell-setup.sh -o aws-cloudshell-setup.sh
+bash aws-cloudshell-setup.sh preflight
+bash aws-cloudshell-setup.sh backup
+bash aws-cloudshell-setup.sh open-ports
+bash aws-cloudshell-setup.sh deploy
+```
+
+The script defaults to the existing NoLag EC2 instance in `eu-north-1`; review the account/instance shown by `preflight`. The backup stage creates multi-volume EBS snapshots and waits for them to complete (storage charges apply). The next stage opens only TCP 80/443 and UDP 4434, after a typed confirmation. The deploy stage requires the instance to be online in Systems Manager and the immutable GHCR image to be anonymously pullable. It uses SSM Run Command and does not need an SSH private key. It will not modify IAM, stop/reboot/resize the instance or create an EIP.
+
+The relay image is published by GitHub Actions for pushes to `feature/route-measurements`. After the first publish, make `nolag-relay` **Public** in the package settings if you accept public access to the relay image. A public GHCR package can be pulled anonymously; GitHub warns that public visibility cannot be reversed to private. Package settings: https://github.com/users/YakoubBatouche/packages/container/package/nolag-relay/settings. <Cite refs={["turn904997search0","turn904997search4"]}/>
+
+Systems Manager Run Command can manage online EC2 managed nodes without SSH; AWS states Run Command on EC2 has no additional charge. The instance must be SSM-managed and its role must have `AmazonSSMManagedInstanceCore`; this helper deliberately does not edit IAM. <Cite refs={["turn589034search0","turn589034search12"]}/>
+
+The script prints the HTTPS coordinator URL and the one-time pairing code after deployment. The code expires 12 hours after setup. Pair one PC before expiry. Keep the pairing code private.
+
+## Install on the existing instance (manual fallback)
 
 After a same-account restorable EBS snapshot and a recovery path are verified, install Docker Engine and Compose if needed. Then:
 
@@ -58,8 +78,6 @@ After DNS resolves to the current EC2 public IPv4, run `sudo /opt/nolag/relay/de
 ## Pair and test
 
 In NoLag Account, enter the HTTPS origin and one-time pairing code. The coordinator accepts one device and stores only a SHA-256 hash of the device token. The Windows service stores the token and public verification key in the protected machine registry.
-
-The one-time pairing code expires 12 hours after setup. Pair the PC before expiry; expired codes are rejected by the coordinator.
 
 Start League Practice Tool and enter the game until the FLOW observer has seen public UDP game endpoints. Then press Connect. Each fresh signed session lasts up to two hours and permits only the exact observed IP:port endpoints. If none have been observed, NoLag refuses to guess.
 

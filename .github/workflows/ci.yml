@@ -133,6 +133,7 @@ jobs:
           NOLAG_COORDINATOR_DOMAIN: test.invalid
         run: |
           bash -n deploy/relay/deploy.sh
+          bash -n deploy/relay/aws-cloudshell-setup.sh
           bash -n deploy/oci/bootstrap.sh
           docker compose --env-file deploy/relay/.env.example --file deploy/relay/compose.yaml config --quiet
           docker run --rm --network none --user 1000:1000 --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m --env NOLAG_COORDINATOR_DOMAIN=test.invalid --volume "${{ github.workspace }}/deploy/relay/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.9-alpine validate --config /etc/caddy/Caddyfile --adapter caddyfile

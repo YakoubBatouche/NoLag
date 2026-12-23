@@ -36,10 +36,19 @@ with open(policy_path, "r", encoding="utf-8") as handle:
 
 destinations = policy.get("allowedDestinations")
 ports = policy.get("allowedUdpPorts")
-if not isinstance(destinations, list) or not destinations:
-    raise SystemExit("relay policy must contain at least one verified allowedDestinations CIDR")
-if not isinstance(ports, list) or not ports:
-    raise SystemExit("relay policy must contain at least one explicit allowedUdpPorts range")
+session_only = policy.get("sessionDestinationsOnly", False)
+if not isinstance(session_only, bool):
+    raise SystemExit("sessionDestinationsOnly must be a boolean")
+if not isinstance(destinations, list) or not isinstance(ports, list):
+    raise SystemExit("allowedDestinations and allowedUdpPorts must be arrays")
+if session_only:
+    if destinations or ports:
+        raise SystemExit("session-only mode requires empty global destinations and UDP ports")
+else:
+    if not destinations:
+        raise SystemExit("relay policy must contain at least one verified allowedDestinations CIDR")
+    if not ports:
+        raise SystemExit("relay policy must contain at least one explicit allowedUdpPorts range")
 
 for value in destinations:
     if not isinstance(value, str) or value == "PROFILE_DISCOVERY_REQUIRED":

@@ -605,6 +605,9 @@ fn service_main(_arguments: Vec<OsString>) {
 }
 
 fn service_status(state: ServiceState, accept_stop: bool, exit_code: u32) -> ScmServiceStatus {
+    // Keep SCM in StartPending until bootstrap and the protected IPC listener exist.
+    // StartService must not report success while the desktop still cannot connect.
+    let starting = matches!(&state, ServiceState::StartPending);
     ScmServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
         current_state: state,
@@ -614,8 +617,8 @@ fn service_status(state: ServiceState, accept_stop: bool, exit_code: u32) -> Scm
             ServiceControlAccept::empty()
         },
         exit_code: ServiceExitCode::Win32(exit_code),
-        checkpoint: 0,
-        wait_hint: Duration::default(),
+        checkpoint: if starting { 1 } else { 0 },
+        wait_hint: if starting { Duration::from_secs(30) } else { Duration::default() },
         process_id: None,
     }
 }
@@ -633,38 +636,58 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     };
     let status = service_control_handler::register(SERVICE_NAME, handler)?;
-    status.set_service_status(service_status(ServiceState::Running, true, 0))?;
+    status.set_service_status(service_status(ServiceState::StartPending, false, 0))?;
 
-    // FLOW observation is optional: a missing or untrusted driver package must not
-    // prevent the control service from starting. This observer never redirects packets.
-    let flow_observer = if crate::wireguard_trial::windows::host::provision::approved_build() {
-        None
-    } else { match crate::windivert_observer::WinDivertFlowObserver::start() {
-        Ok(observer) => {
-            eprintln!("NoLag FLOW observer active; game flow metadata only, packet routing disabled.");
-            Some(observer)
-        }
-        Err(error) => {
-            eprintln!("NoLag FLOW observer unavailable; packet routing remains disabled: {error}");
+    // Finish all bootstrap work and create the protected pipe before reporting
+    // Running. Otherwise StartService can return while the desktop still sees
+    // ERROR_PIPE_BUSY / ERROR_SEM_TIMEOUT because no listener exists yet.
+    let startup = (|| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
+        // FLOW observation is optional: a missing or untrusted driver package must
+        // not prevent the control service from starting. This observer never redirects packets.
+        let flow_observer = if crate::wireguard_trial::windows::host::provision::approved_build() {
             None
+        } else { match crate::windivert_observer::WinDivertFlowObserver::start() {
+            Ok(observer) => {
+                eprintln!("NoLag FLOW observer active; game flow metadata only, packet routing disabled.");
+                Some(observer)
+            }
+            Err(error) => {
+                eprintln!("NoLag FLOW observer unavailable; packet routing remains disabled: {error}");
+                None
+            }
         }
-    }
-    };
-    let observer_status = if flow_observer.is_some() {
-        FlowObserverStatus {
-            message: "FLOW observer active. It tracks game UDP flow metadata only; no packets are being redirected.".to_owned(),
-        }
-    } else {
-        FlowObserverStatus {
-            message: "FLOW observer unavailable. Install the verified WinDivert package to enable game flow metadata; no packets are being redirected.".to_owned(),
-        }
-    };
+        };
+        let observer_status = if flow_observer.is_some() {
+            FlowObserverStatus {
+                message: "FLOW observer active. It tracks game UDP flow metadata only; no packets are being redirected.".to_owned(),
+            }
+        } else {
+            FlowObserverStatus {
+                message: "FLOW observer unavailable. Install the verified WinDivert package to enable game flow metadata; no packets are being redirected.".to_owned(),
+            }
+        };
 
-    let service_runtime = Arc::new(ServiceRuntime::new(flow_observer.map(Arc::new), observer_status));
-    let async_runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
+        let service_runtime = Arc::new(ServiceRuntime::new(flow_observer.map(Arc::new), observer_status));
+        let async_runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let listening = create_pipe(true)?;
+        Ok((service_runtime, async_runtime, listening))
+    })();
+
+    let (service_runtime, async_runtime, listening) = match startup {
+        Ok(startup) => startup,
+        Err(error) => {
+            let _ = status.set_service_status(service_status(ServiceState::Stopped, false, 1));
+            return Err(error);
+        }
+    };
+    if let Err(error) = status.set_service_status(service_status(ServiceState::Running, true, 0)) {
+        let _ = status.set_service_status(service_status(ServiceState::Stopped, false, 1));
+        return Err(error.into());
+    }
+
     let result = async_runtime.block_on(async {
         let watchdog_runtime = service_runtime.clone();
         let watchdog = tokio::spawn(async move {
@@ -675,7 +698,7 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
         });
 
-        let result = serve_named_pipe(stop_rx, service_runtime.clone()).await;
+        let result = serve_named_pipe(stop_rx, service_runtime.clone(), listening).await;
         watchdog.abort();
         service_runtime.trial.request(false);
         let until = std::time::Instant::now() + Duration::from_secs(30);
@@ -685,14 +708,13 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         service_runtime.disconnect().await;
         result
     });
-    let restored=!service_runtime.trial.busy();
+    let restored = !service_runtime.trial.busy();
     drop(service_runtime);
     let exit_code = if restored && result.is_ok() { 0 } else { 1 };
     status.set_service_status(service_status(ServiceState::Stopped, false, exit_code))?;
     result?;
     Ok(())
 }
-
 fn installer_user_sid() -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let key = hklm.open_subkey(REGISTRY_KEY)?;
@@ -763,8 +785,8 @@ fn create_pipe(first_instance: bool) -> io::Result<NamedPipeServer> {
 async fn serve_named_pipe(
     mut shutdown: mpsc::UnboundedReceiver<()>,
     runtime: Arc<ServiceRuntime>,
+    mut listening: NamedPipeServer,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut listening = create_pipe(true)?;
     let permits = std::sync::Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         tokio::select! {

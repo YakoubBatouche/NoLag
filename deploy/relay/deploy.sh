@@ -118,7 +118,7 @@ docker run --rm --network none --user 1000:1000 --read-only \
   --volume "$CADDYFILE:/etc/caddy/Caddyfile:ro" \
   --volume "$CADDY_DATA_DIR:/data:rw" \
   --volume "$CADDY_CONFIG_DIR:/config:rw" \
-  caddy:2.11.9-alpine validate --config /etc/caddy/Caddyfile --adapter caddyfile
+  --entrypoint caddy caddy:2.11.9-alpine validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
 docker compose --env-file "$ENV_FILE" --file "$COMPOSE_FILE" up --detach --remove-orphans
 printf 'Waiting for relay and HTTPS coordinator health checks'

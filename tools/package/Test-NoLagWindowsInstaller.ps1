@@ -9,6 +9,31 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $target = 'x86_64-pc-windows-msvc'
 $tauriRoot = Join-Path $repoRoot 'apps\desktop\src-tauri'
 $resourceRoot = Join-Path $tauriRoot 'windows\package-resources'
+$upgradeScript = Join-Path $tauriRoot 'windows\Prepare-NoLagUpgrade.ps1'
+$hookScript = Join-Path $tauriRoot 'windows\installer-hooks.nsh'
+
+if (-not (Test-Path -LiteralPath $upgradeScript -PathType Leaf)) {
+    throw "The safe installer upgrade preflight is missing: $upgradeScript"
+}
+$parseTokens = $null
+$parseErrors = $null
+[System.Management.Automation.Language.Parser]::ParseFile($upgradeScript, [ref]$parseTokens, [ref]$parseErrors) | Out-Null
+if ($parseErrors.Count -gt 0) {
+    throw ("Prepare-NoLagUpgrade.ps1 syntax validation failed: " + (($parseErrors | ForEach-Object Message) -join '; '))
+}
+$hookText = Get-Content -LiteralPath $hookScript -Raw
+foreach ($requiredHookText in @(
+    'NSIS_HOOK_PREINSTALL',
+    'Prepare-NoLagUpgrade.ps1',
+    'keep-WinDivert.dll',
+    'keep-WinDivert64.sys',
+    'NoLag could not safely prepare'
+)) {
+    if (-not $hookText.Contains($requiredHookText)) {
+        throw "The NSIS upgrade hook is missing required safety behavior: $requiredHookText"
+    }
+}
+Write-Host 'Installer upgrade preflight and locked-driver safeguards passed static validation.'
 $bundleDirectory = Join-Path $tauriRoot "target\$target\release\bundle\nsis"
 $resourcesCreated = $false
 

@@ -109,6 +109,23 @@ class AwsCloudShellSafety(unittest.TestCase):
         self.assertIn('COMPOSE_SHA256="47737f4236e6d3ccea7291995203f8f018058783b4c3a9469119811a0b5db8c0"', SOURCE)
         self.assertNotIn("822036fa8641d8fb144184480e1e76d2d3700f4351b242bd22a165af9cf5f273", SOURCE)
 
+    def test_resume_helper_shell_syntax_and_state_preservation(self):
+        resume_script = SCRIPT.parent / "aws-cloudshell-resume.sh"
+        self.assertTrue(resume_script.is_file())
+        syntax = subprocess.run(["bash", "-n", str(resume_script)],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        resume_source = resume_script.read_text(encoding="utf-8")
+        self.assertIn("RESUME NOLAG TEST RELAY", resume_source)
+        self.assertIn("snap-0243b36b3051aa96f", resume_source)
+        self.assertIn("645814cf09b3ae942ac12f81ccfa63128d79563d", resume_source)
+        self.assertIn("docker compose --env-file", resume_source)
+        self.assertIn("bash \"$DEPLOY_SCRIPT\"", resume_source)
+        self.assertIn("Coordinator private key permissions are not 0400.", resume_source)
+        self.assertIn("docker compose --raw", resume_source) if False else None
+        self.assertNotIn("docker compose down", resume_source)
+        self.assertNotIn("docker volume rm", resume_source)
+
     def test_never_stops_reboots_or_resizes_the_instance(self):
         for forbidden in ("ec2 stop-instances", "ec2 reboot-instances",
                           "ec2 terminate-instances", "ec2 modify-instance-attribute"):

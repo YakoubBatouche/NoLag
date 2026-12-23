@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
@@ -49,6 +49,10 @@ struct Args {
 
     #[arg(long, env = "NOLAG_COORDINATOR_PAIRING_CODE")]
     coordinator_pairing_code: Option<String>,
+
+    /// Unix expiry for the one-time pairing code; must be within the next 24 hours.
+    #[arg(long, env = "NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX")]
+    coordinator_pairing_expires_unix: Option<u64>,
 
     #[arg(long, env = "NOLAG_COORDINATOR_SIGNING_KEY_FILE")]
     coordinator_signing_key_file: Option<PathBuf>,
@@ -115,6 +119,7 @@ fn build_coordinator_config(
         args.coordinator_bind.is_some(),
         args.coordinator_relay_address.is_some(),
         args.coordinator_pairing_code.is_some(),
+        args.coordinator_pairing_expires_unix.is_some(),
         args.coordinator_signing_key_file.is_some(),
         args.coordinator_state_file.is_some(),
     ];
@@ -122,7 +127,7 @@ fn build_coordinator_config(
         return Ok(None);
     }
     anyhow::ensure!(supplied.iter().all(|present| *present),
-        "coordinator requires NOLAG_COORDINATOR_BIND, NOLAG_COORDINATOR_RELAY_ADDRESS, NOLAG_COORDINATOR_PAIRING_CODE, NOLAG_COORDINATOR_SIGNING_KEY_FILE, and NOLAG_COORDINATOR_STATE_FILE");
+        "coordinator requires NOLAG_COORDINATOR_BIND, NOLAG_COORDINATOR_RELAY_ADDRESS, NOLAG_COORDINATOR_PAIRING_CODE, NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX, NOLAG_COORDINATOR_SIGNING_KEY_FILE, and NOLAG_COORDINATOR_STATE_FILE");
     let bind = args.coordinator_bind.expect("presence validated");
     anyhow::ensure!(bind.ip().is_loopback(),
         "NOLAG_COORDINATOR_BIND must be loopback-only; use the HTTPS reverse proxy for public access");
@@ -137,6 +142,10 @@ fn build_coordinator_config(
     );
     anyhow::ensure!(pairing_code.len() >= 32 && pairing_code.len() <= 128,
         "NOLAG_COORDINATOR_PAIRING_CODE must contain 32-128 random characters");
+    let pairing_expires_unix = args.coordinator_pairing_expires_unix
+        .take().expect("presence validated");
+    let now_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    validate_pairing_expiry(now_unix, pairing_expires_unix)?;
     let key_path = args.coordinator_signing_key_file.as_ref().expect("presence validated");
     anyhow::ensure!(key_path.is_absolute(), "coordinator signing key path must be absolute");
     let encoded = zeroize::Zeroizing::new(
@@ -157,9 +166,18 @@ fn build_coordinator_config(
         bind,
         relay_address,
         pairing_code,
+        pairing_expires_unix,
         signing_key,
         state_file,
     }))
+}
+
+fn validate_pairing_expiry(now_unix: u64, expires_unix: u64) -> anyhow::Result<()> {
+    anyhow::ensure!(expires_unix > now_unix,
+        "NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX must be in the future");
+    anyhow::ensure!(expires_unix <= now_unix.saturating_add(nolag_relay::server::MAX_COORDINATOR_PAIRING_WINDOW_SECS),
+        "coordinator pairing code expiry cannot be more than 24 hours away");
+    Ok(())
 }
 
 fn validate_health_bind(bind: SocketAddr) -> anyhow::Result<()> {
@@ -224,6 +242,14 @@ mod tests {
         let decoded = parse_session_secrets(raw).unwrap();
         assert_eq!(decoded.get(&42), Some(&[0xaa; 32]));
         assert!(parse_session_secrets(r#"{"42":"abcd"}"#).is_err());
+    }
+
+    #[test]
+    fn coordinator_pairing_expiry_must_be_in_the_next_24_hours() {
+        assert!(validate_pairing_expiry(1_000, 1_001).is_ok());
+        assert!(validate_pairing_expiry(1_000, 1_000).is_err());
+        assert!(validate_pairing_expiry(1_000, 1_000 + 86_401).is_err());
+        assert!(validate_pairing_expiry(1_000, 1_000 + 86_400).is_ok());
     }
 
     #[test]

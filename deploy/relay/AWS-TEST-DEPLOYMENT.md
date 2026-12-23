@@ -59,6 +59,8 @@ After DNS resolves to the current EC2 public IPv4, run `sudo /opt/nolag/relay/de
 
 In NoLag Account, enter the HTTPS origin and one-time pairing code. The coordinator accepts one device and stores only a SHA-256 hash of the device token. The Windows service stores the token and public verification key in the protected machine registry.
 
+The one-time pairing code expires 12 hours after setup. Pair the PC before expiry; expired codes are rejected by the coordinator.
+
 Start League Practice Tool and enter the game until the FLOW observer has seen public UDP game endpoints. Then press Connect. Each fresh signed session lasts up to two hours and permits only the exact observed IP:port endpoints. If none have been observed, NoLag refuses to guess.
 
 This is one AWS Stockholm relay, not a worldwide best-route optimizer. Relay probes measure the PC-to-relay path; actual League ping must be compared in Practice Tool against direct routing. The existing `t3.micro` has 1 GiB RAM and is a test host, not a production relay. No improvement is claimed yet.

@@ -38,6 +38,7 @@ class RelayPreflight(unittest.TestCase):
                 "NOLAG_COORDINATOR_BIND": coordinator,
                 "NOLAG_COORDINATOR_RELAY_ADDRESS": "1.1.1.1:4434",
                 "NOLAG_COORDINATOR_PAIRING_CODE": secrets.token_hex(32),
+                "NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX": str(int(__import__("time").time()) + 12 * 60 * 60),
                 "NOLAG_COORDINATOR_DOMAIN": domain,
                 "NOLAG_COORDINATOR_SIGNING_KEY_FILE": "/etc/nolag/coordinator-private.hex",
                 "NOLAG_COORDINATOR_SIGNING_KEY_HOST_FILE": str(private_key),

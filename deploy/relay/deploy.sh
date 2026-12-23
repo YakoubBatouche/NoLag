@@ -16,7 +16,7 @@ docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 plugin is requ
 [[ -f "$POLICY_FILE" && -f "$ENV_FILE" && -f "$CADDYFILE" && -f "$COMPOSE_FILE" ]] || fail "required deployment file is missing"
 
 VALIDATED="$(python3 - "$POLICY_FILE" "$ENV_FILE" "$CADDYFILE" <<'PY'
-import ipaddress, json, os, re, stat, sys
+import ipaddress, json, os, re, stat, sys, time
 policy_path, env_path, caddy_path = sys.argv[1:4]
 policy = json.load(open(policy_path, encoding="utf-8"))
 if policy.get("sessionDestinationsOnly") is not True:
@@ -48,6 +48,12 @@ loopback("NOLAG_COORDINATOR_BIND", 8091)
 for name in ("NOLAG_RELAY_ADMIN_TOKEN", "NOLAG_COORDINATOR_PAIRING_CODE", "NOLAG_COORDINATOR_PUBLIC_KEY"):
     if not re.fullmatch(r"[0-9a-fA-F]{64}", settings.get(name, "")):
         raise SystemExit(f"{name} must be 32 bytes of hex")
+try:
+    pairing_expiry = int(settings.get("NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX", ""))
+except ValueError:
+    raise SystemExit("NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX must be a Unix timestamp")
+if pairing_expiry <= int(time.time()) or pairing_expiry > int(time.time()) + 86400:
+    raise SystemExit("coordinator pairing code must expire within the next 24 hours")
 if not re.fullmatch(r"sha-[0-9a-f]{40}", settings.get("NOLAG_RELAY_IMAGE_TAG", "")):
     raise SystemExit("NOLAG_RELAY_IMAGE_TAG must be immutable sha-<40 lowercase hex>")
 try:

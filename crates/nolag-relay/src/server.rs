@@ -67,6 +67,9 @@ impl RelayAdminConfig {
     }
 }
 
+/// A bootstrap pairing code is valid for at most one day.
+pub const MAX_COORDINATOR_PAIRING_WINDOW_SECS: u64 = 24 * 60 * 60;
+
 /// Single-device self-hosted coordinator. Its HTTP listener must stay on loopback
 /// and be exposed only through an independently configured HTTPS reverse proxy.
 #[derive(Clone)]
@@ -74,6 +77,7 @@ pub struct RelayCoordinatorConfig {
     pub bind: SocketAddr,
     pub relay_address: SocketAddr,
     pub pairing_code: Zeroizing<String>,
+    pub pairing_expires_unix: u64,
     pub signing_key: Arc<SigningKey>,
     pub state_file: PathBuf,
 }
@@ -84,6 +88,7 @@ impl std::fmt::Debug for RelayCoordinatorConfig {
             .field("bind", &self.bind)
             .field("relay_address", &self.relay_address)
             .field("pairing_code", &"[REDACTED]")
+            .field("pairing_expires_unix", &self.pairing_expires_unix)
             .field("signing_key", &"[REDACTED]")
             .field("state_file", &self.state_file)
             .finish()
@@ -390,6 +395,7 @@ struct CoordinatorDeviceState {
 struct CoordinatorState {
     admin: AdminState,
     pairing_code_sha256: [u8; 32],
+    pairing_expires_unix: u64,
     signing_key: Arc<SigningKey>,
     relay_address: SocketAddr,
     state_file: Arc<PathBuf>,
@@ -463,6 +469,12 @@ async fn coordinator_enroll(
     if request.pairing_code.len() < 32 || request.pairing_code.len() > 128 {
         request.pairing_code.zeroize();
         return Err(StatusCode::UNAUTHORIZED);
+    }
+    let now_unix = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map(|value| value.as_secs()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if now_unix >= state.pairing_expires_unix {
+        request.pairing_code.zeroize();
+        return Err(StatusCode::GONE);
     }
     let supplied_hash: [u8; 32] = Sha256::digest(request.pairing_code.as_bytes()).into();
     request.pairing_code.zeroize();
@@ -710,6 +722,10 @@ impl RelayServer {
         }
         anyhow::ensure!(config.pairing_code.len() >= 32,
             "coordinator pairing code must contain at least 32 characters");
+        let now_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        anyhow::ensure!(config.pairing_expires_unix > now_unix
+            && config.pairing_expires_unix <= now_unix.saturating_add(MAX_COORDINATOR_PAIRING_WINDOW_SECS),
+            "coordinator pairing code must expire within the next 24 hours");
         let device = read_coordinator_device(&config.state_file)?;
         let pairing_code_sha256: [u8; 32] = Sha256::digest(config.pairing_code.as_bytes()).into();
         let state = CoordinatorState {
@@ -722,6 +738,7 @@ impl RelayServer {
                 coordinator_public_key: admin_config.coordinator_public_key,
             },
             pairing_code_sha256,
+            pairing_expires_unix: config.pairing_expires_unix,
             signing_key: config.signing_key,
             relay_address: config.relay_address,
             state_file: Arc::new(config.state_file),
@@ -1352,6 +1369,13 @@ mod admin_api_tests {
         assert!(revoke.0.updated);
         assert!(!session_destinations.read().await.contains_key(&session_id));
         assert_eq!(handshake.remove_expired_session_ids(now).unwrap(), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn pairing_code_window_is_strictly_limited_to_24_hours() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert!(now < now.saturating_add(MAX_COORDINATOR_PAIRING_WINDOW_SECS));
+        assert_eq!(MAX_COORDINATOR_PAIRING_WINDOW_SECS, 86_400);
     }
 
     #[test]

@@ -723,10 +723,14 @@ impl RelayServer {
         anyhow::ensure!(config.pairing_code.len() >= 32,
             "coordinator pairing code must contain at least 32 characters");
         let now_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        anyhow::ensure!(config.pairing_expires_unix > now_unix
-            && config.pairing_expires_unix <= now_unix.saturating_add(MAX_COORDINATOR_PAIRING_WINDOW_SECS),
-            "coordinator pairing code must expire within the next 24 hours");
         let device = read_coordinator_device(&config.state_file)?;
+        // A code expiry blocks new enrollments, not restarts of an already-paired
+        // device. An unpaired coordinator must still have a live, short-lived code.
+        if device.is_none() {
+            anyhow::ensure!(config.pairing_expires_unix > now_unix
+                && config.pairing_expires_unix <= now_unix.saturating_add(MAX_COORDINATOR_PAIRING_WINDOW_SECS),
+                "unpaired coordinator needs a live pairing code expiring within the next 24 hours");
+        }
         let pairing_code_sha256: [u8; 32] = Sha256::digest(config.pairing_code.as_bytes()).into();
         let state = CoordinatorState {
             admin: AdminState {
@@ -1369,6 +1373,35 @@ mod admin_api_tests {
         assert!(revoke.0.updated);
         assert!(!session_destinations.read().await.contains_key(&session_id));
         assert_eq!(handshake.remove_expired_session_ids(now).unwrap(), Vec::<u64>::new());
+    }
+
+    #[tokio::test]
+    async fn coordinator_rejects_enrollment_after_pairing_code_expiry() {
+        let code = "expired-pairing-code-with-more-than-thirty-two-bytes";
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let signing_key = Arc::new(ed25519_dalek::SigningKey::from_bytes(&[0x5a; 32]));
+        let state = CoordinatorState {
+            admin: AdminState {
+                handshake: Arc::new(HandshakeServer::new(HashMap::new())),
+                sessions: Arc::new(RwLock::new(HashMap::new())),
+                session_destinations: Arc::new(RwLock::new(HashMap::new())),
+                metrics: Arc::new(RelayMetrics::default()),
+                bearer_token: Arc::new(Zeroizing::new("a-test-admin-token-that-is-at-least-32-bytes-long".to_owned())),
+                coordinator_public_key: signing_key.verifying_key().to_bytes(),
+            },
+            pairing_code_sha256: Sha256::digest(code.as_bytes()).into(),
+            pairing_expires_unix: now.saturating_sub(1),
+            signing_key,
+            relay_address: "203.0.113.10:4434".parse().unwrap(),
+            state_file: Arc::new(PathBuf::from("unused-no-file-for-expired-pairing-test")),
+            device: Arc::new(AsyncMutex::new(None)),
+        };
+        let result = coordinator_enroll(
+            State(state.clone()),
+            Json(CoordinatorEnrollRequest { pairing_code: code.to_owned() }),
+        ).await;
+        assert_eq!(result.unwrap_err(), StatusCode::GONE);
+        assert!(state.device.lock().await.is_none());
     }
 
     #[test]

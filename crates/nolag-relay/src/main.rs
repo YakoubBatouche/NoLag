@@ -173,8 +173,8 @@ fn build_coordinator_config(
 }
 
 fn validate_pairing_expiry(now_unix: u64, expires_unix: u64) -> anyhow::Result<()> {
-    anyhow::ensure!(expires_unix > now_unix,
-        "NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX must be in the future");
+    // Expired pairing codes must not prevent an already-paired coordinator from
+    // restarting. The enroll endpoint rejects expiry at request time.
     anyhow::ensure!(expires_unix <= now_unix.saturating_add(nolag_relay::server::MAX_COORDINATOR_PAIRING_WINDOW_SECS),
         "coordinator pairing code expiry cannot be more than 24 hours away");
     Ok(())
@@ -245,11 +245,11 @@ mod tests {
     }
 
     #[test]
-    fn coordinator_pairing_expiry_must_be_in_the_next_24_hours() {
-        assert!(validate_pairing_expiry(1_000, 1_001).is_ok());
-        assert!(validate_pairing_expiry(1_000, 1_000).is_err());
-        assert!(validate_pairing_expiry(1_000, 1_000 + 86_401).is_err());
+    fn expired_pairing_code_does_not_prevent_service_restart() {
+        assert!(validate_pairing_expiry(1_000, 999).is_ok());
+        assert!(validate_pairing_expiry(1_000, 1_000).is_ok());
         assert!(validate_pairing_expiry(1_000, 1_000 + 86_400).is_ok());
+        assert!(validate_pairing_expiry(1_000, 1_000 + 86_401).is_err());
     }
 
     #[test]

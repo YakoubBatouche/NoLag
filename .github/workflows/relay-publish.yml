@@ -41,7 +41,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/yakoubatche/nolag-relay
+          images: ghcr.io/yakoubbatouche/nolag-relay
           tags: |
             type=sha,format=long,prefix=sha-
             type=ref,event=branch

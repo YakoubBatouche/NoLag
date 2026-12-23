@@ -10,20 +10,25 @@ BACKUP_FILE="$STATE_DIR/latest-backup.json"
 REPO="YakoubBatouche/NoLag"
 BRANCH="feature/route-measurements"
 IMAGE_NAME="ghcr.io/yakoubbatouche/nolag-relay"
+ECR_REPOSITORY="nolag-relay"
+ECR_PULL_POLICY_NAME="NoLagEcrPull"
 
 usage() {
   cat <<'USAGE'
 Usage:
   bash aws-cloudshell-setup.sh preflight
+  bash aws-cloudshell-setup.sh publish-ecr [optional-commit-sha]
   bash aws-cloudshell-setup.sh backup
   bash aws-cloudshell-setup.sh open-ports [optional-commit-sha]
   bash aws-cloudshell-setup.sh deploy [optional-commit-sha]
 
 Stages:
-  preflight   Read-only EC2, EBS, security-group and SSM review.
-  backup      Create/wait for crash-consistent snapshots of all attached EBS volumes.
-  open-ports  After backup, add only TCP 80/443 and UDP 4434; requires confirmation.
-  deploy      After backup and ports, deploy through SSM; requires a public GHCR image.
+  preflight    Read-only EC2, EBS, security-group, IAM-profile and SSM review.
+  publish-ecr  Copy the pinned private GHCR image to a private immutable ECR repository.
+               Requires a hidden-input GitHub PAT with read:packages only when copying.
+  backup       Create/wait for crash-consistent snapshots of all attached EBS volumes.
+  open-ports   After backup and ECR publish, add only TCP 80/443 and UDP 4434; confirmation required.
+  deploy       After backup and ports, install via SSM and grant the EC2 role repo-scoped ECR pull.
 
 Defaults: existing NoLag instance in eu-north-1.
 Override with AWS_REGION or NOLAG_INSTANCE_ID.
@@ -32,7 +37,7 @@ USAGE
 }
 MODE="${1:-preflight}"
 if [[ "$MODE" == "-h" || "$MODE" == "--help" || "$MODE" == "help" ]]; then usage; exit 0; fi
-case "$MODE" in preflight|backup|open-ports|deploy) ;; *) usage >&2; exit 2 ;; esac
+case "$MODE" in preflight|publish-ecr|backup|open-ports|deploy) ;; *) usage >&2; exit 2 ;; esac
 
 fail() { printf 'NoLag CloudShell: %s\n' "$*" >&2; exit 1; }
 note() { printf '\n== %s ==\n' "$*"; }
@@ -55,6 +60,14 @@ INSTANCE_STATE="$(jq -r '.State.Name' <<<"$INSTANCE_JSON")"
 INSTANCE_TYPE="$(jq -r '.InstanceType' <<<"$INSTANCE_JSON")"
 PUBLIC_IPV4="$(jq -r '.PublicIpAddress // empty' <<<"$INSTANCE_JSON")"
 PRIVATE_IPV4="$(jq -r '.PrivateIpAddress // empty' <<<"$INSTANCE_JSON")"
+INSTANCE_PROFILE_ARN="$(jq -r '.IamInstanceProfile.Arn // empty' <<<"$INSTANCE_JSON")"
+INSTANCE_PROFILE_NAME=""
+INSTANCE_ROLE_NAME=""
+if [[ -n "$INSTANCE_PROFILE_ARN" ]]; then
+  INSTANCE_PROFILE_NAME="${INSTANCE_PROFILE_ARN##*/}"
+  PROFILE_JSON="$(aws iam get-instance-profile --instance-profile-name "$INSTANCE_PROFILE_NAME" --output json 2>/dev/null || true)"
+  INSTANCE_ROLE_NAME="$(jq -r '.InstanceProfile.Roles[0].RoleName // empty' <<<"$PROFILE_JSON" 2>/dev/null || true)"
+fi
 SG_IDS=($(jq -r '.SecurityGroups[].GroupId' <<<"$INSTANCE_JSON"))
 VOLUME_IDS=($(jq -r '.BlockDeviceMappings[].Ebs.VolumeId' <<<"$INSTANCE_JSON"))
 [[ "$INSTANCE_STATE" == "running" ]] || fail "instance is $INSTANCE_STATE; this helper will not start or stop it"
@@ -72,6 +85,7 @@ show_instance() {
   printf 'Account:       %s\nCaller:        %s\nRegion:        %s\nInstance:      %s\nState/type:    %s / %s\nPublic IPv4:   %s\nPrivate IPv4:  %s\nTest hostname: %s.nip.io\nSSM status:    %s\n' \
     "$ACCOUNT_ID" "$CALLER_ARN" "$REGION" "$INSTANCE_ID" "$INSTANCE_STATE" "$INSTANCE_TYPE" \
     "$PUBLIC_IPV4" "$PRIVATE_IPV4" "$PUBLIC_IPV4" "$SSM_STATUS"
+  printf 'Instance profile: %s\nInstance role:    %s\n' "${INSTANCE_PROFILE_NAME:-none}" "${INSTANCE_ROLE_NAME:-unavailable}"
   printf 'Security groups: %s\nEBS volumes:     %s\n' "${SG_IDS[*]}" "${VOLUME_IDS[*]}"
   aws ec2 describe-volumes --region "$REGION" --volume-ids "${VOLUME_IDS[@]}" \
     --query 'Volumes[].{VolumeId:VolumeId,GiB:Size,Type:VolumeType,Encrypted:Encrypted,State:State}' \
@@ -114,18 +128,119 @@ resolve_image_sha() {
   printf '%s' "$image_sha"
 }
 
-verify_public_image() {
-  local image_sha="$1" token http_code
-  token="$(curl -fsSL "https://ghcr.io/token?scope=repository:yakoubbatouche/nolag-relay:pull&service=ghcr.io" \
-    | jq -r '.token // .access_token // empty')"
-  [[ -n "$token" ]] || fail "could not obtain anonymous GHCR pull token"
-  http_code="$(curl -sS -o /dev/null -w '%{http_code}' \
-    -H "Authorization: Bearer $token" \
-    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
-    "https://ghcr.io/v2/yakoubbatouche/nolag-relay/manifests/sha-$image_sha")"
-  unset token
-  [[ "$http_code" == "200" ]] || fail "GHCR image sha-$image_sha is not anonymously pullable (HTTP $http_code). Publish the image and make the package Public before changing AWS networking."
-  printf 'Verified anonymous pull for %s:sha-%s\n' "$IMAGE_NAME" "$image_sha"
+ecr_registry() {
+  printf '%s.dkr.ecr.%s.amazonaws.com' "$ACCOUNT_ID" "$REGION"
+}
+
+ecr_image_repository() {
+  printf '%s/%s' "$(ecr_registry)" "$ECR_REPOSITORY"
+}
+
+ensure_ecr_repository() {
+  local repository_json mutability
+  if repository_json="$(aws ecr describe-repositories --region "$REGION" --repository-names "$ECR_REPOSITORY" --output json 2>/dev/null)"; then
+    mutability="$(jq -r '.repositories[0].imageTagMutability // empty' <<<"$repository_json")"
+    [[ "$mutability" == "IMMUTABLE" ]] || fail "existing ECR repository $ECR_REPOSITORY is not IMMUTABLE; refusing to change its tag policy automatically"
+  else
+    aws ecr create-repository --region "$REGION" --repository-name "$ECR_REPOSITORY" \
+      --image-tag-mutability IMMUTABLE \
+      --image-scanning-configuration scanOnPush=true \
+      --encryption-configuration encryptionType=AES256 \
+      --tags Key=Application,Value=NoLag Key=Purpose,Value=private-test-relay >/dev/null \
+      || fail "could not create private ECR repository $ECR_REPOSITORY"
+  fi
+  aws ecr put-image-scanning-configuration --region "$REGION" \
+    --repository-name "$ECR_REPOSITORY" --image-scanning-configuration scanOnPush=true >/dev/null
+}
+
+verify_ecr_image() {
+  local image_sha="$1" selected digest
+  selected="$STATE_DIR/selected-ecr-image.json"
+  [[ -s "$selected" ]] || fail "No pinned private ECR image found. Run '$0 publish-ecr' first."
+  jq -e --arg sha "$image_sha" --arg account "$ACCOUNT_ID" --arg region "$REGION" \
+    '.CommitSha == $sha and .AccountId == $account and .Region == $region' "$selected" >/dev/null \
+    || fail "The pinned ECR image does not match commit/account/region. Run publish-ecr for this exact SHA."
+  digest="$(aws ecr describe-images --region "$REGION" --repository-name "$ECR_REPOSITORY" \
+    --image-ids "imageTag=sha-$image_sha" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null)" \
+    || fail "The selected commit image is missing from private ECR."
+  [[ "$digest" == "$(jq -r '.ImageDigest' "$selected")" ]] \
+    || fail "The ECR digest no longer matches the pinned deployment manifest."
+  printf 'Verified private ECR image: %s:sha-%s (%s)\n' "$(ecr_image_repository)" "$image_sha" "$digest"
+}
+
+publish_ecr_image() {
+  local image_sha="$1" image_tag ghcr_image ecr_image existing_digest docker_dir ghcr_token image_platform digest
+  command -v docker >/dev/null 2>&1 || fail "Docker CLI is required in CloudShell."
+  docker info >/dev/null 2>&1 || fail "Docker is not running in CloudShell. Restart the CloudShell environment and retry."
+  ensure_ecr_repository
+  image_tag="sha-$image_sha"
+  ghcr_image="$IMAGE_NAME:$image_tag"
+  ecr_image="$(ecr_image_repository):$image_tag"
+  existing_digest="$(aws ecr describe-images --region "$REGION" --repository-name "$ECR_REPOSITORY" \
+    --image-ids "imageTag=$image_tag" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
+  if [[ "$existing_digest" == sha256:* ]]; then
+    printf 'The immutable ECR image already exists; no replacement will be attempted.\n'
+  else
+    docker_dir="$(mktemp -d)"
+    chmod 0700 "$docker_dir"
+    export DOCKER_CONFIG="$docker_dir"
+    trap 'rm -rf "$docker_dir"; unset DOCKER_CONFIG GHCR_READ_TOKEN' EXIT
+    aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$(ecr_registry)" >/dev/null
+    printf 'A temporary GitHub credential is needed to read the private GHCR package.\n'
+    printf 'Create a classic token with read:packages only; enter it here, not in chat or a command.\n'
+    read -r -s -p 'GitHub PAT (input hidden): ' ghcr_token
+    printf '\n'
+    [[ -n "$ghcr_token" ]] || fail "No GitHub token was entered."
+    printf '%s' "$ghcr_token" | docker login ghcr.io --username YakoubBatouche --password-stdin >/dev/null
+    unset ghcr_token
+    printf 'Pulling the pinned AMD64 relay image from private GHCR...\n'
+    docker pull --platform linux/amd64 "$ghcr_image"
+    image_platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ghcr_image")"
+    [[ "$image_platform" == "linux/amd64" ]] || fail "Expected linux/amd64 relay image; received $image_platform."
+    docker tag "$ghcr_image" "$ecr_image"
+    printf 'Pushing the immutable test image to private ECR...\n'
+    docker push "$ecr_image"
+    rm -rf "$docker_dir"
+    unset DOCKER_CONFIG
+    trap - EXIT
+  fi
+  digest="$(aws ecr describe-images --region "$REGION" --repository-name "$ECR_REPOSITORY" \
+    --image-ids "imageTag=$image_tag" --query 'imageDetails[0].imageDigest' --output text)"
+  [[ "$digest" == sha256:* ]] || fail "ECR did not return a valid image digest after transfer."
+  jq -n --arg sha "$image_sha" --arg account "$ACCOUNT_ID" --arg region "$REGION" \
+    --arg image "$(ecr_image_repository):$image_tag" --arg digest "$digest" \
+    '{CommitSha:$sha,AccountId:$account,Region:$region,ImageUri:$image,ImageDigest:$digest,VerifiedAt:(now|todate)}' \
+    > "$STATE_DIR/selected-ecr-image.json"
+  chmod 0600 "$STATE_DIR/selected-ecr-image.json"
+  printf '\nPrivate ECR image is ready:\n  %s\n  Digest: %s\n' "$(ecr_image_repository):$image_tag" "$digest"
+}
+
+ensure_instance_ecr_pull_policy() {
+  local role="$INSTANCE_ROLE_NAME" repo_arn existing policy
+  [[ -n "$role" ]] || fail "The EC2 instance has no readable IAM instance-profile role. SSM may work through an alternate registration, but private ECR pull cannot be enabled safely."
+  repo_arn="arn:aws:ecr:$REGION:$ACCOUNT_ID:repository/$ECR_REPOSITORY"
+  if existing="$(aws iam get-role-policy --role-name "$role" --policy-name "$ECR_PULL_POLICY_NAME" --query PolicyDocument --output json 2>/dev/null)"; then
+    jq -e --arg arn "$repo_arn" '
+      def actions: if (.Action|type) == "array" then .Action else [.Action] end;
+      def has($action; $resource): any(.Statement[]?; .Effect == "Allow" and (actions | index($action)) and .Resource == $resource);
+      has("ecr:GetAuthorizationToken"; "*")
+      and has("ecr:BatchCheckLayerAvailability"; $arn)
+      and has("ecr:BatchGetImage"; $arn)
+      and has("ecr:GetDownloadUrlForLayer"; $arn)
+    ' <<<"$existing" >/dev/null || fail "An inline policy named $ECR_PULL_POLICY_NAME already exists on role $role but does not match the required scoped ECR read policy. Review it manually; it was not overwritten."
+    printf 'Existing scoped ECR pull policy verified on role %s.\n' "$role"
+    return
+  fi
+  policy="$(jq -n --arg arn "$repo_arn" '{
+    Version:"2012-10-17",
+    Statement:[
+      {Sid:"GetEcrAuthorizationToken",Effect:"Allow",Action:["ecr:GetAuthorizationToken"],Resource:"*"},
+      {Sid:"PullOnlyNoLagRelayRepository",Effect:"Allow",Action:["ecr:BatchCheckLayerAvailability","ecr:BatchGetImage","ecr:GetDownloadUrlForLayer"],Resource:$arn}
+    ]
+  }')"
+  aws iam put-role-policy --role-name "$role" --policy-name "$ECR_PULL_POLICY_NAME" --policy-document "$policy" >/dev/null \
+    || fail "Could not add the repository-scoped ECR pull policy to EC2 role $role. The account needs iam:PutRolePolicy permission."
+  printf 'Added a narrow ECR pull policy to EC2 role %s (only %s). Existing SSM permissions were left untouched.\n' "$role" "$repo_arn"
 }
 
 rule_is_open_to_world() {
@@ -205,10 +320,18 @@ INFO
     printf 'Snapshots are completed, but a full restore has not been rehearsed.\n'
     ;;
 
+  publish-ecr)
+    IMAGE_SHA="$(resolve_image_sha "${2:-}")"
+    note "Copy immutable relay image into private Amazon ECR"
+    printf 'AWS account: %s\nRegion: %s\nSource: %s:sha-%s (private GHCR)\nDestination: %s:sha-%s (private ECR)\n' \
+      "$ACCOUNT_ID" "$REGION" "$IMAGE_NAME" "$IMAGE_SHA" "$(ecr_image_repository)" "$IMAGE_SHA"
+    publish_ecr_image "$IMAGE_SHA"
+    ;;
+
   open-ports)
     require_backup
     IMAGE_SHA="$(resolve_image_sha "${2:-}")"
-    verify_public_image "$IMAGE_SHA"
+    verify_ecr_image "$IMAGE_SHA"
     printf '%s\n' "$IMAGE_SHA" > "$STATE_DIR/selected-image-sha"
     chmod 0600 "$STATE_DIR/selected-image-sha"
     show_instance
@@ -226,7 +349,7 @@ This stage can add only:
   UDP 4434  authenticated NoLag relay
 All three are opened to 0.0.0.0/0. No SSH, admin (8090), health (8088) or coordinator HTTP (8091) rule is changed.
 PORTS
-    printf 'The selected immutable image is: %s:sha-%s\n' "$IMAGE_NAME" "$IMAGE_SHA"
+    printf 'The selected immutable private ECR image is: %s:sha-%s\n' "$(ecr_image_repository)" "$IMAGE_SHA"
     read -r -p 'Type OPEN NOLAG TEST PORTS to continue: ' approval
     [[ "$approval" == "OPEN NOLAG TEST PORTS" ]] || fail "security-group changes cancelled"
     for group in "${SG_IDS[@]}"; do
@@ -255,20 +378,28 @@ PORTS
     else
       IMAGE_SHA="$PINNED_IMAGE_SHA"
     fi
-    verify_public_image "$IMAGE_SHA"
+    verify_ecr_image "$IMAGE_SHA"
     IMAGE_TAG="sha-$IMAGE_SHA"
+    ECR_REGISTRY="$(ecr_registry)"
+    ECR_IMAGE_REPOSITORY="$(ecr_image_repository)"
     note "Ready to deploy existing EC2 test node"
-    printf 'Instance: %s\nImage: %s:%s\nDomain: https://%s.nip.io\n' "$INSTANCE_ID" "$IMAGE_NAME" "$IMAGE_TAG" "$PUBLIC_IPV4"
+    printf 'Instance: %s\nImage: %s:%s\nDomain: https://%s.nip.io\n' "$INSTANCE_ID" "$ECR_IMAGE_REPOSITORY" "$IMAGE_TAG" "$PUBLIC_IPV4"
     printf 'A 12-hour one-time device-pairing code will be generated on the EC2 host.\n'
+    printf 'This also adds one least-privilege inline IAM policy to the EC2 instance role so it can pull this ECR repository.\n'
+    printf 'The policy grants ecr:GetAuthorizationToken and read-only pull actions for %s only.\n' "$ECR_REPOSITORY"
     read -r -p 'Type DEPLOY NOLAG TEST RELAY to continue: ' approval
     [[ "$approval" == "DEPLOY NOLAG TEST RELAY" ]] || fail "deployment cancelled"
+    ensure_instance_ecr_pull_policy
 
     REMOTE_SCRIPT="$(cat <<'REMOTE_EOF'
 #!/usr/bin/env bash
 set -Eeuo pipefail
 IMAGE_SHA="@@IMAGE_SHA@@"
 PUBLIC_IPV4="@@PUBLIC_IPV4@@"
-IMAGE="ghcr.io/yakoubbatouche/nolag-relay:sha-$IMAGE_SHA"
+AWS_REGION="@@AWS_REGION@@"
+ECR_REGISTRY="@@ECR_REGISTRY@@"
+ECR_IMAGE_REPOSITORY="@@ECR_IMAGE_REPOSITORY@@"
+IMAGE="$ECR_IMAGE_REPOSITORY:sha-$IMAGE_SHA"
 DOMAIN="$PUBLIC_IPV4.nip.io"
 COMPOSE_VERSION="v5.6.1"
 COMPOSE_SHA256="47737f4236e6d3ccea7291995203f8f018058783b4c3a9469119811a0b5db8c0"
@@ -296,6 +427,8 @@ curl -fsSL "https://github.com/docker/compose/releases/download/$COMPOSE_VERSION
 echo "$COMPOSE_SHA256  /usr/local/lib/docker/cli-plugins/docker-compose" | sha256sum -c -
 chmod 0755 /usr/local/lib/docker/cli-plugins/docker-compose
 docker compose version
+aws --version
+aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY" >>"$BOOTSTRAP_LOG" 2>&1 || { tail -n 80 "$BOOTSTRAP_LOG"; exit 1; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -328,6 +461,7 @@ PAIRING_EXPIRES="$(( $(date -u +%s) + 12 * 60 * 60 ))"
 PUBLIC_KEY="$(cat /etc/nolag/coordinator-public.hex)"
 umask 077
 cat > /etc/nolag/relay.env <<EOF
+NOLAG_RELAY_IMAGE_REPOSITORY=$ECR_IMAGE_REPOSITORY
 NOLAG_RELAY_IMAGE_TAG=sha-$IMAGE_SHA
 NOLAG_RELAY_ADMIN_BIND=127.0.0.1:8090
 NOLAG_RELAY_ADMIN_TOKEN=$ADMIN_TOKEN
@@ -356,6 +490,9 @@ REMOTE_EOF
 )"
     REMOTE_SCRIPT="${REMOTE_SCRIPT//@@IMAGE_SHA@@/$IMAGE_SHA}"
     REMOTE_SCRIPT="${REMOTE_SCRIPT//@@PUBLIC_IPV4@@/$PUBLIC_IPV4}"
+    REMOTE_SCRIPT="${REMOTE_SCRIPT//@@AWS_REGION@@/$REGION}"
+    REMOTE_SCRIPT="${REMOTE_SCRIPT//@@ECR_REGISTRY@@/$ECR_REGISTRY}"
+    REMOTE_SCRIPT="${REMOTE_SCRIPT//@@ECR_IMAGE_REPOSITORY@@/$ECR_IMAGE_REPOSITORY}"
     B64="$(printf '%s' "$REMOTE_SCRIPT" | base64 | tr -d '\n')"
     COMMAND_TEXT="printf '%s' '$B64' | base64 -d > /tmp/nolag-cloudshell-deploy.sh && chmod 0700 /tmp/nolag-cloudshell-deploy.sh && /bin/bash /tmp/nolag-cloudshell-deploy.sh"
     PARAM_FILE="$(mktemp)"

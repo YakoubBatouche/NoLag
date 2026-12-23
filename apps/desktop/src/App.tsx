@@ -101,16 +101,28 @@ function App() {
       }
     };
 
+    let discoveryCheckInFlight = false;
+    const refreshDetectedGames = async (announceError: boolean) => {
+      if (discoveryCheckInFlight) return;
+      discoveryCheckInFlight = true;
+      try {
+        const games = await discoverGames();
+        if (active) setDetectedGames(games);
+      } catch (error) {
+        if (active && announceError) {
+          setNotice("Windows game discovery is unavailable: " + String(error));
+        }
+      } finally {
+        discoveryCheckInFlight = false;
+      }
+    };
+
     void refreshServiceStatus(true);
+    void refreshDetectedGames(true);
     const statusTimer = window.setInterval(() => {
       void refreshServiceStatus(false);
+      void refreshDetectedGames(false);
     }, 5000);
-
-    void discoverGames()
-      .then((games) => { if (active) setDetectedGames(games); })
-      .catch((error: unknown) => {
-        if (active) setNotice(`Windows game discovery is unavailable: ${String(error)}`);
-      });
 
     return () => {
       active = false;
@@ -130,6 +142,9 @@ function App() {
         { name: "License status", ok: false, detail: "Account and licensing are not implemented yet." }
       ];
     }
+
+    const observedDestinations = serviceStatus?.observedGameDestinations ?? [];
+    const activeDestinationCount = observedDestinations.filter((endpoint) => endpoint.active).length;
 
     return [
       { name: "Desktop interface", ok: true, detail: "The native desktop interface is running." },
@@ -166,10 +181,12 @@ function App() {
       },
       {
         name: "Observed game UDP destinations",
-        ok: (serviceStatus?.observedGameDestinations?.length ?? 0) > 0,
-        detail: serviceStatus?.observedGameDestinations?.length
-          ? serviceStatus.observedGameDestinations.length + " unique game UDP destination(s) observed."
-          : "No game UDP destinations are currently recorded. League endpoints appear after game traffic is observed."
+        ok: observedDestinations.length > 0,
+        detail: observedDestinations.length
+          ? activeDestinationCount + " open UDP flow(s), " +
+            (observedDestinations.length - activeDestinationCount) +
+            " recently observed destination(s). Updated automatically by the Windows FLOW observer."
+          : "No UDP destinations observed yet. The Windows FLOW observer keeps watching while the League process is running."
       },
       {
         name: "Relay session",
@@ -497,18 +514,18 @@ function App() {
             <div className="diagnostic-list">{diagnosticItems.map((item) => <div className="diagnostic-row" key={item.name}><span className={item.ok ? "diagnostic-icon ok" : "diagnostic-icon pending"}>{item.ok ? <Check size={15}/> : <CircleHelp size={15}/>}</span><div><strong>{item.name}</strong><small>{item.detail}</small></div><span className={item.ok ? "diagnostic-state ok" : "diagnostic-state"}>{item.ok ? "Ready" : "Unavailable"}</span></div>)}</div>
             {nativeApp && <div className="settings-panel">
               <div className="section-heading">
-                <div><h2>Observed game servers</h2><p>Remote UDP endpoints recorded by the Windows FLOW observer. The local policy exporter keeps only public destinations.</p></div>
-                <span className="status-tag">{serviceStatus?.observedGameDestinations?.length ?? 0} endpoints</span>
+                <div><h2>Tracked game UDP destinations</h2><p>Continuously updated from Windows FLOW events. Recently closed flows stay visible for up to 10 minutes; recent history is diagnostic only and cannot authorize routing.</p></div>
+                <span className="status-tag">{serviceStatus?.observedGameDestinations?.length ?? 0} tracked</span>
               </div>
               {(serviceStatus?.observedGameDestinations?.length ?? 0) > 0
                 ? <div className="diagnostic-list">
                     {serviceStatus?.observedGameDestinations?.map((endpoint) => <div className="diagnostic-row" key={endpoint.gameId + ":" + endpoint.address + ":" + endpoint.port}>
-                      <span className="diagnostic-icon ok"><Network size={15}/></span>
-                      <div><strong>{endpoint.gameId}</strong><small>{endpoint.address}:{endpoint.port} · UDP</small></div>
-                      <span className="diagnostic-state ok">Observed</span>
+                      <span className={endpoint.active ? "diagnostic-icon ok" : "diagnostic-icon pending"}><Network size={15}/></span>
+                      <div><strong>{endpoint.gameId}</strong><small>{endpoint.address}:{endpoint.port} · UDP · observer updated {formatObserverAge(endpoint.lastSeenSecondsAgo)}</small></div>
+                      <span className={endpoint.active ? "diagnostic-state ok" : "diagnostic-state"}>{endpoint.active ? "Socket open" : "Recently closed"}</span>
                     </div>)}
                   </div>
-                : <div className="empty-panel"><Network size={24}/><h2>No game servers observed yet</h2><p>League endpoints appear after game traffic is observed. NoLag will list the public UDP destinations detected by its Windows service.</p></div>}
+                : <div className="empty-panel"><Network size={24}/><h2>No game UDP destinations observed yet</h2><p>NoLag watches the League process and its UDP flow events automatically. Enter Practice Tool and generate some in-game traffic; endpoints will appear without repeatedly pressing Scan League.</p></div>}
             </div>}
           </section>}
           {page === "settings" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PREFERENCES</div><h1>Settings</h1><p>Configure how NoLag behaves.</p></div></div><div className="settings-panel"><div className="setting-row"><div><strong>Language</strong><small>Choose the application language.</small></div><select value={language} onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "ar")}><option value="en">English</option><option value="fr">Français</option><option value="ar">العربية</option></select></div><div className="setting-row"><div><strong>Appearance</strong><small>Switch between dark and light themes.</small></div><button className="subtle-button" onClick={toggleTheme}>{theme === "dark" ? <Sun size={15}/> : <Moon size={15}/>} {theme === "dark" ? "Light theme" : "Dark theme"}</button></div><div className="setting-row"><div><strong>Capture backend</strong><small>WinDivert availability is reported by the Windows service. A verified driver package is required before connecting.</small></div><span className="status-tag">{nativeApp ? (serviceStatus?.captureAvailable ? "Available" : "Unavailable") : "Native app only"}</span></div><div className="setting-row"><div><strong>Telemetry</strong><small>Optional anonymous aggregate diagnostics. Off by default.</small></div><span className="status-tag">Off</span></div></div></section>}
@@ -569,6 +586,15 @@ function App() {
       </div>
     </div>
   );
+}
+
+function formatObserverAge(seconds: number): string {
+  if (seconds < 5) return "just now";
+  if (seconds < 60) return seconds + "s ago";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + "m ago";
+  const hours = Math.floor(minutes / 60);
+  return hours + "h ago";
 }
 
 function ProbeChart({ sent, received }: { sent: number; received: number }) {

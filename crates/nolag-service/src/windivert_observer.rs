@@ -10,7 +10,7 @@ use crate::flow_tracking::GameProcessIdentity;
 use crate::packet_codec::{build_udp_datagram, parse_udp_datagram};
 use crate::packet_flow_registry::{
     NetworkInterface, PacketDirection, PacketFlowRegistry,
-    DEFAULT_PACKET_FLOW_IDLE_TIMEOUT,
+    RECENT_DESTINATION_RETENTION,
 };
 use crate::windivert_flow::decode_flow_event;
 use nolag_core::TunnelClientError;
@@ -495,9 +495,9 @@ fn refresh_process_snapshot(
         .lock()
         .map_err(|_| FlowObserverError::NetworkRegistry("packet-flow registry lock is poisoned".to_owned()))?;
     registry.set_process_snapshot(processes);
-    let expired = registry.expire(Instant::now(), DEFAULT_PACKET_FLOW_IDLE_TIMEOUT);
+    let expired = registry.expire_recent_destinations(Instant::now(), RECENT_DESTINATION_RETENTION);
     if expired > 0 {
-        eprintln!("NoLag expired {expired} idle game UDP flow bindings.");
+        eprintln!("NoLag expired {expired} old game UDP destination observations.");
     }
     Ok(())
 }

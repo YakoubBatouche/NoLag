@@ -34,6 +34,10 @@ export interface ObservedGameDestination {
   gameId: string;
   address: string;
   port: number;
+  /** True while the Windows FLOW registry still has this UDP socket open. */
+  active: boolean;
+  /** Seconds since the latest FLOW event or observed packet for this destination. */
+  lastSeenSecondsAgo: number;
 }
 
 export interface ServiceStatus {

@@ -30,7 +30,7 @@ use nolag_crypto::provision::SignedSessionProvision;
 use zeroize::{Zeroize, Zeroizing};
 use nolag_proto::RouteMode;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const SERVICE_NAME: &str = "NoLagNetworkService";
 const PIPE_NAME: &str = r"\\.\pipe\NoLag.Control.v1";
@@ -92,7 +92,7 @@ impl ServiceRuntime {
         let observed_game_destinations = self.observer.as_ref()
             .and_then(|observer| {
                 observer.packet_flow_registry().lock().ok()
-                    .map(|registry| registry.observed_game_destinations().into_iter().filter(|row| row.game_id == crate::RELEASE_GAME).collect::<Vec<_>>())
+                    .map(|registry| registry.observed_game_destinations(Instant::now()).into_iter().filter(|row| row.game_id == crate::RELEASE_GAME).collect::<Vec<_>>())
             })
             .unwrap_or_default();
         let capture_available = flow_observer_active;

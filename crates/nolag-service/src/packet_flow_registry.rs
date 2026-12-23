@@ -5,11 +5,15 @@ use crate::packet_codec::ParsedUdpDatagram;
 use crate::windivert_flow::{DecodedFlowEvent, FlowEventKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
+
+/// Keep ended destinations visible in Diagnostics for ten minutes. This cache is
+/// informational only; route filters are built from live FLOW records.
+pub const RECENT_DESTINATION_RETENTION: Duration = Duration::from_secs(600);
 use thiserror::Error;
 
 pub const MAX_PACKET_FLOWS: usize = 1024;
-pub const DEFAULT_PACKET_FLOW_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetworkInterface {
@@ -34,6 +38,10 @@ pub struct ObservedGameDestination {
     pub game_id: String,
     pub address: String,
     pub port: u16,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub last_seen_seconds_ago: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,13 +74,14 @@ struct RegisteredPacketFlow {
     flow_id: u32,
     interface: Option<NetworkInterface>,
     direct_fallback_until: Option<Instant>,
-    last_seen: Instant,
 }
 
 #[derive(Debug, Default)]
 pub struct PacketFlowRegistry {
     processes: HashMap<u32, GameProcessIdentity>,
     flows: HashMap<(u32, u64), RegisteredPacketFlow>,
+    // Kept separately from the active flow map; never used to build route filters.
+    recent_destinations: HashMap<(String, IpAddr, u16), Instant>,
     selected_game_id: Option<String>,
     next_flow_id: u32,
 }
@@ -115,19 +124,20 @@ impl PacketFlowRegistry {
         now: Instant,
     ) -> Result<bool, PacketFlowRegistryError> {
         let Some(process) = self.processes.get(&event.process_id) else { return Ok(false); };
+        let game_id = process.game_id.clone();
         event.tuple.validate()?;
         if event.endpoint_id == 0 { return Ok(false); }
         let key = (event.process_id, event.endpoint_id);
 
         match event.kind {
             FlowEventKind::Established => {
+                self.remember_destination(&game_id, &event.tuple, now);
                 if let Some(existing) = self.flows.get_mut(&key) {
                     if existing.tuple != event.tuple {
                         existing.interface = None;
                         existing.direct_fallback_until = None;
                         existing.tuple = event.tuple.clone();
                     }
-                    existing.last_seen = now;
                     return Ok(true);
                 }
                 if self.flows.len() >= MAX_PACKET_FLOWS {
@@ -145,7 +155,6 @@ impl PacketFlowRegistry {
                     flow_id: self.next_flow_id,
                     interface: None,
                     direct_fallback_until: None,
-                    last_seen: now,
                 });
                 Ok(true)
             }
@@ -153,6 +162,7 @@ impl PacketFlowRegistry {
                 let Some(existing) = self.flows.get(&key) else { return Ok(false); };
                 if existing.tuple != event.tuple { return Ok(false); }
                 self.flows.remove(&key);
+                self.remember_destination(&game_id, &event.tuple, now);
                 Ok(true)
             }
         }
@@ -188,47 +198,70 @@ impl PacketFlowRegistry {
 
         let key = matches[0];
         let flow = self.flows.get_mut(&key).expect("key selected from map");
-        flow.last_seen = now;
         if direction == PacketDirection::Outbound { flow.interface = Some(interface); }
         let Some(cached_interface) = flow.interface else { return Ok(None); };
 
-        let direct_fallback = flow.direct_fallback_until.is_some_and(|until| now < until);
-        Ok(Some(PacketFlowBinding {
+        let binding = PacketFlowBinding {
             flow_id: flow.flow_id,
             game_id: flow.game_id.clone(),
             process_id: flow.process_id,
             endpoint_id: flow.endpoint_id,
             tuple: flow.tuple.clone(),
             interface: cached_interface,
-            direct_fallback,
-        }))
+            direct_fallback: flow.direct_fallback_until.is_some_and(|until| now < until),
+        };
+        self.remember_destination(&binding.game_id, &binding.tuple, now);
+        Ok(Some(binding))
     }
 
-    pub fn expire(&mut self, now: Instant, idle_timeout: Duration) -> usize {
-        let before = self.flows.len();
-        self.flows.retain(|_, flow| now.saturating_duration_since(flow.last_seen) < idle_timeout);
-        before - self.flows.len()
+    /// Expire only diagnostic history. Open FLOW records are removed by explicit
+    /// FLOW_DELETED events or when their owning game process disappears from a
+    /// successful process snapshot; UDP sockets may remain open while idle.
+    pub fn expire_recent_destinations(&mut self, now: Instant, retention: Duration) -> usize {
+        let active: BTreeSet<(String, IpAddr, u16)> = self.flows.values()
+            .map(|flow| (flow.game_id.clone(), flow.tuple.remote_address, flow.tuple.remote_port))
+            .collect();
+        let before = self.recent_destinations.len();
+        self.recent_destinations.retain(|key, last_seen| {
+            now.saturating_duration_since(*last_seen) < retention || active.contains(key)
+        });
+        before - self.recent_destinations.len()
+    }
+
+    fn remember_destination(&mut self, game_id: &str, tuple: &UdpFlowTuple, now: Instant) {
+        self.recent_destinations.insert(
+            (game_id.to_owned(), tuple.remote_address, tuple.remote_port),
+            now,
+        );
     }
 
     pub fn flow_count_for_game(&self, game_id: &str) -> usize {
         self.flows.values().filter(|flow| flow.game_id == game_id).count()
     }
 
-    /// Return a bounded, deduplicated snapshot of UDP destinations observed from
-    /// supported game processes. This is diagnostic data used to build an exact
-    /// local relay allowlist; it does not authorize or redirect any traffic.
-    pub fn observed_game_destinations(&self) -> Vec<ObservedGameDestination> {
-        let unique: BTreeSet<(String, String, u16)> = self.flows.values()
-            .map(|flow| (
-                flow.game_id.clone(),
-                flow.tuple.remote_address.to_string(),
-                flow.tuple.remote_port,
-            ))
+    /// Bounded destination history for Diagnostics. `active` reflects a live FLOW
+    /// lifecycle record; recent entries are never used by `network_filter()`.
+    pub fn observed_game_destinations(&self, now: Instant) -> Vec<ObservedGameDestination> {
+        let active: BTreeSet<(String, IpAddr, u16)> = self.flows.values()
+            .map(|flow| (flow.game_id.clone(), flow.tuple.remote_address, flow.tuple.remote_port))
             .collect();
-
-        unique.into_iter().take(64).map(|(game_id, address, port)| {
-            ObservedGameDestination { game_id, address, port }
-        }).collect()
+        let mut destinations: Vec<ObservedGameDestination> = self.recent_destinations.iter()
+            .map(|((game_id, address, port), last_seen)| ObservedGameDestination {
+                game_id: game_id.clone(),
+                address: address.to_string(),
+                port: *port,
+                active: active.contains(&(game_id.clone(), *address, *port)),
+                last_seen_seconds_ago: now.saturating_duration_since(*last_seen).as_secs(),
+            })
+            .collect();
+        destinations.sort_by(|a, b| {
+            a.last_seen_seconds_ago.cmp(&b.last_seen_seconds_ago)
+                .then_with(|| a.game_id.cmp(&b.game_id))
+                .then_with(|| a.address.cmp(&b.address))
+                .then_with(|| a.port.cmp(&b.port))
+        });
+        destinations.truncate(64);
+        destinations
     }
 
     /// Resolve a tunnel reply to the original game flow and its outbound interface.
@@ -371,7 +404,7 @@ mod tests {
         second.remote_port = 27016;
         registry.apply_flow_event(&event(FlowEventKind::Established, 20, 200, second), now).unwrap();
 
-        let destinations = registry.observed_game_destinations();
+        let destinations = registry.observed_game_destinations(now);
         assert_eq!(destinations.len(), 2);
         assert!(destinations.iter().any(|item| {
             item.game_id == "valorant"
@@ -561,16 +594,46 @@ mod tests {
     }
 
     #[test]
-    fn stale_packet_flows_expire() {
+    fn open_udp_flow_does_not_expire_while_its_game_process_is_alive() {
         let mut registry = PacketFlowRegistry::default();
         registry.set_process_snapshot(vec![identity(10, "valorant")]);
         registry.select_game("valorant").unwrap();
         let now = Instant::now();
         registry.apply_flow_event(&event(FlowEventKind::Established, 10, 100, tuple()), now).unwrap();
-        assert_eq!(registry.expire(
+
+        assert_eq!(registry.expire_recent_destinations(
             now + Duration::from_secs(121),
-            DEFAULT_PACKET_FLOW_IDLE_TIMEOUT,
-        ), 1);
+            RECENT_DESTINATION_RETENTION,
+        ), 0);
+        assert_ne!(registry.network_filter().unwrap(), "false");
+        let destinations = registry.observed_game_destinations(now + Duration::from_secs(121));
+        assert_eq!(destinations.len(), 1);
+        assert!(destinations[0].active);
+    }
+
+    #[test]
+    fn closed_udp_flow_remains_visible_as_recent_history_then_expires() {
+        let mut registry = PacketFlowRegistry::default();
+        registry.set_process_snapshot(vec![identity(10, "valorant")]);
+        registry.select_game("valorant").unwrap();
+        let now = Instant::now();
+        let flow = tuple();
+        registry.apply_flow_event(&event(FlowEventKind::Established, 10, 100, flow.clone()), now).unwrap();
+        registry.apply_flow_event(
+            &event(FlowEventKind::Deleted, 10, 100, flow),
+            now + Duration::from_secs(1),
+        ).unwrap();
+
+        let recent = registry.observed_game_destinations(now + Duration::from_secs(1));
+        assert_eq!(recent.len(), 1);
+        assert!(!recent[0].active);
+        assert_eq!(recent[0].last_seen_seconds_ago, 0);
         assert_eq!(registry.network_filter().unwrap(), "false");
+
+        assert_eq!(registry.expire_recent_destinations(
+            now + Duration::from_secs(602),
+            RECENT_DESTINATION_RETENTION,
+        ), 1);
+        assert!(registry.observed_game_destinations(now + Duration::from_secs(602)).is_empty());
     }
 }

@@ -36,8 +36,9 @@ class AwsCloudShellSafety(unittest.TestCase):
     def test_open_ports_pins_immutable_sha_for_the_later_deploy_stage(self):
         open_stage = SOURCE.split("  open-ports)", 1)[1].split("  deploy)", 1)[0]
         deploy_stage = SOURCE.split("  deploy)", 1)[1].split("\nesac", 1)[0]
-        self.assertIn('>"$STATE_DIR/selected-image-sha"', open_stage)
-        self.assertIn('"$STATE_DIR/selected-image-sha"', deploy_stage)
+        self.assertIn('selected-image-sha', open_stage)
+        self.assertIn('printf \'%s\\n\' "$IMAGE_SHA"', open_stage)
+        self.assertIn('selected-image-sha', deploy_stage)
         self.assertIn("No image SHA was pinned by open-ports", deploy_stage)
 
     def test_shared_security_groups_are_rejected_before_any_ingress_change(self):

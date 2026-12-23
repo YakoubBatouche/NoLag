@@ -1,0 +1,14 @@
+{$NOLAG_COORDINATOR_DOMAIN} {
+    encode zstd gzip
+    @coordinator_api path /v1/*
+    handle @coordinator_api {
+        reverse_proxy 127.0.0.1:8091
+    }
+    handle {
+        respond "Not Found" 404
+    }
+    log {
+        output stdout
+        format json
+    }
+}

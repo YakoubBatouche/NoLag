@@ -1,6 +1,6 @@
 services:
   relay:
-    image: ghcr.io/yakoubbatouche/nolag-relay:${NOLAG_RELAY_IMAGE_TAG:-main}
+    image: ghcr.io/yakoubbatouche/nolag-relay:${NOLAG_RELAY_IMAGE_TAG}
     container_name: nolag-relay
     user: "65532:65532"
     network_mode: host
@@ -9,22 +9,46 @@ services:
     stop_grace_period: 20s
     pids_limit: 128
     read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp:rw,noexec,nosuid,nodev,size=16m]
     env_file:
       - ${NOLAG_RELAY_ENV_FILE:-/etc/nolag/relay.env}
     environment:
       NOLAG_RELAY_BIND: "0.0.0.0:4434"
       NOLAG_RELAY_HEALTH_BIND: "127.0.0.1:8088"
       NOLAG_RELAY_POLICY: "/etc/nolag/relay-policy.json"
+      NOLAG_COORDINATOR_BIND: "127.0.0.1:8091"
+      NOLAG_COORDINATOR_SIGNING_KEY_FILE: "/etc/nolag/coordinator-private.hex"
+      NOLAG_COORDINATOR_STATE_FILE: "/var/lib/nolag/coordinator/device.json"
     volumes:
       - "${NOLAG_RELAY_POLICY_FILE:-/etc/nolag/relay-policy.json}:/etc/nolag/relay-policy.json:ro"
+      - "${NOLAG_COORDINATOR_SIGNING_KEY_HOST_FILE:-/etc/nolag/coordinator-private.hex}:/etc/nolag/coordinator-private.hex:ro"
+      - "${NOLAG_COORDINATOR_STATE_DIR:-/var/lib/nolag/coordinator}:/var/lib/nolag/coordinator:rw"
     logging:
       driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+      options: {max-size: "10m", max-file: "3"}
+
+  coordinator-https:
+    image: caddy:2.11.9-alpine
+    container_name: nolag-coordinator-https
+    user: "1000:1000"
+    network_mode: host
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    pids_limit: 64
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp:rw,noexec,nosuid,nodev,size=16m]
+    environment:
+      NOLAG_COORDINATOR_DOMAIN: ${NOLAG_COORDINATOR_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - "${NOLAG_COORDINATOR_CADDY_DATA_DIR:-/var/lib/nolag/caddy-data}:/data:rw"
+      - "${NOLAG_COORDINATOR_CADDY_CONFIG_DIR:-/var/lib/nolag/caddy-config}:/config:rw"
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}

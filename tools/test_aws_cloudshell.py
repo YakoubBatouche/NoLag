@@ -43,7 +43,8 @@ class AwsCloudShellSafety(unittest.TestCase):
     def test_remote_deploy_uses_ssm_and_refuses_overwrite(self):
         self.assertIn("ssm send-command", SOURCE)
         self.assertIn("ssm get-command-invocation", SOURCE)
-        self.assertIn("Existing NoLag config/key found. Refusing to overwrite", SOURCE)
+        self.assertIn("Existing NoLag config/state found at", SOURCE)
+        self.assertIn("Existing nolag-relay.service detected", SOURCE)
         self.assertIn("NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX", SOURCE)
         self.assertIn('git -C "$WORK/repo" fetch --quiet --depth=1 origin "$IMAGE_SHA"', SOURCE)
         self.assertIn('git -C "$WORK/repo" checkout --quiet --detach FETCH_HEAD', SOURCE)

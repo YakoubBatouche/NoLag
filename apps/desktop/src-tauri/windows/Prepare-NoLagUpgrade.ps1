@@ -15,7 +15,7 @@ $expectedSysSha256 = '8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a
 
 $root = [System.IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
 $expectedServiceExe = [System.IO.Path]::GetFullPath((Join-Path $root 'nolag-service.exe'))
-$expectedServicePath = '"' + $expectedServiceExe + '"'
+$scExe = Join-Path $env:SystemRoot 'System32\sc.exe'
 [void][System.IO.Directory]::CreateDirectory($MarkerDirectory)
 foreach ($marker in 'keep-WinDivert.dll', 'keep-WinDivert64.sys') {
     $markerPath = Join-Path $MarkerDirectory $marker
@@ -24,12 +24,29 @@ foreach ($marker in 'keep-WinDivert.dll', 'keep-WinDivert64.sys') {
     }
 }
 
-# Stop only the exact NoLag service installed under this selected directory.
-# A service with the same name but a different executable path is not ours.
+# This exact service name is reserved for NoLag. Parse its image path and refuse
+# to touch it if it no longer points to a NoLag service executable.
+$serviceImageExe = $expectedServiceExe
 $service = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $serviceName + "'")
 if ($null -ne $service) {
-    if ($service.PathName -cne $expectedServicePath) {
-        throw "The existing $serviceName service points to an unexpected executable. Refusing to stop or replace it."
+    $serviceImage = [string]$service.PathName
+    if ($serviceImage -match '^\s*"([^"]+)"') {
+        $serviceImageExe = [System.IO.Path]::GetFullPath($Matches[1])
+    } else {
+        $serviceImageExe = [System.IO.Path]::GetFullPath(($serviceImage.Trim() -split '\s+', 2)[0])
+    }
+    if ([System.IO.Path]::GetFileName($serviceImageExe) -ine 'nolag-service.exe') {
+        throw "The existing $serviceName service does not point to nolag-service.exe. Refusing to change an unrelated service."
+    }
+
+    # Critical recovery fix: prevent this auto-start service from loading the
+    # old WinDivert driver again after a reboot. The successful install restores
+    # Automatic startup in Register-NoLagService.ps1.
+    $scOutput = & $scExe config $serviceName 'start=' 'disabled' 2>&1
+    $scExitCode = $LASTEXITCODE
+    $scOutput | ForEach-Object { Write-Host $_ }
+    if ($scExitCode -ne 0) {
+        throw "Could not temporarily disable the NoLag service before upgrade (sc.exe exit code $scExitCode)."
     }
 
     if ($service.State -ne 'Stopped') {
@@ -46,8 +63,9 @@ if ($null -ne $service) {
         }
     }
 
-    # Do not start copying while the old service process still owns WinDivert handles.
-    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    # Wait until the service has no process. The service remains Disabled if
+    # an old driver is still locked, so rebooting cannot immediately reload it.
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
     do {
         $service = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $serviceName + "'")
         if ($null -eq $service -or ($service.State -eq 'Stopped' -and [uint32]$service.ProcessId -eq 0)) {
@@ -57,16 +75,14 @@ if ($null -ne $service) {
     } while ([DateTime]::UtcNow -lt $deadline)
 
     if ($null -ne $service -and ($service.State -ne 'Stopped' -or [uint32]$service.ProcessId -ne 0)) {
-        throw 'The NoLag service did not fully release its process and WinDivert handles. Restart Windows before installing this update.'
+        throw 'The NoLag service did not fully stop. It has been disabled so it cannot reload the driver at reboot; restart Windows once, then retry setup.'
     }
 }
 
-# The service may already have been deleted by the old uninstaller. Still wait for
-# its process image to exit before testing whether Windows released the driver DLL.
+# Also wait for a stale process from an older NoLag installation path.
 $processDeadline = [DateTime]::UtcNow.AddSeconds(15)
 do {
-    $remainingProcesses = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='nolag-service.exe'" |
-        Where-Object { $_.ExecutablePath -and [System.IO.Path]::GetFullPath($_.ExecutablePath) -ieq $expectedServiceExe })
+    $remainingProcesses = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='nolag-service.exe'")
     if ($remainingProcesses.Count -eq 0) {
         break
     }
@@ -74,7 +90,7 @@ do {
 } while ([DateTime]::UtcNow -lt $processDeadline)
 
 if ($remainingProcesses.Count -gt 0) {
-    throw 'The previous NoLag service process is still exiting and has not released its WinDivert handles. Restart Windows before updating.'
+    throw 'A NoLag service process is still exiting. The NoLag service has been disabled; restart Windows once, then retry setup.'
 }
 
 function Protect-LockedPinnedFile {
@@ -91,8 +107,6 @@ function Protect-LockedPinnedFile {
     $stream = $null
     $locked = $false
     try {
-        # Exclusive read/write access is a conservative check that no process or
-        # image section still holds the old driver/DLL open for replacement.
         $stream = [System.IO.File]::Open(
             $Path,
             [System.IO.FileMode]::Open,
@@ -115,11 +129,9 @@ function Protect-LockedPinnedFile {
 
     $actualHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actualHash -ne $ExpectedHash) {
-        throw "$([System.IO.Path]::GetFileName($Path)) is still locked and does not match the pinned WinDivert package. Restart Windows to release it before updating. Do not choose Ignore."
+        throw "$([System.IO.Path]::GetFileName($Path)) is still locked and does not match the pinned WinDivert package. The NoLag service is disabled to prevent it reloading at startup. Restart Windows once, then retry setup."
     }
 
-    # The existing file is already byte-for-byte the pinned, signature-verified
-    # release. Leave it in place rather than trying to overwrite a loaded driver.
     [System.IO.File]::WriteAllText(
         (Join-Path $MarkerDirectory $MarkerName),
         'verified-existing-pinned-file',
@@ -131,4 +143,4 @@ function Protect-LockedPinnedFile {
 Protect-LockedPinnedFile -Path (Join-Path $root 'drivers\WinDivert.dll') -ExpectedHash $expectedDllSha256 -MarkerName 'keep-WinDivert.dll'
 Protect-LockedPinnedFile -Path (Join-Path $root 'drivers\WinDivert64.sys') -ExpectedHash $expectedSysSha256 -MarkerName 'keep-WinDivert64.sys'
 
-Write-Host 'NoLag update preflight completed. Locked mismatched driver files are never overwritten or ignored.'
+Write-Host 'NoLag upgrade preflight completed. The service is stopped and disabled until the installer registers the new version.'

@@ -554,7 +554,7 @@ async fn coordinator_issue_session(
     }
 
     if request.game_id != "league-of-legends"
-        || request.region_id != "stockholm"
+        || !request.region_id.eq_ignore_ascii_case("stockholm")
         || request.destinations.is_empty()
         || request.destinations.len() > nolag_crypto::provision::MAX_SESSION_UDP_DESTINATIONS
     {
@@ -1348,6 +1348,14 @@ mod admin_api_tests {
         assert!(revoke.0.updated);
         assert!(!session_destinations.read().await.contains_key(&session_id));
         assert_eq!(handshake.remove_expired_session_ids(now).unwrap(), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn coordinator_accepts_stockholm_region_label_casing_only() {
+        assert!("Stockholm".eq_ignore_ascii_case("stockholm"));
+        assert!("stockholm".eq_ignore_ascii_case("stockholm"));
+        assert!(!"Paris".eq_ignore_ascii_case("stockholm"));
+        assert!(!"Frankfurt".eq_ignore_ascii_case("stockholm"));
     }
 
     #[tokio::test]

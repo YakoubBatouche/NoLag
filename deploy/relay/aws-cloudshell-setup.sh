@@ -141,17 +141,17 @@ rule_is_open_to_world() {
 }
 
 ensure_port() {
-  local group="$1" protocol="$2" port="$3" eni_json other_instances
+  local group="$1" protocol="$2" port="$3" eni_json non_target_interfaces
   if rule_is_open_to_world "$group" "$protocol" "$port"; then
     printf 'Already allowed: %s %s/%s\n' "$group" "$protocol" "$port"
     return
   fi
   eni_json="$(aws ec2 describe-network-interfaces --region "$REGION" \
     --filters "Name=group-id,Values=$group" --output json)"
-  other_instances="$(jq -r --arg id "$INSTANCE_ID" \
-    '[.NetworkInterfaces[].Attachment.InstanceId | select(. != null and . != $id)] | unique | join(",")' \
+  non_target_interfaces="$(jq -r --arg id "$INSTANCE_ID" \
+    '[.NetworkInterfaces[] | select(.Attachment.InstanceId != $id) | .NetworkInterfaceId] | unique | join(",")' \
     <<<"$eni_json")"
-  [[ -z "$other_instances" ]] || fail "security group $group is shared with other instances ($other_instances); refusing to broaden it"
+  [[ -z "$non_target_interfaces" ]] || fail "security group $group is attached to non-target network interfaces ($non_target_interfaces); refusing to broaden it"
   aws ec2 authorize-security-group-ingress --region "$REGION" --group-id "$group" \
     --protocol "$protocol" --port "$port" --cidr 0.0.0.0/0 >/dev/null \
     || fail "could not add $protocol/$port to $group"
@@ -216,8 +216,8 @@ INFO
     # exposure when a group is shared with another EC2 instance.
     for group in "${SG_IDS[@]}"; do
       ENI_JSON="$(aws ec2 describe-network-interfaces --region "$REGION" --filters "Name=group-id,Values=$group" --output json)"
-      OTHER_INSTANCES="$(jq -r --arg id "$INSTANCE_ID" '[.NetworkInterfaces[].Attachment.InstanceId | select(. != null and . != $id)] | unique | join(",")' <<<"$ENI_JSON")"
-      [[ -z "$OTHER_INSTANCES" ]] || fail "security group $group is shared with other instances ($OTHER_INSTANCES); refusing to broaden it"
+      NON_TARGET_INTERFACES="$(jq -r --arg id "$INSTANCE_ID" '[.NetworkInterfaces[] | select(.Attachment.InstanceId != $id) | .NetworkInterfaceId] | unique | join(",")' <<<"$ENI_JSON")"
+      [[ -z "$NON_TARGET_INTERFACES" ]] || fail "security group $group is attached to non-target network interfaces ($NON_TARGET_INTERFACES); refusing to broaden it"
     done
     cat <<'PORTS'
 This stage can add only:

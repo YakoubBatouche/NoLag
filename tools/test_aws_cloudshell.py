@@ -45,9 +45,10 @@ class AwsCloudShellSafety(unittest.TestCase):
     def test_shared_security_groups_are_rejected_before_any_ingress_change(self):
         open_stage = SOURCE.split("  open-ports)", 1)[1].split("  deploy)", 1)[0]
         self.assertLess(open_stage.index("for group in"), open_stage.index("read -r -p"))
-        self.assertIn("security group $group is shared with other instances", open_stage)
+        self.assertIn("security group $group is attached to non-target network interfaces", open_stage)
+        self.assertIn(".Attachment.InstanceId != $id", SOURCE)
         port_helper = SOURCE.split("ensure_port() {", 1)[1].split("\n}", 1)[0]
-        self.assertLess(port_helper.index("other_instances"), port_helper.index("aws ec2 authorize-security-group-ingress"))
+        self.assertLess(port_helper.index("non_target_interfaces"), port_helper.index("aws ec2 authorize-security-group-ingress"))
 
     def test_remote_deploy_uses_ssm_and_refuses_overwrite(self):
         self.assertIn("ssm send-command", SOURCE)

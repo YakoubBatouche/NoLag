@@ -272,9 +272,10 @@ for existing in /etc/nolag/relay.env /etc/nolag/coordinator-private.hex /etc/nol
     echo "Existing NoLag config/state found at $existing. Refusing to overwrite; inspect and back it up first."; exit 1;
   }
 done
-systemctl cat nolag-relay.service >/dev/null 2>&1 && {
-  echo "Existing nolag-relay.service detected. Refusing to replace it."; exit 1;
-} || true
+if systemctl cat nolag-relay.service >/dev/null 2>&1; then
+  echo "Existing nolag-relay.service detected. Refusing to replace it."
+  exit 1
+fi
 
 BOOTSTRAP_LOG="/var/log/nolag-cloudshell-bootstrap.log"
 dnf install -y docker curl git jq openssl >"$BOOTSTRAP_LOG" 2>&1 || { tail -n 60 "$BOOTSTRAP_LOG"; exit 1; }

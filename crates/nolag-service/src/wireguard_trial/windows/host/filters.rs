@@ -1,3 +1,5 @@
+const OWNER:&str="NoLag one-use destination guard\0";
+
 fn check(op:&str, code:u32) {
     assert_eq!(code,0,"{op} returned {code:#010x}");
 }
@@ -23,7 +25,12 @@ impl Engine {
             let code=FwpmFilterGetByKey0(self.0,k,&mut ptr);
             if code==0x80320003 {return false;} // FWP_E_FILTER_NOT_FOUND
             check("read back guard",code);
-            let expected=(*ptr).Anonymous.rawContext==0x4e4f4c4147474431 && (*ptr).action.r#type==FWP_ACTION_BLOCK &&
+            // ALE_AUTH_CONNECT does not support a nonzero raw context.
+            // Match the pin-derived key, NUL-terminated owner label and block flags.
+            let label=(*ptr).displayData.name;
+            let owner=!label.is_null() && OWNER.encode_utf16().enumerate()
+                .all(|(i,c)|*label.add(i)==c);
+            let expected=owner && (*ptr).action.r#type==FWP_ACTION_BLOCK &&
                 (*ptr).flags & FWPM_FILTER_FLAG_PERSISTENT != 0;
             FwpmFreeMemory0((&mut ptr as *mut *mut FWPM_FILTER0).cast());
             assert!(expected);
@@ -55,10 +62,9 @@ fn apply(ip:Ipv4Addr,engine:&Engine,key:GUID,port:u16,extra:Option<FWPM_FILTER_C
         None if port==0=>{protocol.matchType=FWP_MATCH_NOT_EQUAL;vec![addr,protocol]},
         None=>{remote.matchType=FWP_MATCH_NOT_EQUAL;vec![addr,protocol,remote]},
     };
-    let mut name:Vec<u16>="NoLag one-use destination guard\0".encode_utf16().collect();
+    let mut name:Vec<u16>=OWNER.encode_utf16().collect();
     let mut f=FWPM_FILTER0::default();
     f.filterKey=key;
-    f.Anonymous.rawContext=0x4e4f4c4147474431;
     f.displayData.name=name.as_mut_ptr();
     f.layerKey=FWPM_LAYER_ALE_AUTH_CONNECT_V4;
     f.subLayerKey=FWPM_SUBLAYER_UNIVERSAL;

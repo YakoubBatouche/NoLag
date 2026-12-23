@@ -5,7 +5,7 @@ $src=Get-Content (Join-Path $PSScriptRoot 'Install-NoLagPrivateTrial.ps1') -Raw
 $ast=[scriptblock]::Create($src).Ast
 $fn=$ast.Find({param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Register-TrialServices'},$true)
 if(!$fn -or !$src.Contains('sidtype $tunnel unrestricted') -or
-    $src -notmatch 'Register-TrialServices\s+Start-Service -Name \$service' -or
+    $src -notmatch '(?s)Register-TrialServices\s+if\(\$LeaguePractice\)\{.*?failure \$service reset= 86400 actions= restart/2000/restart/5000/restart/15000.*?failureflag \$service 1.*?recovery\.ready.*?\}\s+Start-Service -Name \$service' -or
     !$src.Contains('foreach($n in $created){Remove-Owned $n}')){throw 'Unexpected installer wiring'}
 . ([scriptblock]::Create($fn.Extent.Text))
 $service='FixtureService'
@@ -65,9 +65,16 @@ foreach($case in 'correct','none','missing','extra','wrong','duplicate','sid-err
 $start=$src.IndexOf('        Register-TrialServices')
 $end=$src.IndexOf('} finally {foreach($stream in $held)', $start)
 if($start -lt 0 -or $end -le $start){throw 'Missing cleanup boundary'}
-$transaction=[scriptblock]::Create("try {"+$src.Substring($start,$end-$start))
+$body=$src.Substring($start,$end-$start)
+# Replace only the exact OS writes. Never invoke SCM or create a marker in this test.
+$body=$body.Replace('& "$env:SystemRoot\System32\sc.exe" failure $service reset= 86400 actions= restart/2000/restart/5000/restart/15000 | Out-Null','$calls.Add("restart");$LASTEXITCODE=[int]($case -eq "restart-error")')
+$body=$body.Replace('& "$env:SystemRoot\System32\sc.exe" failureflag $service 1 | Out-Null','$calls.Add("flag");$LASTEXITCODE=[int]($case -eq "flag-error")')
+$body=$body.Replace('[IO.File]::WriteAllText("$private\recovery.ready",$id)','$calls.Add("ready")')
+if($body -match 'sc\.exe|WriteAllText|SystemRoot'){throw 'Unmocked recovery write'}
+$LeaguePractice=$true
+$transaction=[scriptblock]::Create("try {"+$body)
 function Start-Service($Name){
-    if($Name -ne $service -or ($calls -join ',') -ne 'sid,readback'){throw 'Premature start'}
+    if($Name -ne $service -or ($calls -join ',') -ne 'sid,readback,restart,flag,ready'){throw 'Premature start'}
     $calls.Add('start')
     throw 'simulated start failure'
 }
@@ -78,7 +85,7 @@ $ownKey=$true
 $reg='Fixture'
 $hklm=[pscustomobject]@{}
 $hklm | Add-Member ScriptMethod DeleteSubKey {param($key) $removed.Add($key)}
-foreach($case in 'collision','none','sid-error','correct'){
+foreach($case in 'collision','none','sid-error','restart-error','flag-error','correct'){
     $created=[Collections.Generic.List[string]]::new()
     $calls=[Collections.Generic.List[string]]::new()
     $removed=[Collections.Generic.List[string]]::new()

@@ -30,7 +30,7 @@ class AwsCloudShellSafety(unittest.TestCase):
         self.assertIn("verify_public_image \"$IMAGE_SHA\"", SOURCE)
         open_stage = SOURCE.split("  open-ports)", 1)[1].split("  deploy)", 1)[0]
         self.assertLess(open_stage.index("verify_public_image"), open_stage.index("ensure_port"))
-        self.assertIn("HTTP_CODE", SOURCE)
+        self.assertIn("http_code", SOURCE)
         self.assertIn("/manifests/sha-$image_sha", SOURCE)
 
     def test_shared_security_groups_are_rejected_before_any_ingress_change(self):

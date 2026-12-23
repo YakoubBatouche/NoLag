@@ -17,7 +17,7 @@ Usage:
   bash aws-cloudshell-setup.sh preflight
   bash aws-cloudshell-setup.sh backup
   bash aws-cloudshell-setup.sh open-ports [optional-commit-sha]
-  bash aws-cloudshell-setup.sh deploy [optional-commit-sha] [40-character-commit-sha]
+  bash aws-cloudshell-setup.sh deploy [optional-commit-sha]
 
 Stages:
   preflight   Read-only EC2, EBS, security-group and SSM review.

@@ -44,6 +44,10 @@ jobs:
         shell: powershell
         run: ./tools/package/Test-NoLagServiceRegistrationArgs.ps1
 
+      - name: Test NoLag upgrade and uninstall recovery
+        shell: pwsh
+        run: ./tools/package/Test-NoLagServiceRecovery.ps1
+
       - name: Install desktop dependencies
         run: pnpm install --no-frozen-lockfile
 

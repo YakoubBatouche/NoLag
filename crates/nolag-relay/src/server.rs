@@ -10,14 +10,22 @@ use axum::{
 };
 use nolag_proto::{PacketKind, ReplayWindow, TunnelHeader, HEADER_LEN, PROTOCOL_VERSION};
 use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 use serde::{Deserialize, Serialize};
-use nolag_crypto::provision::SignedSessionProvision;
+use nolag_crypto::provision::{
+    SessionProvisionClaims, SignedSessionProvision, SESSION_PROVISION_VERSION_V2,
+};
+use ed25519_dalek::SigningKey;
+use rand::{rngs::OsRng, RngCore};
+use sha2::{Digest, Sha256};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore};
 use tokio::time::sleep;
@@ -59,6 +67,29 @@ impl RelayAdminConfig {
     }
 }
 
+/// Single-device self-hosted coordinator. Its HTTP listener must stay on loopback
+/// and be exposed only through an independently configured HTTPS reverse proxy.
+#[derive(Clone)]
+pub struct RelayCoordinatorConfig {
+    pub bind: SocketAddr,
+    pub relay_address: SocketAddr,
+    pub pairing_code: Zeroizing<String>,
+    pub signing_key: Arc<SigningKey>,
+    pub state_file: PathBuf,
+}
+
+impl std::fmt::Debug for RelayCoordinatorConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("RelayCoordinatorConfig")
+            .field("bind", &self.bind)
+            .field("relay_address", &self.relay_address)
+            .field("pairing_code", &"[REDACTED]")
+            .field("signing_key", &"[REDACTED]")
+            .field("state_file", &self.state_file)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
     pub health_bind: SocketAddr,
@@ -66,6 +97,7 @@ pub struct RelayConfig {
     pub flow_idle_timeout: Duration,
     pub session_idle_timeout: Duration,
     pub admin: Option<RelayAdminConfig>,
+    pub coordinator: Option<RelayCoordinatorConfig>,
 }
 
 impl Default for RelayConfig {
@@ -76,6 +108,7 @@ impl Default for RelayConfig {
             flow_idle_timeout: Duration::from_secs(120),
             session_idle_timeout: Duration::from_secs(600),
             admin: None,
+            coordinator: None,
         }
     }
 }
@@ -345,6 +378,196 @@ struct HealthState {
     metrics: Arc<RelayMetrics>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CoordinatorDeviceState {
+    token_sha256: String,
+    paired_at_unix: u64,
+    last_issued_unix: u64,
+}
+
+#[derive(Clone)]
+struct CoordinatorState {
+    admin: AdminState,
+    pairing_code_sha256: [u8; 32],
+    signing_key: Arc<SigningKey>,
+    relay_address: SocketAddr,
+    state_file: Arc<PathBuf>,
+    device: Arc<AsyncMutex<Option<CoordinatorDeviceState>>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CoordinatorEnrollRequest {
+    pairing_code: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CoordinatorEnrollResponse {
+    device_token: String,
+    paired_at_unix: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CoordinatorSessionRequest {
+    game_id: String,
+    region_id: String,
+    destinations: Vec<SocketAddr>,
+}
+
+fn read_coordinator_device(path: &Path) -> Result<Option<CoordinatorDeviceState>, std::io::Error> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn persist_coordinator_device(path: &Path, state: &CoordinatorDeviceState) -> Result<(), std::io::Error> {
+    let bytes = serde_json::to_vec(state)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let _ = std::fs::remove_file(&temporary);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    std::fs::rename(&temporary, path)?;
+    Ok(())
+}
+
+async fn coordinator_health() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+async fn coordinator_enroll(
+    State(state): State<CoordinatorState>,
+    Json(mut request): Json<CoordinatorEnrollRequest>,
+) -> Result<Json<CoordinatorEnrollResponse>, StatusCode> {
+    if request.pairing_code.len() < 32 || request.pairing_code.len() > 128 {
+        request.pairing_code.zeroize();
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let supplied_hash: [u8; 32] = Sha256::digest(request.pairing_code.as_bytes()).into();
+    request.pairing_code.zeroize();
+    if !bool::from(supplied_hash.ct_eq(&state.pairing_code_sha256)) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    let mut current = state.device.lock().await;
+    if current.is_some() {
+        return Err(StatusCode::CONFLICT);
+    }
+    let mut token_bytes = [0_u8; 32];
+    OsRng.fill_bytes(&mut token_bytes);
+    let device_token = hex::encode(token_bytes);
+    token_bytes.zeroize();
+    let token_sha256 = format!("{:x}", Sha256::digest(device_token.as_bytes()));
+    let paired_at_unix = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map(|value| value.as_secs()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let record = CoordinatorDeviceState { token_sha256, paired_at_unix, last_issued_unix: 0 };
+    persist_coordinator_device(state.state_file.as_ref(), &record)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    *current = Some(record);
+    Ok(Json(CoordinatorEnrollResponse { device_token, paired_at_unix }))
+}
+
+fn coordinator_token_matches(record: &CoordinatorDeviceState, token: &str) -> bool {
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return false;
+    }
+    let supplied = format!("{:x}", Sha256::digest(token.as_bytes()));
+    supplied.len() == record.token_sha256.len()
+        && bool::from(supplied.as_bytes().ct_eq(record.token_sha256.as_bytes()))
+}
+
+async fn coordinator_issue_session(
+    State(state): State<CoordinatorState>,
+    headers: HeaderMap,
+    Json(request): Json<CoordinatorSessionRequest>,
+) -> Result<Json<SignedSessionProvision>, StatusCode> {
+    let token = headers.get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map(|value| value.as_secs()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    {
+        let mut device = state.device.lock().await;
+        let record = device.as_mut().ok_or(StatusCode::UNAUTHORIZED)?;
+        if !coordinator_token_matches(record, token) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        if record.last_issued_unix != 0 && now.saturating_sub(record.last_issued_unix) < 15 {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        record.last_issued_unix = now;
+        persist_coordinator_device(state.state_file.as_ref(), record)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+
+    if request.game_id != "league-of-legends"
+        || !matches!(request.region_id.as_str(), "eu-west" | "eu-nordic-east" | "turkey")
+        || request.destinations.is_empty()
+        || request.destinations.len() > nolag_crypto::provision::MAX_SESSION_UDP_DESTINATIONS
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    for (index, endpoint) in request.destinations.iter().enumerate() {
+        let ip = endpoint.ip();
+        if endpoint.port() == 0 || ip.is_unspecified() || ip.is_private()
+            || ip.is_loopback() || ip.is_link_local() || ip.is_multicast()
+            || request.destinations[..index].contains(endpoint)
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+
+    let mut session_id = 0_u64;
+    while session_id == 0 { session_id = OsRng.next_u64(); }
+    let mut psk = [0_u8; 32];
+    OsRng.fill_bytes(&mut psk);
+    let claims = SessionProvisionClaims {
+        version: SESSION_PROVISION_VERSION_V2,
+        game_id: request.game_id,
+        region_id: request.region_id,
+        relay_addr: state.relay_address,
+        session_id,
+        issued_at_unix: now,
+        expires_at_unix: now.saturating_add(900),
+        max_paths: 1,
+        allowed_udp_destinations: request.destinations,
+    };
+    let signed = SignedSessionProvision::sign(claims, psk, &state.signing_key, now)
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    psk.zeroize();
+    let body = serde_json::to_vec(&signed).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut admin_headers = HeaderMap::new();
+    let admin_token = state.admin.bearer_token.as_str();
+    admin_headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {admin_token}").parse().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+    );
+    admin_provision_session(State(state.admin.clone()), admin_headers, Bytes::from(body)).await?;
+    Ok(Json(signed))
+}
+
 pub struct RelayServer {
     socket: Arc<UdpSocket>,
     policy: Arc<RelayPolicy>,
@@ -399,6 +622,7 @@ impl RelayServer {
     pub async fn run(self: Arc<Self>) -> anyhow::Result<()> {
         self.start_health_server().await?;
         self.start_admin_server().await?;
+        self.start_coordinator_server().await?;
         self.start_session_cleanup();
 
         let mut buffer = vec![0_u8; RECEIVE_BUFFER_SIZE];
@@ -433,6 +657,54 @@ impl RelayServer {
         tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, app).await {
                 warn!(%error, "relay health server stopped");
+            }
+        });
+        Ok(())
+    }
+
+    async fn start_coordinator_server(self: &Arc<Self>) -> anyhow::Result<()> {
+        let Some(config) = self.config.coordinator.clone() else {
+            return Ok(());
+        };
+        if !config.bind.ip().is_loopback() {
+            anyhow::bail!("NoLag coordinator HTTP listener must bind to loopback behind HTTPS");
+        }
+        let admin_config = self.config.admin.clone()
+            .ok_or_else(|| anyhow::anyhow!("coordinator requires the loopback relay admin API"))?;
+        if config.signing_key.verifying_key().to_bytes() != admin_config.coordinator_public_key {
+            anyhow::bail!("coordinator signing key does not match the relay-pinned Ed25519 public key");
+        }
+        anyhow::ensure!(config.pairing_code.len() >= 32,
+            "coordinator pairing code must contain at least 32 characters");
+        let device = read_coordinator_device(&config.state_file)?;
+        let pairing_code_sha256: [u8; 32] = Sha256::digest(config.pairing_code.as_bytes()).into();
+        let state = CoordinatorState {
+            admin: AdminState {
+                handshake: self.handshake.clone(),
+                sessions: self.sessions.clone(),
+                session_destinations: self.session_destinations.clone(),
+                metrics: self.metrics.clone(),
+                bearer_token: Arc::new(admin_config.bearer_token),
+                coordinator_public_key: admin_config.coordinator_public_key,
+            },
+            pairing_code_sha256,
+            signing_key: config.signing_key,
+            relay_address: config.relay_address,
+            state_file: Arc::new(config.state_file),
+            device: Arc::new(AsyncMutex::new(device)),
+        };
+        let listener = TcpListener::bind(config.bind).await?;
+        let address = listener.local_addr()?;
+        let app = Router::new()
+            .route("/v1/health", get(coordinator_health))
+            .route("/v1/enroll", post(coordinator_enroll))
+            .route("/v1/session", post(coordinator_issue_session))
+            .layer(DefaultBodyLimit::max(4096))
+            .with_state(state);
+        info!(%address, "NoLag single-device coordinator ready on loopback; expose only through HTTPS");
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(listener, app).await {
+                warn!(%error, "NoLag coordinator stopped");
             }
         });
         Ok(())
@@ -828,7 +1100,8 @@ mod end_to_end_tests {
             max_flows_per_session: 16,
             flow_idle_timeout: Duration::from_secs(2),
             session_idle_timeout: Duration::from_secs(10),
-                admin: None,
+            admin: None,
+            coordinator: None,
     };
         let policy = RelayPolicy::allow_loopback_for_test(game_address.port());
         let relay = RelayServer::bind(

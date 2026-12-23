@@ -1,8 +1,11 @@
 use clap::Parser;
+use ed25519_dalek::SigningKey;
 use nolag_relay::{RelayAdminConfig, RelayConfig, RelayPolicy};
+use nolag_relay::server::RelayCoordinatorConfig;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -35,6 +38,22 @@ struct Args {
     /// Pinned Ed25519 coordinator public key in 64-character hex.
     #[arg(long, env = "NOLAG_COORDINATOR_PUBLIC_KEY")]
     coordinator_public_key: Option<String>,
+
+    /// Loopback HTTP listener; expose through HTTPS only.
+    #[arg(long, env = "NOLAG_COORDINATOR_BIND")]
+    coordinator_bind: Option<SocketAddr>,
+
+    #[arg(long, env = "NOLAG_COORDINATOR_RELAY_ADDRESS")]
+    coordinator_relay_address: Option<SocketAddr>,
+
+    #[arg(long, env = "NOLAG_COORDINATOR_PAIRING_CODE")]
+    coordinator_pairing_code: Option<String>,
+
+    #[arg(long, env = "NOLAG_COORDINATOR_SIGNING_KEY_FILE")]
+    coordinator_signing_key_file: Option<PathBuf>,
+
+    #[arg(long, env = "NOLAG_COORDINATOR_STATE_FILE")]
+    coordinator_state_file: Option<PathBuf>,
 
     #[arg(long, env = "NOLAG_RELAY_MAX_FLOWS", default_value_t = 4096)]
     max_flows_per_session: usize,
@@ -87,6 +106,63 @@ fn build_admin_config(args: &mut Args) -> anyhow::Result<Option<RelayAdminConfig
     }
 }
 
+fn build_coordinator_config(
+    args: &mut Args,
+    admin: &Option<RelayAdminConfig>,
+) -> anyhow::Result<Option<RelayCoordinatorConfig>> {
+    let supplied = [
+        args.coordinator_bind.is_some(),
+        args.coordinator_relay_address.is_some(),
+        args.coordinator_pairing_code.is_some(),
+        args.coordinator_signing_key_file.is_some(),
+        args.coordinator_state_file.is_some(),
+    ];
+    if supplied.iter().all(|present| !present) {
+        return Ok(None);
+    }
+    anyhow::ensure!(supplied.iter().all(|present| *present),
+        "coordinator requires NOLAG_COORDINATOR_BIND, NOLAG_COORDINATOR_RELAY_ADDRESS, NOLAG_COORDINATOR_PAIRING_CODE, NOLAG_COORDINATOR_SIGNING_KEY_FILE, and NOLAG_COORDINATOR_STATE_FILE");
+    let bind = args.coordinator_bind.expect("presence validated");
+    anyhow::ensure!(bind.ip().is_loopback(),
+        "NOLAG_COORDINATOR_BIND must be loopback-only; use the HTTPS reverse proxy for public access");
+    let admin = admin.as_ref().ok_or_else(|| anyhow::anyhow!(
+        "coordinator requires NOLAG_RELAY_ADMIN_BIND, NOLAG_RELAY_ADMIN_TOKEN and NOLAG_COORDINATOR_PUBLIC_KEY"
+    ))?;
+    let relay_address = args.coordinator_relay_address.expect("presence validated");
+    anyhow::ensure!(relay_address.port() != 0 && !relay_address.ip().is_unspecified()
+        && !relay_address.ip().is_private() && !relay_address.ip().is_loopback()
+        && !relay_address.ip().is_multicast() && !relay_address.ip().is_link_local(),
+        "NOLAG_COORDINATOR_RELAY_ADDRESS must be a public relay IP:port");
+    let pairing_code = zeroize::Zeroizing::new(
+        args.coordinator_pairing_code.take().expect("presence validated")
+    );
+    anyhow::ensure!(pairing_code.len() >= 32 && pairing_code.len() <= 128,
+        "NOLAG_COORDINATOR_PAIRING_CODE must contain 32-128 random characters");
+    let key_path = args.coordinator_signing_key_file.as_ref().expect("presence validated");
+    anyhow::ensure!(key_path.is_absolute(), "coordinator signing key path must be absolute");
+    let encoded = zeroize::Zeroizing::new(
+        std::fs::read_to_string(key_path).with_context(|| format!("could not read coordinator signing key {}", key_path.display()))?
+    );
+    let encoded = encoded.trim();
+    anyhow::ensure!(encoded.len() == 64 && encoded.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "coordinator signing key file must contain exactly 64 hexadecimal characters");
+    let bytes = zeroize::Zeroizing::new(hex::decode(encoded)?);
+    let seed: [u8; 32] = bytes.as_slice().try_into()
+        .map_err(|_| anyhow::anyhow!("coordinator signing key must be 32 bytes"))?;
+    let signing_key = Arc::new(SigningKey::from_bytes(&seed));
+    anyhow::ensure!(signing_key.verifying_key().to_bytes() == admin.coordinator_public_key,
+        "coordinator signing key does not match NOLAG_COORDINATOR_PUBLIC_KEY");
+    let state_file = args.coordinator_state_file.take().expect("presence validated");
+    anyhow::ensure!(state_file.is_absolute(), "coordinator state file path must be absolute");
+    Ok(Some(RelayCoordinatorConfig {
+        bind,
+        relay_address,
+        pairing_code,
+        signing_key,
+        state_file,
+    }))
+}
+
 fn validate_health_bind(bind: SocketAddr) -> anyhow::Result<()> {
     anyhow::ensure!(
         bind.ip().is_loopback(),
@@ -104,6 +180,7 @@ async fn main() -> anyhow::Result<()> {
     let mut args = Args::parse();
     validate_health_bind(args.health_bind)?;
     let admin = build_admin_config(&mut args)?;
+    let coordinator = build_coordinator_config(&mut args, &admin)?;
     // Move the bootstrap secret map into a zeroizing buffer before decoding it.
     let raw_secrets = Zeroizing::new(args.session_secrets_json.take().unwrap_or_default());
     anyhow::ensure!(args.max_flows_per_session > 0, "max flows must be greater than zero");
@@ -125,6 +202,7 @@ async fn main() -> anyhow::Result<()> {
         flow_idle_timeout: Duration::from_secs(args.flow_idle_timeout_secs),
         session_idle_timeout: Duration::from_secs(args.session_idle_timeout_secs),
         admin,
+        coordinator,
     };
     let server = nolag_relay::server::RelayServer::bind(args.bind, policy, secrets, config).await?;
     server.run().await

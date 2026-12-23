@@ -10,16 +10,39 @@ $target = 'x86_64-pc-windows-msvc'
 $tauriRoot = Join-Path $repoRoot 'apps\desktop\src-tauri'
 $resourceRoot = Join-Path $tauriRoot 'windows\package-resources'
 $upgradeScript = Join-Path $tauriRoot 'windows\Prepare-NoLagUpgrade.ps1'
+$removeScript = Join-Path $tauriRoot 'windows\Remove-NoLagService.ps1'
 $hookScript = Join-Path $tauriRoot 'windows\installer-hooks.nsh'
 
-if (-not (Test-Path -LiteralPath $upgradeScript -PathType Leaf)) {
-    throw "The safe installer upgrade preflight is missing: $upgradeScript"
+foreach ($scriptPath in @($upgradeScript, $removeScript)) {
+    if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
+        throw "A required NoLag installer recovery script is missing: $scriptPath"
+    }
+    $parseTokens = $null
+    $parseErrors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$parseTokens, [ref]$parseErrors) | Out-Null
+    if ($parseErrors.Count -gt 0) {
+        throw ("PowerShell syntax validation failed for $scriptPath : " + (($parseErrors | ForEach-Object Message) -join '; '))
+    }
 }
-$parseTokens = $null
-$parseErrors = $null
-[System.Management.Automation.Language.Parser]::ParseFile($upgradeScript, [ref]$parseTokens, [ref]$parseErrors) | Out-Null
-if ($parseErrors.Count -gt 0) {
-    throw ("Prepare-NoLagUpgrade.ps1 syntax validation failed: " + (($parseErrors | ForEach-Object Message) -join '; '))
+$upgradeText = Get-Content -LiteralPath $upgradeScript -Raw
+foreach ($requiredUpgradeText in @(
+    "start=' 'disabled'",
+    'Restart Windows once',
+    'nolag-service.exe'
+)) {
+    if (-not $upgradeText.Contains($requiredUpgradeText)) {
+        throw "The NoLag upgrade recovery script is missing required behavior: $requiredUpgradeText"
+    }
+}
+$removeText = Get-Content -LiteralPath $removeScript -Raw
+foreach ($requiredRemoveText in @(
+    "start=' 'disabled'",
+    '1072',
+    'marked for deletion'
+)) {
+    if (-not $removeText.Contains($requiredRemoveText)) {
+        throw "The NoLag uninstaller recovery script is missing required behavior: $requiredRemoveText"
+    }
 }
 $hookText = Get-Content -LiteralPath $hookScript -Raw
 foreach ($requiredHookText in @(
@@ -27,13 +50,15 @@ foreach ($requiredHookText in @(
     'Prepare-NoLagUpgrade.ps1',
     'keep-WinDivert.dll',
     'keep-WinDivert64.sys',
+    'NSIS_HOOK_PREUNINSTALL',
+    'Remove-NoLagService.ps1',
     'NoLag could not safely prepare'
 )) {
     if (-not $hookText.Contains($requiredHookText)) {
-        throw "The NSIS upgrade hook is missing required safety behavior: $requiredHookText"
+        throw "The NSIS install/uninstall hook is missing required safety behavior: $requiredHookText"
     }
 }
-Write-Host 'Installer upgrade preflight and locked-driver safeguards passed static validation.'
+Write-Host 'Installer upgrade and uninstall recovery safeguards passed static validation.'
 
 $preflightTestRoot = Join-Path $env:RUNNER_TEMP ("nolag-upgrade-preflight-" + [guid]::NewGuid().ToString('N'))
 $preflightMarkers = Join-Path $env:RUNNER_TEMP ("nolag-upgrade-markers-" + [guid]::NewGuid().ToString('N'))

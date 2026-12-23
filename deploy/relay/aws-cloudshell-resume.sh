@@ -12,7 +12,7 @@ IMAGE_DIGEST="sha256:8ff36b7f8b2a8dd0ca76dd8e1133b9cf74024f1d373b780d603f1a0cd74
 ECR_REPOSITORY="nolag-relay"
 ECR_REGISTRY="$ACCOUNT_ID_EXPECTED.dkr.ecr.$REGION.amazonaws.com"
 ECR_IMAGE_REPOSITORY="$ECR_REGISTRY/$ECR_REPOSITORY"
-COMPOSE_FIX_COMMIT="4b3a83e32d1ac0f3975428e66fc7de9e64f76709"
+COMPOSE_FIX_COMMIT="33771ed8e912e0f71bda6ebdeb7eefe27ac7189c"
 STATE_DIR="$HOME/.nolag-cloudshell"
 
 fail() { printf 'NoLag resume: %s\n' "$*" >&2; exit 1; }
@@ -76,7 +76,7 @@ trap 'rm -f "$REMOTE_FILE" "$PARAM_FILE"' EXIT
 cat >"$REMOTE_FILE" <<'REMOTE_EOF'
 #!/usr/bin/env bash
 set -Eeuo pipefail
-FIX_COMMIT="4b3a83e32d1ac0f3975428e66fc7de9e64f76709"
+FIX_COMMIT="33771ed8e912e0f71bda6ebdeb7eefe27ac7189c"
 IMAGE_SHA="2ce31276333ce5d355fea1760c2d18c499dcf298"
 REGION="eu-north-1"
 ACCOUNT_ID="464948468464"

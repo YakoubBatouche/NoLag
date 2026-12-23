@@ -919,6 +919,7 @@ mod admin_api_tests {
                 issued_at_unix: now.saturating_sub(1),
                 expires_at_unix: now + 600,
                 max_paths: 3,
+                allowed_udp_destinations: Vec::new(),
             },
             psk,
             &signing_key,
@@ -987,7 +988,6 @@ mod admin_api_tests {
             metrics: Arc::new(RelayMetrics::default()),
             bearer_token: Arc::new(Zeroizing::new("a-test-admin-token-that-is-at-least-32-bytes-long".to_owned())),
             coordinator_public_key: [0x39; 32],
-            session_destinations,
         };
         let mut headers = HeaderMap::new();
         headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer incorrect-token-of-long-enough-size"));

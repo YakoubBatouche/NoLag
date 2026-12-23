@@ -57,6 +57,7 @@ impl Fixture {
                 issued_at_unix: issued,
                 expires_at_unix: issued + 120,
                 max_paths: 1,
+                allowed_udp_destinations: Vec::new(),
             }, fresh_key(), &signer, issued).unwrap()
         });
         verify_league_loopback_pair(&pair, &pin, now()).unwrap();
@@ -67,6 +68,7 @@ impl Fixture {
             let state = AdminState {
                 handshake: server.handshake.clone(),
                 sessions: server.sessions.clone(),
+                session_destinations: server.session_destinations.clone(),
                 metrics: server.metrics.clone(),
                 bearer_token: Arc::new(Zeroizing::new(token)),
                 coordinator_public_key: pin,

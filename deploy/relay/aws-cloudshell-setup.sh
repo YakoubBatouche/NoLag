@@ -443,7 +443,10 @@ if systemctl cat nolag-relay.service >/dev/null 2>&1; then
 fi
 
 BOOTSTRAP_LOG="/var/log/nolag-cloudshell-bootstrap.log"
-dnf install -y docker curl git jq openssl >"$BOOTSTRAP_LOG" 2>&1 || { tail -n 60 "$BOOTSTRAP_LOG"; exit 1; }
+# Amazon Linux 2023 ships curl-minimal, which provides the curl CLI. Installing the full curl
+# package alongside curl-minimal causes a DNF package conflict, so preserve the existing provider.
+dnf install -y docker git jq openssl >"$BOOTSTRAP_LOG" 2>&1 || { tail -n 60 "$BOOTSTRAP_LOG"; exit 1; }
+command -v curl >/dev/null 2>&1 || { echo "curl command is unavailable after package installation."; exit 1; }
 systemctl enable --now docker
 install -d -m 0755 /usr/local/lib/docker/cli-plugins
 curl -fsSL "https://github.com/docker/compose/releases/download/$COMPOSE_VERSION/docker-compose-linux-x86_64" \

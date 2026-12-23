@@ -32,8 +32,12 @@ if ($null -ne $service) {
     $serviceImage = [string]$service.PathName
     if ($serviceImage -match '^\s*"([^"]+)"') {
         $serviceImageExe = [System.IO.Path]::GetFullPath($Matches[1])
+    } elseif ($serviceImage -match '^\s*(.+?\.exe)(?:\s|$)') {
+        # Older installations may have stored an unquoted Program Files path.
+        # Capture through the executable suffix rather than splitting at spaces.
+        $serviceImageExe = [System.IO.Path]::GetFullPath($Matches[1].Trim())
     } else {
-        $serviceImageExe = [System.IO.Path]::GetFullPath(($serviceImage.Trim() -split '\s+', 2)[0])
+        throw "The existing $serviceName service has an unrecognised image path. Refusing to change an unrelated service."
     }
     if ([System.IO.Path]::GetFileName($serviceImageExe) -ine 'nolag-service.exe') {
         throw "The existing $serviceName service does not point to nolag-service.exe. Refusing to change an unrelated service."

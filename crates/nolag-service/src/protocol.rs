@@ -25,6 +25,12 @@ pub enum IpcCommand {
     StartPrivateTrial {},
     StartLeagueTrial {},
     StopPrivateTrial {},
+    PairDevice {
+        #[serde(rename = "coordinatorUrl")]
+        coordinator_url: String,
+        #[serde(rename = "pairingCode")]
+        pairing_code: String,
+    },
     Connect {
         #[serde(rename = "gameId")]
         game_id: String,
@@ -95,6 +101,8 @@ pub struct ServiceStatus {
     pub flow_observer_active: bool,
     pub flow_observer_message: String,
     #[serde(default)]
+    pub coordinator_paired: bool,
+    #[serde(default)]
     pub observed_game_destinations: Vec<ObservedGameDestination>,
     pub active_game_id: Option<String>,
     pub active_region_id: Option<String>,
@@ -120,6 +128,7 @@ impl Default for ServiceStatus {
             traffic_redirected: false,
             flow_observer_active: false,
             flow_observer_message: "The FLOW observer is not running. Packet routing is disabled.".to_owned(),
+            coordinator_paired: false,
             observed_game_destinations: Vec::new(),
             active_game_id: None,
             active_region_id: None,
@@ -229,6 +238,8 @@ pub fn handle_request(line: &[u8]) -> IpcResponse {
         IpcCommand::Ping | IpcCommand::GetStatus => IpcResponse::success(request_id, status),
         IpcCommand::StartPrivateTrial {} | IpcCommand::StartLeagueTrial {} | IpcCommand::StopPrivateTrial {} =>
             IpcResponse::failure(request_id, status, "trial_unavailable", "No verified private trial is available."),
+        IpcCommand::PairDevice { .. } =>
+            IpcResponse::failure(request_id, status, "pairing_unavailable", "Device pairing is only available in the installed Windows service."),
         IpcCommand::Disconnect => {
             let mut status = status;
             status.message = "No capture session is active. Windows networking is unchanged.".to_owned();

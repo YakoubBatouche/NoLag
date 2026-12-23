@@ -406,6 +406,7 @@ struct CoordinatorEnrollRequest {
 #[serde(rename_all = "camelCase")]
 struct CoordinatorEnrollResponse {
     device_token: String,
+    coordinator_public_key: String,
     paired_at_unix: u64,
 }
 
@@ -484,7 +485,11 @@ async fn coordinator_enroll(
     persist_coordinator_device(state.state_file.as_ref(), &record)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     *current = Some(record);
-    Ok(Json(CoordinatorEnrollResponse { device_token, paired_at_unix }))
+    Ok(Json(CoordinatorEnrollResponse {
+        device_token,
+        coordinator_public_key: hex::encode(state.signing_key.verifying_key().to_bytes()),
+        paired_at_unix,
+    }))
 }
 
 fn coordinator_token_matches(record: &CoordinatorDeviceState, token: &str) -> bool {
@@ -549,7 +554,9 @@ async fn coordinator_issue_session(
     }
 
     if request.game_id != "league-of-legends"
-        || !matches!(request.region_id.as_str(), "eu-west" | "eu-nordic-east" | "turkey")
+        || !matches!(request.region_id.as_str(),
+            "frankfurt" | "stockholm" | "paris" | "london" | "madrid" | "istanbul"
+            | "euw" | "eune" | "turkey" | "eu-west" | "eu-nordic-east")
         || request.destinations.is_empty()
         || request.destinations.len() > nolag_crypto::provision::MAX_SESSION_UDP_DESTINATIONS
     {

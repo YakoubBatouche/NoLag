@@ -5,6 +5,8 @@ use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr::null_mut;
 use std::time::Duration;
+use std::net::{IpAddr, SocketAddr};
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{PipeMode, NamedPipeServer, ServerOptions};
 use tokio::sync::mpsc;
@@ -21,9 +23,10 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-use winreg::enums::HKEY_LOCAL_MACHINE;
+use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
 use winreg::RegKey;
 use nolag_crypto::provision::SignedSessionProvision;
+use zeroize::{Zeroize, Zeroizing};
 use nolag_proto::RouteMode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,6 +35,8 @@ const SERVICE_NAME: &str = "NoLagNetworkService";
 const PIPE_NAME: &str = r"\\.\pipe\NoLag.Control.v1";
 const REGISTRY_KEY: &str = r"SOFTWARE\NoLag";
 const INSTALLER_SID_VALUE: &str = "InstallerUserSid";
+const COORDINATOR_URL_VALUE: &str = "CoordinatorUrl";
+const COORDINATOR_DEVICE_TOKEN_VALUE: &str = "CoordinatorDeviceToken";
 const MAX_CONNECTIONS: usize = 32;
 const MAX_PIPE_INSTANCES: usize = MAX_CONNECTIONS + 1;
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -113,6 +118,7 @@ impl ServiceRuntime {
         };
 
         let trial_state=self.trial.status();
+        let coordinator_paired = coordinator_settings().is_ok();
         let game_test=crate::wireguard_trial::windows::host::provision::league_build();
         let verified=game_test && trial_state==crate::wireguard_trial::Status::Verified;
         let message=if game_test && self.trial.busy() {
@@ -135,11 +141,30 @@ impl ServiceRuntime {
             local_samples: None,
             flow_observer_active,
             flow_observer_message,
+            coordinator_paired,
             observed_game_destinations,
             active_game_id: if verified {Some(crate::RELEASE_GAME.into())} else {game_id},
             active_region_id: if verified {Some("Stockholm".into())} else {region_id},
             message,
         }
+    }
+
+    async fn pair_device(&self, coordinator_url: &str, pairing_code: &str) -> Result<(), String> {
+        let _guard = self.connect_lock.try_lock()
+            .map_err(|_| "A connection operation is in progress.".to_owned())?;
+        if self.trial.busy() || self.active_connection.lock().await.is_some() {
+            return Err("Disconnect the active route before pairing this device.".to_owned());
+        }
+        enroll_coordinator_device(coordinator_url, pairing_code).await
+    }
+
+    async fn issue_fresh_session(
+        &self,
+        observer: &crate::windivert_observer::WinDivertFlowObserver,
+        game_id: &str,
+        region_id: &str,
+    ) -> Result<(SignedSessionProvision, [u8; 32]), String> {
+        request_fresh_session(observer, game_id, region_id).await
     }
 
     async fn compare_local(&self, game: &str, region: &str)
@@ -171,10 +196,8 @@ impl ServiceRuntime {
         if self.trial.busy() || self.active_connection.lock().await.is_some() {
             return Err("Disconnect before testing the relay.".to_owned());
         }
-        let (signed, public_key) = load_signed_session_provision()?;
-        if signed.claims.game_id != game || signed.claims.region_id != region {
-            return Err("Select the game and region from your signed relay session.".to_owned());
-        }
+        let observer = self.observer.as_ref().ok_or("The WinDivert FLOW observer is unavailable.")?;
+        let (signed, public_key) = self.issue_fresh_session(observer, game, region).await?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH)
             .map_err(|_| "Invalid system clock.")?.as_secs();
         let bind = if signed.claims.relay_addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
@@ -259,7 +282,11 @@ impl ServiceRuntime {
             ));
         }
 
-        let (signed, public_key) = load_signed_session_provision().map_err(|message| (
+        observer.select_game(game_id).map_err(|error| (
+            "game_unavailable".to_owned(),
+            format!("League is not currently detected by the FLOW observer: {error}"),
+        ))?;
+        let (signed, public_key) = self.issue_fresh_session(observer, game_id, region_id).await.map_err(|message| (
             "provisioning_unavailable".to_owned(),
             message,
         ))?;
@@ -394,6 +421,212 @@ fn coordinator() -> Result<(RegKey, [u8; 32]), String> {
     Ok((key, public_key))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CoordinatorEnrollmentRequest<'a> {
+    pairing_code: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CoordinatorEnrollmentResponse {
+    device_token: String,
+    coordinator_public_key: String,
+    paired_at_unix: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CoordinatorSessionRequest<'a> {
+    game_id: &'a str,
+    region_id: &'a str,
+    destinations: Vec<SocketAddr>,
+}
+
+fn parse_https_coordinator_url(raw: &str) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse(raw.trim())
+        .map_err(|_| "Enter a valid HTTPS coordinator URL.".to_owned())?;
+    if url.scheme() != "https" || url.host_str().is_none()
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some()
+        || (url.path() != "/" && !url.path().is_empty())
+    {
+        return Err("The coordinator must be a plain HTTPS origin, without credentials, path, query or fragment.".to_owned());
+    }
+    url.set_path("");
+    Ok(url)
+}
+
+fn coordinator_api_url(base: &reqwest::Url, path: &str) -> reqwest::Url {
+    let mut url = base.clone();
+    url.set_path(path);
+    url.set_query(None);
+    url.set_fragment(None);
+    url
+}
+
+fn decode_public_key_hex(value: &str) -> Result<[u8; 32], String> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("The coordinator returned an invalid signing public key.".to_owned());
+    }
+    let bytes = hex::decode(value)
+        .map_err(|_| "The coordinator signing public key is not valid hexadecimal.".to_owned())?;
+    bytes.as_slice().try_into()
+        .map_err(|_| "The coordinator signing public key must be 32 bytes.".to_owned())
+}
+
+async fn enroll_coordinator_device(coordinator_url: &str, pairing_code: &str) -> Result<(), String> {
+    if !(32..=128).contains(&pairing_code.len()) {
+        return Err("The one-time pairing code must contain 32–128 characters.".to_owned());
+    }
+    let base = parse_https_coordinator_url(coordinator_url)?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Could not initialise secure HTTPS for device pairing.".to_owned())?;
+    let response = client.post(coordinator_api_url(&base, "/v1/enroll"))
+        .json(&CoordinatorEnrollmentRequest { pairing_code })
+        .send().await
+        .map_err(|_| "Could not reach the HTTPS coordinator. Check the URL and server certificate.".to_owned())?;
+    if !response.status().is_success() {
+        return Err(format!("Device pairing was rejected by the coordinator (HTTP {}).", response.status().as_u16()));
+    }
+    let mut enrolled: CoordinatorEnrollmentResponse = response.json().await
+        .map_err(|_| "The coordinator returned an invalid pairing response.".to_owned())?;
+    let mut token = Zeroizing::new(std::mem::take(&mut enrolled.device_token));
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        token.zeroize();
+        return Err("The coordinator returned an invalid device token.".to_owned());
+    }
+    let public_key = decode_public_key_hex(&enrolled.coordinator_public_key)?;
+    let base_string = base.as_str().to_owned();
+    let public_key_string = hex::encode(public_key);
+    let mut token_registry_value = Zeroizing::new(token.as_str().to_owned());
+    let root = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let key = root.open_subkey_with_flags(REGISTRY_KEY, KEY_READ | KEY_WRITE)
+        .map_err(|_| "The protected HKLM\\SOFTWARE\\NoLag registry key is unavailable.".to_owned())?;
+    key.set_value(COORDINATOR_URL_VALUE, &base_string)
+        .map_err(|_| "Could not store the coordinator URL in the protected machine registry.".to_owned())?;
+    key.set_value("CoordinatorPublicKey", &public_key_string)
+        .map_err(|_| "Could not store the coordinator verification key.".to_owned())?;
+    key.set_value(COORDINATOR_DEVICE_TOKEN_VALUE, &*token_registry_value)
+        .map_err(|_| "Could not store the device token in the protected machine registry.".to_owned())?;
+    key.flush().map_err(|_| "Could not flush the protected pairing settings.".to_owned())?;
+    token.zeroize();
+    token_registry_value.zeroize();
+    let _ = enrolled.paired_at_unix;
+    Ok(())
+}
+
+fn coordinator_settings() -> Result<(reqwest::Url, Zeroizing<String>, [u8; 32]), String> {
+    let (key, public_key) = coordinator()?;
+    let url: String = key.get_value(COORDINATOR_URL_VALUE)
+        .map_err(|_| "This device is not paired. Open Account and pair it with your private HTTPS coordinator.".to_owned())?;
+    let token: String = key.get_value(COORDINATOR_DEVICE_TOKEN_VALUE)
+        .map_err(|_| "The private coordinator device token is missing. Pair this device again.".to_owned())?;
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("The stored private coordinator device token is invalid. Pair this device again.".to_owned());
+    }
+    Ok((parse_https_coordinator_url(&url)?, Zeroizing::new(token), public_key))
+}
+
+fn is_public_unicast_destination(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let octets = ip.octets();
+            let shared = octets[0] == 100 && (64..=127).contains(&octets[1]);
+            let documentation = (octets[0] == 192 && octets[1] == 0 && octets[2] == 2)
+                || (octets[0] == 198 && octets[1] == 51 && octets[2] == 100)
+                || (octets[0] == 203 && octets[1] == 0 && octets[2] == 113);
+            let benchmarking = octets[0] == 198 && (18..=19).contains(&octets[1]);
+            !ip.is_private() && !ip.is_loopback() && !ip.is_link_local()
+                && !ip.is_broadcast() && !ip.is_multicast() && !ip.is_unspecified()
+                && !shared && !documentation && !benchmarking
+                && !(octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+                && !(octets[0] == 192 && octets[1] == 88 && octets[2] == 99)
+                && octets[0] != 0 && octets[0] < 224 && octets[0] != 255
+        }
+        IpAddr::V6(ip) => {
+            let segments = ip.segments();
+            (segments[0] & 0xe000) == 0x2000
+                && !(segments[0] == 0x2001 && segments[1] == 0x0db8)
+                && !ip.is_loopback() && !ip.is_multicast() && !ip.is_unspecified()
+                && ip.to_ipv4_mapped().is_none()
+        }
+    }
+}
+
+async fn request_fresh_session(
+    observer: &crate::windivert_observer::WinDivertFlowObserver,
+    game_id: &str,
+    region_id: &str,
+) -> Result<(SignedSessionProvision, [u8; 32]), String> {
+    if game_id != crate::RELEASE_GAME {
+        return Err("This NoLag build issues sessions for League of Legends only.".to_owned());
+    }
+    let (base, device_token, public_key) = coordinator_settings()?;
+    let registry = observer.packet_flow_registry();
+    let destinations = {
+        let tracker = registry.lock()
+            .map_err(|_| "The League UDP flow registry is unavailable.".to_owned())?;
+        tracker.observed_game_destinations().into_iter()
+            .filter(|entry| entry.game_id == game_id && entry.port != 0)
+            .filter_map(|entry| {
+                let ip = entry.address.parse::<IpAddr>().ok()?;
+                is_public_unicast_destination(ip).then_some(SocketAddr::new(ip, entry.port))
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    if destinations.is_empty() {
+        return Err("No public League game-server UDP endpoint has been observed yet. Start the Practice Tool, enter the match and retry Connect.".to_owned());
+    }
+    let destination_list = destinations.iter().copied().take(16).collect::<Vec<_>>();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Could not initialise the secure coordinator connection.".to_owned())?;
+    let response = client.post(coordinator_api_url(&base, "/v1/session"))
+        .bearer_auth(device_token.as_str())
+        .json(&CoordinatorSessionRequest {
+            game_id,
+            region_id,
+            destinations: destination_list.clone(),
+        })
+        .send().await
+        .map_err(|_| "The HTTPS coordinator could not issue a League session. Check your internet connection and pairing.".to_owned())?;
+    if !response.status().is_success() {
+        return Err(format!("The coordinator refused a fresh League session (HTTP {}).", response.status().as_u16()));
+    }
+    if response.content_length().is_some_and(|size| size > MAX_IPC_LINE_BYTES as u64) {
+        return Err("The signed League session response exceeded the supported size limit.".to_owned());
+    }
+    let signed: SignedSessionProvision = response.json().await
+        .map_err(|_| "The coordinator returned an invalid signed session.".to_owned())?;
+    let now = unix_now().ok_or_else(|| "The Windows system clock is invalid.".to_owned())?;
+    signed.verify_with_public_key_bytes(&public_key, now)
+        .map_err(|_| "The coordinator session signature or expiry check failed.".to_owned())?;
+    let expected = destination_list.into_iter().collect::<std::collections::BTreeSet<_>>();
+    let granted = signed.claims.allowed_udp_destinations.iter().copied().collect::<std::collections::BTreeSet<_>>();
+    if signed.claims.version != nolag_crypto::provision::SESSION_PROVISION_VERSION_V2
+        || signed.claims.game_id != game_id || signed.claims.region_id != region_id
+        || !is_public_unicast_destination(signed.claims.relay_addr.ip())
+        || signed.claims.relay_addr.port() == 0 || granted != expected
+    {
+        return Err("The signed coordinator session does not match the observed League UDP endpoints.".to_owned());
+    }
+    let json = Zeroizing::new(serde_json::to_string(&signed)
+        .map_err(|_| "Could not securely encode the signed League session.".to_owned())?);
+    let root = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let key = root.open_subkey_with_flags(REGISTRY_KEY, KEY_READ | KEY_WRITE)
+        .map_err(|_| "The protected NoLag machine registry is unavailable.".to_owned())?;
+    key.set_value(PRIMARY, &*json)
+        .map_err(|_| "Could not store the short-lived League session securely.".to_owned())?;
+    key.flush().map_err(|_| "Could not flush the signed League session to the protected registry.".to_owned())?;
+    Ok((signed, public_key))
+}
+
 fn registry_material(name: &str) -> Result<(zeroize::Zeroizing<String>, [u8; 32]), String> {
     let (key, public_key) = coordinator()?;
     let provision_json: String = key.get_value(name).map_err(|_| {
@@ -507,6 +740,17 @@ async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime, owner: &A
     }
 
     match request.command {
+        IpcCommand::PairDevice { coordinator_url, mut pairing_code } => {
+            let result = runtime.pair_device(&coordinator_url, &pairing_code).await;
+            pairing_code.zeroize();
+            match result {
+                Ok(()) => runtime_response(request_id, true, runtime.status().await, None),
+                Err(message) => runtime_response(request_id, false, runtime.status().await, Some(IpcError {
+                    code: "pairing_failed".to_owned(),
+                    message,
+                })),
+            }
+        }
         IpcCommand::Ping | IpcCommand::GetStatus => {
             runtime_response(request_id, true, status, None)
         }

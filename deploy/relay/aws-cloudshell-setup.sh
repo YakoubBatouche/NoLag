@@ -225,7 +225,7 @@ This stage can add only:
   TCP 443   HTTPS coordinator API
   UDP 4434  authenticated NoLag relay
 All three are opened to 0.0.0.0/0. No SSH, admin (8090), health (8088) or coordinator HTTP (8091) rule is changed.
-INFO
+PORTS
     printf 'The selected immutable image is: %s:sha-%s\n' "$IMAGE_NAME" "$IMAGE_SHA"
     read -r -p 'Type OPEN NOLAG TEST PORTS to continue: ' approval
     [[ "$approval" == "OPEN NOLAG TEST PORTS" ]] || fail "security-group changes cancelled"

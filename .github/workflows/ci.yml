@@ -128,9 +128,11 @@ jobs:
         run: docker buildx build --platform linux/arm64 --file deploy/relay/Dockerfile --tag nolag-relay:arm64-ci --load .
       - name: Validate Compose configuration and deployment scripts
         env:
-          NOLAG_RELAY_ENV_FILE: .env.example
-          NOLAG_RELAY_IMAGE_TAG: ci
+          NOLAG_RELAY_ENV_FILE: deploy/relay/.env.example
+          NOLAG_RELAY_IMAGE_TAG: sha-0000000000000000000000000000000000000000
+          NOLAG_COORDINATOR_DOMAIN: test.invalid
         run: |
           bash -n deploy/relay/deploy.sh
           bash -n deploy/oci/bootstrap.sh
-          docker compose --file deploy/relay/compose.yaml config --quiet
+          docker compose --env-file deploy/relay/.env.example --file deploy/relay/compose.yaml config --quiet
+          docker run --rm --network none --user 1000:1000 --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m --env NOLAG_COORDINATOR_DOMAIN=test.invalid --volume "${{ github.workspace }}/deploy/relay/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.9-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile

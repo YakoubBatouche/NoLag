@@ -554,9 +554,7 @@ async fn coordinator_issue_session(
     }
 
     if request.game_id != "league-of-legends"
-        || !matches!(request.region_id.as_str(),
-            "frankfurt" | "stockholm" | "paris" | "london" | "madrid" | "istanbul"
-            | "euw" | "eune" | "turkey" | "eu-west" | "eu-nordic-east")
+        || request.region_id != "stockholm"
         || request.destinations.is_empty()
         || request.destinations.len() > nolag_crypto::provision::MAX_SESSION_UDP_DESTINATIONS
     {

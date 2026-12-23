@@ -48,7 +48,8 @@ jobs:
           sbom: true
           tags: |
             ghcr.io/yakoubbatouche/nolag-relay:sha-${{ github.sha }}
-            ${{ startsWith(github.ref, 'refs/tags/') && format('ghcr.io/yakoubbatouche/nolag-relay:{0}', github.ref_name) || 'ghcr.io/yakoubbatouche/nolag-relay:main' }}
+            ${{ github.ref == 'refs/heads/main' && 'ghcr.io/yakoubbatouche/nolag-relay:main' || '' }}
+            ${{ startsWith(github.ref, 'refs/tags/') && format('ghcr.io/yakoubbatouche/nolag-relay:{0}', github.ref_name) || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

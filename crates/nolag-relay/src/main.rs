@@ -1,7 +1,7 @@
 use clap::Parser;
 use ed25519_dalek::SigningKey;
 use nolag_relay::{RelayAdminConfig, RelayConfig, RelayPolicy};
-use nolag_relay::server::RelayCoordinatorConfig;
+use nolag_relay::server::{coordinator_public_unicast, RelayCoordinatorConfig};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -129,10 +129,8 @@ fn build_coordinator_config(
         "coordinator requires NOLAG_RELAY_ADMIN_BIND, NOLAG_RELAY_ADMIN_TOKEN and NOLAG_COORDINATOR_PUBLIC_KEY"
     ))?;
     let relay_address = args.coordinator_relay_address.expect("presence validated");
-    anyhow::ensure!(relay_address.port() != 0 && !relay_address.ip().is_unspecified()
-        && !relay_address.ip().is_private() && !relay_address.ip().is_loopback()
-        && !relay_address.ip().is_multicast() && !relay_address.ip().is_link_local(),
-        "NOLAG_COORDINATOR_RELAY_ADDRESS must be a public relay IP:port");
+    anyhow::ensure!(relay_address.port() != 0 && coordinator_public_unicast(relay_address.ip()),
+        "NOLAG_COORDINATOR_RELAY_ADDRESS must be a public unicast relay IP:port");
     let pairing_code = zeroize::Zeroizing::new(
         args.coordinator_pairing_code.take().expect("presence validated")
     );

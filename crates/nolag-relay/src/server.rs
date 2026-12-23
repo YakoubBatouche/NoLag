@@ -496,6 +496,32 @@ fn coordinator_token_matches(record: &CoordinatorDeviceState, token: &str) -> bo
         && bool::from(supplied.as_bytes().ct_eq(record.token_sha256.as_bytes()))
 }
 
+pub fn coordinator_public_unicast(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let octets = ip.octets();
+            let shared = octets[0] == 100 && (64..=127).contains(&octets[1]);
+            let documentation = (octets[0] == 192 && octets[1] == 0 && octets[2] == 2)
+                || (octets[0] == 198 && octets[1] == 51 && octets[2] == 100)
+                || (octets[0] == 203 && octets[1] == 0 && octets[2] == 113);
+            let benchmarking = octets[0] == 198 && (18..=19).contains(&octets[1]);
+            !ip.is_private() && !ip.is_loopback() && !ip.is_link_local()
+                && !ip.is_broadcast() && !ip.is_multicast() && !ip.is_unspecified()
+                && !shared && !documentation && !benchmarking
+                && !(octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+                && !(octets[0] == 192 && octets[1] == 88 && octets[2] == 99)
+                && octets[0] != 0 && octets[0] < 224 && octets[0] != 255
+        }
+        IpAddr::V6(ip) => {
+            let segments = ip.segments();
+            (segments[0] & 0xe000) == 0x2000
+                && !(segments[0] == 0x2001 && segments[1] == 0x0db8)
+                && !ip.is_loopback() && !ip.is_multicast() && !ip.is_unspecified()
+                && ip.to_ipv4_mapped().is_none()
+        }
+    }
+}
+
 async fn coordinator_issue_session(
     State(state): State<CoordinatorState>,
     headers: HeaderMap,
@@ -531,8 +557,7 @@ async fn coordinator_issue_session(
     }
     for (index, endpoint) in request.destinations.iter().enumerate() {
         let ip = endpoint.ip();
-        if endpoint.port() == 0 || ip.is_unspecified() || ip.is_private()
-            || ip.is_loopback() || ip.is_link_local() || ip.is_multicast()
+        if endpoint.port() == 0 || !coordinator_public_unicast(ip)
             || request.destinations[..index].contains(endpoint)
         {
             return Err(StatusCode::BAD_REQUEST);

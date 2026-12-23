@@ -5,7 +5,7 @@ $src=Get-Content (Join-Path $PSScriptRoot 'Install-NoLagPrivateTrial.ps1') -Raw
 $ast=[scriptblock]::Create($src).Ast
 $fn=$ast.Find({param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Register-TrialServices'},$true)
 if(!$fn -or !$src.Contains('sidtype $tunnel unrestricted') -or
-    $src -notmatch '(?s)Register-TrialServices\s+if\(\$LeaguePractice\)\{.*?failure \$service reset= 86400 actions= restart/2000/restart/5000/restart/15000.*?failureflag \$service 1.*?recovery\.ready.*?\}\s+try\s*\{\s*Start-Service -Name \$service -ErrorAction Stop\s*\}\s*catch\s*\{.*?SCM startup diagnostics \(disposable CI fixture\):.*?\$serviceLog = Join-Path \$root 'NoLag-service-startup\.log'.*?throw\s*\}' -or
+    $src -notmatch '(?s)Register-TrialServices\s+if\(\$LeaguePractice\)\{.*?failure \$service reset= 86400 actions= restart/2000/restart/5000/restart/15000.*?failureflag \$service 1.*?recovery\.ready.*?\}\s+try\s*\{\s*Start-Service -Name \$service -ErrorAction Stop\s*\}\s*catch\s*\{.*?SCM startup diagnostics \(disposable CI fixture\):.*?\$serviceLog = Join-Path \$root ''NoLag-service-startup\.log''.*?throw\s*\}' -or
     !$src.Contains('foreach($n in $created){Remove-Owned $n}') -or
     !$src.Contains('Application event')){throw 'Unexpected installer wiring'}
 . ([scriptblock]::Create($fn.Extent.Text))

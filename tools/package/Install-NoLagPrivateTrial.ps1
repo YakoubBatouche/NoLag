@@ -204,17 +204,17 @@ try {
         catch {
             Write-Host 'SCM startup diagnostics (disposable CI fixture):'
             try {
-                & "$env:SystemRoot\System32\sc.exe" queryex $service 2>&1 | ForEach-Object { Write-Host $_ }
-            }
-            catch { Write-Host ("sc.exe queryex failed: " + $_.Exception.Message) }
-            try {
                 $record = Get-CimInstance Win32_Service -Filter ("Name='" + $service + "'")
                 if ($record) {
+                    & "$env:SystemRoot\System32\sc.exe" queryex $service 2>&1 | ForEach-Object { Write-Host $_ }
                     Write-Host ("Service state={0}; Win32ExitCode={1}; ServiceSpecificExitCode={2}; ProcessId={3}; PathName={4}" -f
                         $record.State, $record.ExitCode, $record.ServiceSpecificExitCode, $record.ProcessId, $record.PathName)
                 }
+                else {
+                    Write-Host 'No Service Control Manager record found; skipping query.'
+                }
             }
-            catch { Write-Host ("WMI service query failed: " + $_.Exception.Message) }
+            catch { Write-Host ("SCM service query failed: " + $_.Exception.Message) }
             try {
                 $events = @(Get-WinEvent -FilterHashtable @{
                     LogName = 'System'

@@ -73,6 +73,8 @@ $body=$body.Replace('& "$env:SystemRoot\System32\sc.exe" failure $service reset=
 $body=$body.Replace('& "$env:SystemRoot\System32\sc.exe" failureflag $service 1 | Out-Null','$calls.Add("flag");$LASTEXITCODE=[int]($case -eq "flag-error")')
 $body=$body.Replace('[IO.File]::WriteAllText("$private\recovery.ready",$id)','$calls.Add("ready")')
 if($body -match 'sc\.exe.*(?:failure|failureflag)|WriteAllText'){throw 'Unmocked recovery write'}
+function Get-CimInstance { return $null }
+function Get-WinEvent { return @() }
 $LeaguePractice=$true
 $transaction=[scriptblock]::Create("try {"+$body)
 function Start-Service($Name){

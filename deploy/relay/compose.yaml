@@ -11,7 +11,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    tmpfs: [/tmp:rw,noexec,nosuid,nodev,size=16m]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
     env_file:
       - ${NOLAG_RELAY_ENV_FILE:-/etc/nolag/relay.env}
     environment:
@@ -42,7 +42,7 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: [no-new-privileges:true]
-    tmpfs: [/tmp:rw,noexec,nosuid,nodev,size=16m]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
     environment:
       NOLAG_COORDINATOR_DOMAIN: ${NOLAG_COORDINATOR_DOMAIN}
     volumes:

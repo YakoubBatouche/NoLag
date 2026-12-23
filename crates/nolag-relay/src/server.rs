@@ -501,6 +501,10 @@ fn coordinator_token_matches(record: &CoordinatorDeviceState, token: &str) -> bo
         && bool::from(supplied.as_bytes().ct_eq(record.token_sha256.as_bytes()))
 }
 
+fn coordinator_supports_region(region_id: &str) -> bool {
+    region_id.eq_ignore_ascii_case("stockholm")
+}
+
 pub fn coordinator_public_unicast(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
@@ -554,7 +558,7 @@ async fn coordinator_issue_session(
     }
 
     if request.game_id != "league-of-legends"
-        || !request.region_id.eq_ignore_ascii_case("stockholm")
+        || !coordinator_supports_region(&request.region_id)
         || request.destinations.is_empty()
         || request.destinations.len() > nolag_crypto::provision::MAX_SESSION_UDP_DESTINATIONS
     {
@@ -1352,10 +1356,11 @@ mod admin_api_tests {
 
     #[test]
     fn coordinator_accepts_stockholm_region_label_casing_only() {
-        assert!("Stockholm".eq_ignore_ascii_case("stockholm"));
-        assert!("stockholm".eq_ignore_ascii_case("stockholm"));
-        assert!(!"Paris".eq_ignore_ascii_case("stockholm"));
-        assert!(!"Frankfurt".eq_ignore_ascii_case("stockholm"));
+        assert!(coordinator_supports_region("Stockholm"));
+        assert!(coordinator_supports_region("stockholm"));
+        assert!(coordinator_supports_region("STOCKHOLM"));
+        assert!(!coordinator_supports_region("Paris"));
+        assert!(!coordinator_supports_region("Frankfurt"));
     }
 
     #[tokio::test]

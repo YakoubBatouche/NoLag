@@ -298,12 +298,15 @@ async fn admin_provision_session(
     let expires_at = provision.claims.expires_at_unix;
     let allowed_destinations = provision.claims.allowed_udp_destinations.clone();
     let psk = Zeroizing::new(*provision.psk());
-    // Publish grants before the provision becomes handshakable. Any race fails closed.
-    state.session_destinations.write().await.insert(session_id, allowed_destinations);
-    if state.handshake.insert_session(session_id, *psk, expires_at).is_err() {
-        state.session_destinations.write().await.remove(&session_id);
+    // Serialize grant and handshake registration. Reject collisions without disturbing
+    // the destination grant belonging to an already-valid session.
+    let mut grants = state.session_destinations.write().await;
+    if grants.contains_key(&session_id) {
         return Err(StatusCode::CONFLICT);
     }
+    state.handshake.insert_session(session_id, *psk, expires_at)
+        .map_err(|_| StatusCode::CONFLICT)?;
+    grants.insert(session_id, allowed_destinations);
 
     info!(session_id, expires_at, "accepted signed relay session provision");
     Ok(Json(AdminMutationResponse { session_id, updated: true }))
@@ -496,8 +499,8 @@ impl RelayServer {
                         .map(|last_seen| last_seen.elapsed() < idle_timeout)
                         .unwrap_or(false)
                 });
-                let active_ids = sessions.keys().copied().collect::<std::collections::HashSet<_>>();
-                session_destinations.write().await.retain(|id, _| active_ids.contains(id));
+                // Do not discard provisions that have not handshaken yet. Their
+                // destination grants stay valid until explicit revocation or expiry.
                 metrics.active_sessions.store(sessions.len(), Ordering::Relaxed);
             }
         });
@@ -977,6 +980,71 @@ mod admin_api_tests {
             handshake.accept(session_id, &hello).unwrap_err(),
             HandshakeError::UnknownSession
         );
+    }
+
+    #[tokio::test]
+    async fn signed_v2_provision_registers_exact_destinations_and_revocation_cleans_them() {
+        use ed25519_dalek::SigningKey;
+        use nolag_crypto::provision::{
+            SessionProvisionClaims, SignedSessionProvision, SESSION_PROVISION_VERSION_V2,
+        };
+
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let signing_key = SigningKey::from_bytes(&[0x48; 32]);
+        let session_id = 0x8877_6655_4433_2211;
+        let allowed = vec!["1.1.1.1:5000".parse::<SocketAddr>().unwrap()];
+        let provision = SignedSessionProvision::sign(
+            SessionProvisionClaims {
+                version: SESSION_PROVISION_VERSION_V2,
+                game_id: "league-of-legends".to_owned(),
+                region_id: "euw".to_owned(),
+                relay_addr: "198.51.100.8:4434".parse().unwrap(),
+                session_id,
+                issued_at_unix: now.saturating_sub(1),
+                expires_at_unix: now + 600,
+                max_paths: 1,
+                allowed_udp_destinations: allowed.clone(),
+            },
+            [0x77; 32],
+            &signing_key,
+            now,
+        ).unwrap();
+
+        let handshake = Arc::new(HandshakeServer::new(HashMap::new()));
+        let sessions = Arc::new(RwLock::new(HashMap::new()));
+        let session_destinations = Arc::new(RwLock::new(HashMap::new()));
+        let state = AdminState {
+            handshake: handshake.clone(),
+            sessions: sessions.clone(),
+            session_destinations: session_destinations.clone(),
+            metrics: Arc::new(RelayMetrics::default()),
+            bearer_token: Arc::new(Zeroizing::new(
+                "a-v2-test-admin-token-that-is-at-least-32-bytes-long".to_owned()
+            )),
+            coordinator_public_key: signing_key.verifying_key().to_bytes(),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer a-v2-test-admin-token-that-is-at-least-32-bytes-long"),
+        );
+
+        let provisioned = admin_provision_session(
+            State(state.clone()),
+            headers.clone(),
+            Bytes::from(serde_json::to_vec(&provision).unwrap()),
+        ).await.unwrap();
+        assert_eq!(provisioned.0.session_id, session_id);
+        assert_eq!(session_destinations.read().await.get(&session_id), Some(&allowed));
+
+        let revoke = admin_revoke_session(
+            State(state),
+            headers,
+            Json(RevokeSessionRequest { session_id }),
+        ).await.unwrap();
+        assert!(revoke.0.updated);
+        assert!(!session_destinations.read().await.contains_key(&session_id));
+        assert_eq!(handshake.remove_expired_session_ids(now).unwrap(), Vec::<u64>::new());
     }
 
     #[tokio::test]

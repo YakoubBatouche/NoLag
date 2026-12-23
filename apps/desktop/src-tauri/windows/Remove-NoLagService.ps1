@@ -14,7 +14,7 @@ if ($null -ne $existing) {
     $scOutput = & $scExe config $serviceName 'start=' 'disabled' 2>&1
     $scExitCode = $LASTEXITCODE
     $scOutput | ForEach-Object { Write-Host $_ }
-    if ($scExitCode -ne 0) {
+    if ($scExitCode -notin @(0, 1072)) {
         throw "Could not disable NoLag automatic startup (sc.exe exit code $scExitCode). NoLag files and configuration have been left in place."
     }
 

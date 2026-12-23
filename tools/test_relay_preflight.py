@@ -1,4 +1,4 @@
-"""Offline tests for the actual deployment preflight. Never call Docker or AWS."""
+"""Offline tests for relay deployment preflight. Never call Docker or AWS."""
 import json
 from pathlib import Path
 import secrets
@@ -13,55 +13,64 @@ VALIDATE = SCRIPT.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
 
 
 class RelayPreflight(unittest.TestCase):
-    def run_check(self, cidr="203.0.113.20/32", port=27000, admin="127.0.0.1:8090", session_only=False):
-        # Reserved documentation addresses are syntax fixtures, never contacted.
+    def run_check(self, admin="127.0.0.1:8090", coordinator="127.0.0.1:8091",
+                  domain="192.0.2.10.nip.io", session_only=True, image_tag=None):
         with tempfile.TemporaryDirectory() as folder:
-            policy = Path(folder) / "relay-policy.json"
-            env = Path(folder) / "relay.env"
+            root = Path(folder)
+            policy, env = root / "policy.json", root / "relay.env"
+            private_key, caddyfile = root / "private.hex", root / "Caddyfile"
+            state, data, config = root / "state", root / "data", root / "config"
+            for path in (state, data, config): path.mkdir()
+            private_key.write_text(secrets.token_hex(32), encoding="ascii")
+            private_key.chmod(0o400)
+            caddyfile.write_text(
+                '{$NOLAG_COORDINATOR_DOMAIN} { @api path /v1/* '
+                'handle @api { reverse_proxy 127.0.0.1:8091 } '
+                'handle { respond "Not Found" 404 } }', encoding="utf-8")
             policy.write_text(json.dumps({
-                "allowedDestinations": [] if session_only or not cidr else [cidr],
-                "allowedUdpPorts": [] if session_only else [{"start": port, "end": port}],
-                "sessionDestinationsOnly": session_only,
-            }), encoding="utf-8")
-            env.write_text(f"NOLAG_RELAY_ADMIN_BIND={admin}\n"
-                           f"NOLAG_RELAY_ADMIN_TOKEN={secrets.token_hex(32)}\n"
-                           f"NOLAG_COORDINATOR_PUBLIC_KEY={secrets.token_hex(32)}\n",
+                "allowedDestinations": [], "allowedUdpPorts": [],
+                "sessionDestinationsOnly": session_only}), encoding="utf-8")
+            values = {
+                "NOLAG_RELAY_IMAGE_TAG": image_tag or "sha-" + "a" * 40,
+                "NOLAG_RELAY_ADMIN_BIND": admin,
+                "NOLAG_RELAY_ADMIN_TOKEN": secrets.token_hex(32),
+                "NOLAG_COORDINATOR_PUBLIC_KEY": secrets.token_hex(32),
+                "NOLAG_COORDINATOR_BIND": coordinator,
+                "NOLAG_COORDINATOR_RELAY_ADDRESS": "1.1.1.1:4434",
+                "NOLAG_COORDINATOR_PAIRING_CODE": secrets.token_hex(32),
+                "NOLAG_COORDINATOR_DOMAIN": domain,
+                "NOLAG_COORDINATOR_SIGNING_KEY_FILE": "/etc/nolag/coordinator-private.hex",
+                "NOLAG_COORDINATOR_SIGNING_KEY_HOST_FILE": str(private_key),
+                "NOLAG_COORDINATOR_STATE_FILE": "/var/lib/nolag/coordinator/device.json",
+                "NOLAG_COORDINATOR_STATE_DIR": str(state),
+                "NOLAG_COORDINATOR_CADDY_DATA_DIR": str(data),
+                "NOLAG_COORDINATOR_CADDY_CONFIG_DIR": str(config),
+            }
+            env.write_text("\n".join(f"{key}={value}" for key, value in values.items()) + "\n",
                            encoding="utf-8")
-            return subprocess.run([sys.executable, "-I", "-c", VALIDATE, policy, env],
-                                  capture_output=True, timeout=5).returncode
+            env.chmod(0o600)
+            return subprocess.run(
+                [sys.executable, "-I", "-c", VALIDATE, policy, env, caddyfile],
+                capture_output=True, timeout=5
+            )
 
-    def test_valid_syntax(self):
-        self.assertEqual(self.run_check(), 0)
+    def test_valid_session_only_settings(self):
+        self.assertEqual(self.run_check().returncode, 0)
 
-    def test_fail_closed(self):
-        for change in ({"cidr": ""}, {"cidr": "0.0.0.0/0"}, {"port": 0},
-                       {"port": True}, {"admin": "0.0.0.0:8090"}):
-            with self.subTest(change=change):
-                self.assertNotEqual(self.run_check(**change), 0)
+    def test_session_only_is_mandatory(self):
+        self.assertNotEqual(self.run_check(session_only=False).returncode, 0)
 
-    def test_session_only_policy_accepts_empty_global_allowlists(self):
-        self.assertEqual(self.run_check(session_only=True), 0)
+    def test_rejects_public_admin_or_coordinator_binds(self):
+        self.assertNotEqual(self.run_check(admin="0.0.0.0:8090").returncode, 0)
+        self.assertNotEqual(self.run_check(coordinator="0.0.0.0:8091").returncode, 0)
 
-    def test_session_only_policy_rejects_global_fallback_lists(self):
-        with tempfile.TemporaryDirectory() as folder:
-            policy = Path(folder) / "relay-policy.json"
-            env = Path(folder) / "relay.env"
-            policy.write_text(json.dumps({
-                "allowedDestinations": ["203.0.113.20/32"],
-                "allowedUdpPorts": [{"start": 27000, "end": 27000}],
-                "sessionDestinationsOnly": True,
-            }), encoding="utf-8")
-            env.write_text(chr(10).join([
-                "NOLAG_RELAY_ADMIN_BIND=127.0.0.1:8090",
-                f"NOLAG_RELAY_ADMIN_TOKEN={secrets.token_hex(32)}",
-                f"NOLAG_COORDINATOR_PUBLIC_KEY={secrets.token_hex(32)}",
-            ]) + chr(10), encoding="utf-8")
-            result = subprocess.run([sys.executable, "-I", "-c", VALIDATE, policy, env],
-                                    capture_output=True, timeout=5)
-            self.assertNotEqual(result.returncode, 0)
+    def test_rejects_floating_relay_image_tags(self):
+        self.assertNotEqual(self.run_check(image_tag="main").returncode, 0)
 
-    def test_mount_uses_verified_policy(self):
+    def test_caddy_exposes_only_coordinator_api(self):
         compose = (RELAY / "compose.yaml").read_text(encoding="utf-8")
-        self.assertIn('export NOLAG_RELAY_POLICY_FILE="$POLICY_FILE"', SCRIPT)
-        self.assertIn('${NOLAG_RELAY_POLICY_FILE:-/etc/nolag/relay-policy.json}:/etc/nolag/relay-policy.json:ro', compose)
-        self.assertIn('NOLAG_RELAY_HEALTH_BIND: "127.0.0.1:8088"', compose)
+        caddy = (RELAY / "Caddyfile").read_text(encoding="utf-8")
+        self.assertIn('NOLAG_COORDINATOR_BIND: "127.0.0.1:8091"', compose)
+        self.assertIn("reverse_proxy 127.0.0.1:8091", caddy)
+        self.assertNotIn("8090", caddy)
+        self.assertNotIn("8088", caddy)

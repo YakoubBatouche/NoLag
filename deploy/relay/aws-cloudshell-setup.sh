@@ -216,10 +216,14 @@ publish_ecr_image() {
 }
 
 ensure_instance_ecr_pull_policy() {
-  local role="$INSTANCE_ROLE_NAME" repo_arn existing policy
+  local role="$INSTANCE_ROLE_NAME" repo_arn existing policy policy_names
   [[ -n "$role" ]] || fail "The EC2 instance has no readable IAM instance-profile role. SSM may work through an alternate registration, but private ECR pull cannot be enabled safely."
   repo_arn="arn:aws:ecr:$REGION:$ACCOUNT_ID:repository/$ECR_REPOSITORY"
-  if existing="$(aws iam get-role-policy --role-name "$role" --policy-name "$ECR_PULL_POLICY_NAME" --query PolicyDocument --output json 2>/dev/null)"; then
+  policy_names="$(aws iam list-role-policies --role-name "$role" --query PolicyNames --output json 2>/dev/null)" \
+    || fail "Cannot list inline policies for EC2 role $role. The account needs iam:ListRolePolicies; no IAM policy was changed."
+  if jq -e --arg name "$ECR_PULL_POLICY_NAME" 'index($name) != null' <<<"$policy_names" >/dev/null; then
+    existing="$(aws iam get-role-policy --role-name "$role" --policy-name "$ECR_PULL_POLICY_NAME" --query PolicyDocument --output json 2>/dev/null)" \
+      || fail "The $ECR_PULL_POLICY_NAME policy already exists but cannot be read. The helper will not overwrite an unreadable policy."
     jq -e --arg arn "$repo_arn" '
       .Version == "2012-10-17"
       and (.Statement | length) == 2

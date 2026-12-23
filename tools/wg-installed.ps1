@@ -35,6 +35,11 @@ Substitute "$hostDir\monitor.rs" 'Riot Games, Inc.' 'Microsoft Windows'
 Substitute "$hostDir\game.rs" 'get_or_insert(progress).elapsed() >= Duration::from_secs(600)' 'get_or_insert(progress).elapsed() >= Duration::from_secs(12)'
 $env:CARGO_PROFILE_DEV_DEBUG='0'
 $env:CARGO_TARGET_DIR="$stage\target"
+# Keep the release validator intact. Emit only the failed stage in this disposable copy.
+Substitute "$src\league_profile.rs" 'let Some(pin)=option_env!("NOLAG_LEAGUE_PROFILE_SHA256") else{return false};' 'let Some(pin)=option_env!("NOLAG_LEAGUE_PROFILE_SHA256") else{eprintln!("SCM missing compile pin");return false};'
+Substitute "$src\league_profile.rs" 'validated(&bytes,pin,time.as_secs()).is_some_and(|p|' 'if format!("{:x}",Sha256::digest(&bytes))!=pin {eprintln!("SCM byte pin mismatch len={} bom={}",bytes.len(),bytes.starts_with(&[239,187,191]));} else if let Err(err)=serde_json::from_slice::<Profile>(&bytes){eprintln!("SCM schema line={} col={}",err.line(),err.column());} else if validated(&bytes,pin,time.as_secs()).is_none(){eprintln!("SCM scope or freshness rejected");} else {eprintln!("SCM profile matched; checking lifetime and tools");} validated(&bytes,pin,time.as_secs()).is_some_and(|p|'
+# Close the binary pipe directly. Do not flush an unused text writer into pinned bytes.
+Substitute "$stage\Install-NoLagPrivateTrial.ps1" '$check.StandardInput.Close()' '$check.StandardInput.BaseStream.Close()'
 function Build-Service {
  & cargo build --offline --locked -q -p nolag-service --bin nolag-service
  if($LASTEXITCODE){throw 'disposable compile failed'}
@@ -82,10 +87,14 @@ try {
    $key=[Convert]::FromBase64String($peer.StandardOutput.ReadLine())
    $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
    $profile=@{game='league-of-legends';region='stockholm';relay='127.0.0.1:4434';server_key=[int[]]$key
-    executable=@(Hash-Bytes "$wg\wireguard.exe");tool=@(Hash-Bytes "$wg\wg.exe");pid=$PID;target='10.253.241.2:53421'
+    executable=[int[]]@(Hash-Bytes "$wg\wireguard.exe");tool=[int[]]@(Hash-Bytes "$wg\wg.exe");pid=[int]$PID;target='10.253.241.2:53421'
     client_port=53420;observed_at=$now;expires_at=$now+850
-    manual=@{path=$exe;digest=@(Hash-Bytes $exe);accept_shared_ip_block=$true}}
+    manual=@{path=$exe;digest=[int[]]@(Hash-Bytes $exe);accept_shared_ip_block=$true}}
    [IO.File]::WriteAllText("$stage\approved.json",($profile|ConvertTo-Json -Depth 5 -Compress),$utf)
+   $json=[IO.File]::ReadAllText("$stage\approved.json")|ConvertFrom-Json
+   foreach($arr in @($json.executable,$json.tool,$json.server_key,$json.manual.digest)){
+    if($arr.Count -ne 32 -or @($arr|Where-Object {$_ -isnot [long] -and $_ -isnot [int]}).Count){throw 'SCM invalid byte array'}
+   }
    $env:NOLAG_LEAGUE_PROFILE_SHA256=(Get-FileHash "$stage\approved.json").Hash.ToLowerInvariant()
    Build-Service
    Copy-Item "$stage\target\debug\nolag-service.exe" $stage -Force

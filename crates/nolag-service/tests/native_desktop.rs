@@ -36,6 +36,9 @@ async fn desktop_webview_smoke() {
             let request: IpcRequest = serde_json::from_str(&frame).unwrap();
             assert_eq!(request.protocol_version, 1);
             let mut status = ServiceStatus::default();
+            // The desktop smoke test must model a successfully paired test device.
+            // Production still reads this flag from the protected Windows service registry.
+            status.coordinator_paired = true;
             let mut error = None;
             match request.command {
                 IpcCommand::GetStatus => {

@@ -122,7 +122,6 @@ class AwsCloudShellSafety(unittest.TestCase):
         self.assertIn("docker compose --env-file", resume_source)
         self.assertIn("bash \"$DEPLOY_SCRIPT\"", resume_source)
         self.assertIn("Coordinator private key permissions are not 0400.", resume_source)
-        self.assertIn("docker compose --raw", resume_source) if False else None
         self.assertNotIn("docker compose down", resume_source)
         self.assertNotIn("docker volume rm", resume_source)
 

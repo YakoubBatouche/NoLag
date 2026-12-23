@@ -26,7 +26,7 @@ foreach ($marker in 'keep-WinDivert.dll', 'keep-WinDivert64.sys') {
 
 # Stop only the exact NoLag service installed under this selected directory.
 # A service with the same name but a different executable path is not ours.
-$service = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $serviceName + "'") -ErrorAction SilentlyContinue
+$service = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $serviceName + "'")
 if ($null -ne $service) {
     if ($service.PathName -cne $expectedServicePath) {
         throw "The existing $serviceName service points to an unexpected executable. Refusing to stop or replace it."
@@ -49,7 +49,7 @@ if ($null -ne $service) {
     # Do not start copying while the old service process still owns WinDivert handles.
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     do {
-        $service = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $serviceName + "'") -ErrorAction SilentlyContinue
+        $service = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $serviceName + "'")
         if ($null -eq $service -or ($service.State -eq 'Stopped' -and [uint32]$service.ProcessId -eq 0)) {
             break
         }
@@ -65,7 +65,7 @@ if ($null -ne $service) {
 # its process image to exit before testing whether Windows released the driver DLL.
 $processDeadline = [DateTime]::UtcNow.AddSeconds(15)
 do {
-    $remainingProcesses = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='nolag-service.exe'" -ErrorAction SilentlyContinue |
+    $remainingProcesses = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='nolag-service.exe'" |
         Where-Object { $_.ExecutablePath -and [System.IO.Path]::GetFullPath($_.ExecutablePath) -ieq $expectedServiceExe })
     if ($remainingProcesses.Count -eq 0) {
         break

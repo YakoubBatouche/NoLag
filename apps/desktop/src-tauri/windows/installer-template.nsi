@@ -385,11 +385,11 @@ Function .onInit
         StrCpy $R1 $INSTDIR
       ${EndIf}
     ${EndIf}
-    ${IfNot} ${FileExists} "$R1\\uninstall.exe"
+    ${IfNot} ${FileExists} "$R1\uninstall.exe"
       DetailPrint "Removing stale NoLag uninstall registration; the registered uninstaller is missing."
       DeleteRegKey SHCTX "${UNINSTKEY}"
     ${Else}
-      ${IfNot} ${FileExists} "$R1\\${MAINBINARYNAME}.exe"
+      ${IfNot} ${FileExists} "$R1\${MAINBINARYNAME}.exe"
         DetailPrint "Removing stale NoLag uninstall registration; the registered application executable is missing."
         DeleteRegKey SHCTX "${UNINSTKEY}"
       ${EndIf}

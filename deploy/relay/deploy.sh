@@ -56,6 +56,9 @@ if pairing_expiry > int(time.time()) + 86400:
     raise SystemExit("coordinator pairing expiry cannot be more than 24 hours in the future")
 if not re.fullmatch(r"sha-[0-9a-f]{40}", settings.get("NOLAG_RELAY_IMAGE_TAG", "")):
     raise SystemExit("NOLAG_RELAY_IMAGE_TAG must be immutable sha-<40 lowercase hex>")
+image_repository = settings.get("NOLAG_RELAY_IMAGE_REPOSITORY", "ghcr.io/yakoubbatouche/nolag-relay")
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]+)?/[A-Za-z0-9][A-Za-z0-9._/-]*", image_repository) or image_repository.endswith("/"):
+    raise SystemExit("NOLAG_RELAY_IMAGE_REPOSITORY must be a registry/repository path without a tag")
 try:
     host, port_text = settings["NOLAG_COORDINATOR_RELAY_ADDRESS"].rsplit(":", 1)
     relay_ip, port = ipaddress.ip_address(host.strip("[]")), int(port_text)

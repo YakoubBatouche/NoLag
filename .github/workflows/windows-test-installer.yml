@@ -2,7 +2,7 @@ name: Build Windows test installer
 
 on:
   push:
-    branches: [feature/route-measurements]
+    branches: [main, feature/route-measurements]
     paths:
       - ".github/workflows/windows-test-installer.yml"
       - "apps/desktop/**"

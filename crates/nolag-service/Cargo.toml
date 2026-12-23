@@ -35,3 +35,6 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 winreg = "0.56"
 libloading = "0.8.9"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_System_Rpc"] }

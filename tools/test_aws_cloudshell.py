@@ -39,6 +39,17 @@ class AwsCloudShellSafety(unittest.TestCase):
         self.assertIn("selected-ecr-image.json", SOURCE)
         self.assertIn("The ECR digest no longer matches", SOURCE)
 
+    def test_existing_ecr_repository_must_have_no_resource_policy(self):
+        self.assertIn("aws ecr get-repository-policy", SOURCE)
+        self.assertIn("RepositoryPolicyNotFoundException", SOURCE)
+        self.assertIn("will not accept a shared repository", SOURCE)
+        self.assertIn("Could not verify that ECR repository", SOURCE)
+
+    def test_existing_immutable_ecr_image_must_match_prior_digest_record(self):
+        self.assertIn("ECR already contains this immutable commit tag", SOURCE)
+        self.assertIn("CloudShell's previous digest record", SOURCE)
+        self.assertIn("and .ImageDigest == $digest", SOURCE)
+
     def test_ghcr_token_is_hidden_and_temporary_docker_config_is_removed(self):
         self.assertIn("read -r -s -p 'GitHub PAT (input hidden): ' ghcr_token", SOURCE)
         self.assertIn("unset ghcr_token", SOURCE)

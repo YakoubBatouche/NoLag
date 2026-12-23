@@ -51,10 +51,11 @@ class RelayPreflight(unittest.TestCase):
                 "allowedUdpPorts": [{"start": 27000, "end": 27000}],
                 "sessionDestinationsOnly": True,
             }), encoding="utf-8")
-            env.write_text(f"NOLAG_RELAY_ADMIN_BIND=127.0.0.1:8090\\n"
-                           f"NOLAG_RELAY_ADMIN_TOKEN={secrets.token_hex(32)}\\n"
-                           f"NOLAG_COORDINATOR_PUBLIC_KEY={secrets.token_hex(32)}\\n",
-                           encoding="utf-8")
+            env.write_text("\\n".join([
+                "NOLAG_RELAY_ADMIN_BIND=127.0.0.1:8090",
+                f"NOLAG_RELAY_ADMIN_TOKEN={secrets.token_hex(32)}",
+                f"NOLAG_COORDINATOR_PUBLIC_KEY={secrets.token_hex(32)}",
+            ]) + "\\n", encoding="utf-8")
             result = subprocess.run([sys.executable, "-I", "-c", VALIDATE, policy, env],
                                     capture_output=True, timeout=5)
             self.assertNotEqual(result.returncode, 0)

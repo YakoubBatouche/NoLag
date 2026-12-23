@@ -1,6 +1,6 @@
 # Relay node deployment
 
-The relay is deliberately fail-closed. It supports either (a) an explicit operator-verified static destination/port allowlist, or (b) strict `sessionDestinationsOnly` mode, where only exact public UDP endpoints carried in signed v2 session provisions are permitted. The checked-in example selects session-only mode and cannot forward traffic until a valid v2 provision is issued.
+The relay is deliberately fail-closed. It refuses to start unless its policy contains at least one explicit destination CIDR and one explicit UDP port range. The checked-in example policy is empty and cannot forward traffic.
 
 For a free-first Oracle Cloud Ubuntu 24.04 VM setup (including ARM64), see [the OCI deployment guide](../oci/README.md).
 
@@ -16,12 +16,11 @@ Each published image includes BuildKit provenance and an SBOM. CI verifies that 
 
 ## Required game policy (do not guess)
 
-1. Prefer `sessionDestinationsOnly: true` for League test sessions. It requires empty global lists and accepts only exact public UDP IP:port tuples in a coordinator-signed v2 provision (up to 16 endpoints per session).
-2. The temporary operator provisioner can issue v2 grants with repeated `--udp-destination IP:PORT` arguments after the actual League process endpoints have been observed and verified. Never guess these endpoints or convert local router-forwarding ports into server allowlists.
-3. If static mode is used for another purpose, create `/etc/nolag/relay-policy.json` with only authoritative verified destinations and ports. Do not use broad cloud-provider allocations or default routes. The Rust relay remains the final enforcement layer and denies private, loopback, link-local, shared-address-space, multicast, broadcast and unspecified destinations.
-4. In session-only mode, unprovisioned/legacy sessions cannot forward any game data. Grant entries are attached to the authenticated session, removed on revocation and cleaned up at provision expiry. Idle-but-unhandshaken grants are retained until expiry so they cannot be lost before the first client handshake.
+1. Verify the game's real UDP destination CIDRs and destination port ranges from authoritative discovery for the exact game and current game version.
+2. Create `/etc/nolag/relay-policy.json` with only those verified destinations and ports. Do not use broad cloud-provider allocations or default routes.
+3. The deployment script validates that the policy is non-empty, contains valid CIDRs and valid explicit UDP ranges, and does not contain the placeholder or a default route. The Rust relay remains the final enforcement layer and rejects private, loopback, link-local, shared-address-space, multicast, broadcast and unspecified destinations even if ranges are configured.
 
-No production Riot destination list is checked in because the server endpoint set has not been authoritatively established. Session-only mode makes the policy deployable without guessing a static CIDR, but it does not itself discover endpoints or provide an end-user coordinator.
+There are no production allowlists checked in because the game endpoints have not yet been authoritatively established. The relay must not be deployed as a usable game route until that work is complete.
 
 ## VPS requirements
 
@@ -65,13 +64,13 @@ Then deploy:
 sudo /opt/nolag/relay/deploy.sh
 ```
 
-The script checks Docker/Compose, validates either strict session-only mode or a verified static JSON policy and the secret configuration without executing the env file, validates the Compose model, pulls the selected image, starts the service and checks `http://127.0.0.1:8088/healthz`. Select an immutable build with `sudo env NOLAG_RELAY_IMAGE_TAG=sha-<commit> /opt/nolag/relay/deploy.sh`; the default is `main`.
+The script checks Docker/Compose, validates the JSON policy and secret configuration without executing the env file, validates the Compose model, pulls the selected image, starts the service and checks `http://127.0.0.1:8088/healthz`. Select an immutable build with `sudo env NOLAG_RELAY_IMAGE_TAG=sha-<commit> /opt/nolag/relay/deploy.sh`; the default is `main`.
 
 ## Network exposure
 
 - Allow inbound **UDP 4434** to the VPS from client networks. The tunnel protocol authenticates sessions, but an exposed UDP service still needs provider-level DDoS protection and operational monitoring.
 - Do **not** publish TCP 8088 or 8090 to the internet. Health, metrics and session administration bind to loopback only.
-- The admin API is protected by a high-entropy bearer token and verifies the signed session provision against the pinned Ed25519 public key. League v2 claims bind the exact UDP destination IP:port tuples to the signature; keep the signing private key and admin token off client devices.
+- The admin API is protected by a high-entropy bearer token and verifies the signed session provision against the pinned Ed25519 public key.
 - Do not place secrets in Git, shell history, logs or image layers. Keep `/etc/nolag/relay.env` root-readable only (`0600`) and the policy read-only to the relay process.
 
 ## Verify and monitor

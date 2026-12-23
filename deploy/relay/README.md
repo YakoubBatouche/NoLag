@@ -14,6 +14,30 @@ The `.github/workflows/relay-publish.yml` workflow builds and publishes a multi-
 
 Each published image includes BuildKit provenance and an SBOM. CI verifies that the immutable commit tag's manifest includes both architectures. The immutable `sha-` tag is preferred for controlled rollouts. GitHub Container Registry packages stay private. The AWS CloudShell helper uses a temporary GitHub token entered through a hidden prompt to copy the exact `linux/amd64` build into a private, tag-immutable Amazon ECR repository. The EC2 instance receives only repository-scoped ECR pull permissions through its existing instance-profile role. The token is not written to the repository, EC2 instance, or deployment state. **Do not make the GHCR package public.** The user-side token needs only the `read:packages` scope and should be revoked after the image has been copied if it was created only for this transfer.
 
+## Existing AWS test instance (private ECR)
+
+For the already-running Amazon Linux 2023 EC2 test instance in `eu-north-1`, use the staged CloudShell helper. It does not create, stop, resize, reboot or replace the instance. Run these stages separately from AWS CloudShell after the merge commit's private GHCR publish workflow has succeeded:
+
+```bash
+curl --fail --location --silent --show-error \
+  https://raw.githubusercontent.com/YakoubBatouche/NoLag/main/deploy/relay/aws-cloudshell-setup.sh \
+  --output ~/aws-cloudshell-setup.sh
+chmod 0700 ~/aws-cloudshell-setup.sh
+bash ~/aws-cloudshell-setup.sh preflight
+bash ~/aws-cloudshell-setup.sh publish-ecr
+bash ~/aws-cloudshell-setup.sh backup
+bash ~/aws-cloudshell-setup.sh open-ports
+bash ~/aws-cloudshell-setup.sh deploy
+```
+
+The `publish-ecr` stage creates a private immutable ECR repository with scan-on-push enabled, then asks for a classic GitHub personal access token through a hidden prompt. The token needs only `read:packages` so CloudShell can copy the exact immutable AMD64 image from the private GHCR package into ECR. Never paste the token into a command, chat or source file; revoke it after the copy if it was created only for this transfer. The helper uses a temporary Docker configuration and removes it on success or failure.
+
+The `backup` stage creates and waits for one crash-consistent EBS snapshot per attached volume; snapshot storage is billable. The `open-ports` stage asks before adding only TCP 80, TCP 443 and UDP 4434 to the instance's security group. The `deploy` stage asks before adding one inline IAM policy to the existing EC2 role: ECR token access plus read-only pull permissions scoped to the NoLag ECR repository. SSM permissions and unrelated security-group rules are not edited. Each stage verifies prerequisites and fails closed if the account, instance, snapshot, ECR image, IAM role or service state does not match expectations.
+
+The deployed coordinator uses a one-time pairing code that expires after 12 hours. Keep the code private. Pair the NoLag Windows app using the printed HTTPS URL and code; do not paste the code into chat. Deployment output includes the public UDP relay endpoint, but a successful health check does not prove League forwarding or lower in-game ping.
+
+`open-ports` exposes the relay only on UDP 4434 and the HTTPS coordinator on TCP 80/443. Health (8088) and admin (8090/8091) endpoints remain loopback-only. The single test relay is in Stockholm; it is not a multi-region production network.
+
 ## Required game policy (do not guess)
 
 1. Prefer `sessionDestinationsOnly: true` for League test sessions. It requires empty global lists and accepts only exact public UDP IP:port tuples in a coordinator-signed v2 provision (up to 16 endpoints per session).

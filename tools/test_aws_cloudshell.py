@@ -45,6 +45,9 @@ class AwsCloudShellSafety(unittest.TestCase):
         self.assertIn("ssm get-command-invocation", SOURCE)
         self.assertIn("Existing NoLag config/key found. Refusing to overwrite", SOURCE)
         self.assertIn("NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX", SOURCE)
+        self.assertIn('git -C "$WORK/repo" fetch --quiet --depth=1 origin "$IMAGE_SHA"', SOURCE)
+        self.assertIn('git -C "$WORK/repo" checkout --quiet --detach FETCH_HEAD', SOURCE)
+        self.assertIn("Refusing to overwrite; inspect and back it up first.", SOURCE)
 
     def test_never_stops_reboots_or_resizes_the_instance(self):
         for forbidden in ("ec2 stop-instances", "ec2 reboot-instances",

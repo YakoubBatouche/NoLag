@@ -106,7 +106,7 @@ require_backup() {
 
 
 resolve_image_sha() {
-  local image_sha="§{1:-}"
+  local image_sha="${1:-}"
   if [[ -z "$image_sha" ]]; then
     image_sha="$(curl -fsSL "https://api.github.com/repos/$REPO/git/ref/heads/$BRANCH" | jq -r '.object.sha')"
   fi
@@ -266,23 +266,36 @@ COMPOSE_SHA256="822036fa8641d8fb144184480e1e76d2d3700f4351b242bd22a165af9cf5f273
 source /etc/os-release
 [[ "$ID" == "amzn" && "$VERSION_ID" == 2023* ]] || { echo "Expected Amazon Linux 2023; found $PRETTY_NAME"; exit 1; }
 [[ "$(uname -m)" == "x86_64" ]] || { echo "Expected x86_64 EC2 architecture"; exit 1; }
-[[ ! -e /etc/nolag/relay.env && ! -e /etc/nolag/coordinator-private.hex ]] || {
-  echo "Existing NoLag config/key found. Refusing to overwrite; inspect and back it up first."; exit 1;
-}
+for existing in /etc/nolag/relay.env /etc/nolag/coordinator-private.hex /etc/nolag/relay-policy.json \
+  /opt/nolag/relay /var/lib/nolag/coordinator /var/lib/nolag/caddy-data /var/lib/nolag/caddy-config; do
+  [[ ! -e "$existing" ]] || {
+    echo "Existing NoLag config/state found at $existing. Refusing to overwrite; inspect and back it up first."; exit 1;
+  }
+done
+systemctl cat nolag-relay.service >/dev/null 2>&1 && {
+  echo "Existing nolag-relay.service detected. Refusing to replace it."; exit 1;
+} || true
 
-dnf install -y docker curl git jq openssl
+BOOTSTRAP_LOG="/var/log/nolag-cloudshell-bootstrap.log"
+dnf install -y docker curl git jq openssl >"$BOOTSTRAP_LOG" 2>&1 || { tail -n 60 "$BOOTSTRAP_LOG"; exit 1; }
 systemctl enable --now docker
 install -d -m 0755 /usr/local/lib/docker/cli-plugins
 curl -fsSL "https://github.com/docker/compose/releases/download/$COMPOSE_VERSION/docker-compose-linux-x86_64" \
-  -o /usr/local/lib/docker/cli-plugins/docker-compose
+  -o /usr/local/lib/docker/cli-plugins/docker-compose >>"$BOOTSTRAP_LOG" 2>&1 || { tail -n 60 "$BOOTSTRAP_LOG"; exit 1; }
 echo "$COMPOSE_SHA256  /usr/local/lib/docker/cli-plugins/docker-compose" | sha256sum -c -
 chmod 0755 /usr/local/lib/docker/cli-plugins/docker-compose
 docker compose version
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-git clone --depth 1 --single-branch --branch feature/route-measurements \
-  https://github.com/YakoubBatouche/NoLag.git "$WORK/repo"
+mkdir -p "$WORK/repo"
+git -C "$WORK/repo" init -q
+git -C "$WORK/repo" remote add origin https://github.com/YakoubBatouche/NoLag.git
+git -C "$WORK/repo" fetch --quiet --depth=1 origin "$IMAGE_SHA"
+git -C "$WORK/repo" checkout --quiet --detach FETCH_HEAD
+[[ "$(git -C "$WORK/repo" rev-parse HEAD)" == "$IMAGE_SHA" ]] || {
+  echo "Could not check out the exact immutable image source commit."; exit 1;
+}
 install -d -m 0755 /opt/nolag/relay /etc/nolag
 install -d -m 0700 -o 65532 -g 65532 /var/lib/nolag/coordinator
 install -d -m 0700 -o 1000 -g 1000 /var/lib/nolag/caddy-data /var/lib/nolag/caddy-config
@@ -291,7 +304,7 @@ install -m 0644 "$WORK/repo/deploy/relay/Caddyfile" /opt/nolag/relay/Caddyfile
 install -m 0755 "$WORK/repo/deploy/relay/deploy.sh" /opt/nolag/relay/deploy.sh
 install -m 0644 "$WORK/repo/deploy/relay/policy.example.json" /etc/nolag/relay-policy.json
 
-docker pull "$IMAGE"
+docker pull "$IMAGE" >>"$BOOTSTRAP_LOG" 2>&1 || { tail -n 80 "$BOOTSTRAP_LOG"; exit 1; }
 docker run --rm --network none --user 0 --volume /etc/nolag:/etc/nolag:rw \
   --entrypoint /usr/local/bin/nolag-relay-keygen "$IMAGE" \
   --private-key /etc/nolag/coordinator-private.hex --public-key /etc/nolag/coordinator-public.hex
@@ -322,7 +335,7 @@ NOLAG_COORDINATOR_CADDY_CONFIG_DIR=/var/lib/nolag/caddy-config
 EOF
 chmod 0600 /etc/nolag/relay.env
 
-bash /opt/nolag/relay/deploy.sh
+bash /opt/nolag/relay/deploy.sh >"$BOOTSTRAP_LOG" 2>&1 || { tail -n 100 "$BOOTSTRAP_LOG"; exit 1; }
 printf '\nCOORDINATOR_URL=https://%s\n' "$DOMAIN"
 printf 'PAIRING_CODE=%s\n' "$PAIRING_CODE"
 printf 'PAIRING_CODE_EXPIRES_UTC=%s\n' "$(date -u -d "@$PAIRING_EXPIRES" '+%Y-%m-%d %H:%M:%S UTC')"

@@ -6,6 +6,7 @@ RUN cargo build --release -p nolag-relay
 FROM debian:bookworm-slim
 RUN useradd --system --uid 65532 --home-dir /nonexistent --shell /usr/sbin/nologin nolag
 COPY --from=builder /workspace/target/release/nolag-relay /usr/local/bin/nolag-relay
+COPY --from=builder /workspace/target/release/nolag-relay-keygen /usr/local/bin/nolag-relay-keygen
 USER 65532:65532
 EXPOSE 4434/udp
 EXPOSE 8088/tcp

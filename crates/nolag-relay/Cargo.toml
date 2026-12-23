@@ -8,6 +8,10 @@ license.workspace = true
 name = "nolag-relay"
 path = "src/main.rs"
 
+[[bin]]
+name = "nolag-relay-keygen"
+path = "src/bin/keygen.rs"
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true

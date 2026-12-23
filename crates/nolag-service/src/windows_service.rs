@@ -292,7 +292,7 @@ impl ServiceRuntime {
             message,
         ))?;
 
-        if signed.claims.game_id != game_id || signed.claims.region_id != region_id {
+        if signed.claims.game_id != game_id || !signed.claims.region_id.eq_ignore_ascii_case(region_id) {
             return Err((
                 "provision_selection_mismatch".to_owned(),
                 "The installed signed session provision does not match the selected game and region. Refresh the session provision before connecting.".to_owned(),
@@ -620,7 +620,7 @@ async fn request_fresh_session(
     let expected = destination_list.into_iter().collect::<std::collections::BTreeSet<_>>();
     let granted = signed.claims.allowed_udp_destinations.iter().copied().collect::<std::collections::BTreeSet<_>>();
     if signed.claims.version != nolag_crypto::provision::SESSION_PROVISION_VERSION_V2
-        || signed.claims.game_id != game_id || signed.claims.region_id != region_id
+        || signed.claims.game_id != game_id || !signed.claims.region_id.eq_ignore_ascii_case(region_id)
         || !is_public_unicast_destination(signed.claims.relay_addr.ip())
         || signed.claims.relay_addr.port() == 0 || granted != expected
     {

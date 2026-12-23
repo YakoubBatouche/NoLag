@@ -513,8 +513,16 @@ fn coordinator_token_matches(record: &CoordinatorDeviceState, token: &str) -> bo
         && bool::from(supplied.as_bytes().ct_eq(record.token_sha256.as_bytes()))
 }
 
+fn coordinator_canonical_region_id(region_id: &str) -> Option<&'static str> {
+    if region_id.eq_ignore_ascii_case("stockholm") {
+        Some("stockholm")
+    } else {
+        None
+    }
+}
+
 fn coordinator_supports_region(region_id: &str) -> bool {
-    region_id.eq_ignore_ascii_case("stockholm")
+    coordinator_canonical_region_id(region_id).is_some()
 }
 
 pub fn coordinator_public_unicast(ip: IpAddr) -> bool {
@@ -576,6 +584,8 @@ async fn coordinator_issue_session(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let canonical_region_id = coordinator_canonical_region_id(&request.region_id)
+        .ok_or(StatusCode::BAD_REQUEST)?;
     for (index, endpoint) in request.destinations.iter().enumerate() {
         let ip = endpoint.ip();
         if endpoint.port() == 0 || !coordinator_public_unicast(ip)
@@ -592,7 +602,7 @@ async fn coordinator_issue_session(
     let claims = SessionProvisionClaims {
         version: SESSION_PROVISION_VERSION_V2,
         game_id: request.game_id,
-        region_id: request.region_id,
+        region_id: canonical_region_id.to_owned(),
         relay_addr: state.relay_address,
         session_id,
         issued_at_unix: now,
@@ -1414,6 +1424,8 @@ mod admin_api_tests {
         assert!(coordinator_supports_region("Stockholm"));
         assert!(coordinator_supports_region("stockholm"));
         assert!(coordinator_supports_region("STOCKHOLM"));
+        assert_eq!(coordinator_canonical_region_id("Stockholm"), Some("stockholm"));
+        assert_eq!(coordinator_canonical_region_id("STOCKHOLM"), Some("stockholm"));
         assert!(!coordinator_supports_region("Paris"));
         assert!(!coordinator_supports_region("Frankfurt"));
     }

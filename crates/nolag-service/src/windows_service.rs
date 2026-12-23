@@ -165,7 +165,20 @@ impl ServiceRuntime {
         game_id: &str,
         region_id: &str,
     ) -> Result<(SignedSessionProvision, [u8; 32]), String> {
-        request_fresh_session(observer, game_id, region_id).await
+        if !observer.is_active() {
+            return Err("The WinDivert FLOW observer is unavailable. Restart the NoLag service before connecting.".to_owned());
+        }
+
+        // A paired device always uses the authenticated HTTPS coordinator. An
+        // unpaired device may use only an explicitly imported, signed v1
+        // provision whose relay is the local loopback listener. This keeps the
+        // documented same-PC integration test independent of AWS while making
+        // it impossible for an unpaired client to choose a remote relay.
+        if coordinator_settings().is_ok() {
+            request_fresh_session(observer, game_id, region_id).await
+        } else {
+            load_local_loopback_session(game_id, region_id)
+        }
     }
 
     async fn compare_local(&self, game: &str, region: &str)
@@ -398,6 +411,42 @@ fn provision_identity(names: &[&str]) -> Option<String> {
 
 fn load_signed_session_provision() -> Result<(SignedSessionProvision, [u8; 32]), String> {
     load_provision(PRIMARY)
+}
+
+fn validate_local_loopback_session(
+    signed: SignedSessionProvision,
+    public_key: [u8; 32],
+    game_id: &str,
+    region_id: &str,
+    now_unix: u64,
+) -> Result<(SignedSessionProvision, [u8; 32]), String> {
+    signed.verify_with_public_key_bytes(&public_key, now_unix)
+        .map_err(|_| "The local loopback session signature or expiry check failed.".to_owned())?;
+
+    let claims = &signed.claims;
+    let loopback_relay = SocketAddr::from(([127, 0, 0, 1], 4434));
+    if claims.version != nolag_crypto::provision::SESSION_PROVISION_VERSION
+        || claims.game_id != game_id
+        || !claims.region_id.eq_ignore_ascii_case(region_id)
+        || claims.relay_addr != loopback_relay
+        || claims.max_paths != 1
+        || !claims.allowed_udp_destinations.is_empty()
+    {
+        return Err("The imported local test session is outside the permitted loopback-only scope. Recreate it for League / Stockholm with the local relay.".to_owned());
+    }
+
+    Ok((signed, public_key))
+}
+
+fn load_local_loopback_session(
+    game_id: &str,
+    region_id: &str,
+) -> Result<(SignedSessionProvision, [u8; 32]), String> {
+    let (signed, public_key) = load_signed_session_provision().map_err(|_| {
+        "This PC is not paired with the remote coordinator and has no local loopback session installed. Pair it under Account, or initialize the local relay test first.".to_owned()
+    })?;
+    let now_unix = unix_now().ok_or_else(|| "The Windows system clock is invalid.".to_owned())?;
+    validate_local_loopback_session(signed, public_key, game_id, region_id, now_unix)
 }
 
 fn coordinator() -> Result<(RegKey, [u8; 32]), String> {

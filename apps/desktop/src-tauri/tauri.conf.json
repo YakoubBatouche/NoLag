@@ -42,7 +42,8 @@
       },
       "nsis": {
         "installMode": "perMachine",
-        "installerHooks": "./windows/installer-hooks.nsh"
+        "installerHooks": "./windows/installer-hooks.nsh",
+        "template": "./windows/installer-template.nsi"
       }
     }
   }

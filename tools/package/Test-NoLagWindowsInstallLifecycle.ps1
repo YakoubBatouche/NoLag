@@ -36,8 +36,12 @@ function Test-RegistrySubKeyExists {
 function Invoke-NoLagInstaller {
     param([string]$Phase)
     Write-Host "[$Phase] Running NoLag setup silently..."
-    $process = Start-Process -FilePath $installer -ArgumentList @('/S') -Wait -PassThru
-    if ($process.ExitCode -ne 0) { throw "NoLag installer failed during $Phase with exit code $($process.ExitCode)." }
+    $log = Join-Path $env:RUNNER_TEMP ("nolag-install-" + ($Phase -replace '[^a-zA-Z0-9]+', '-') + ".log")
+    $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/LOG=$log") -Wait -PassThru
+    if ($process.ExitCode -ne 0) {
+        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 | Write-Host }
+        throw "NoLag installer failed during $Phase with exit code $($process.ExitCode). Log: $log"
+    }
 }
 
 function Wait-NoLagServiceRemoved {
@@ -95,21 +99,25 @@ function Test-NoLagInstall {
 function Invoke-NoLagUninstall {
     param([string]$Phase)
     Write-Host "[$Phase] Running NoLag uninstaller silently..."
-    $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S') -Wait -PassThru
-    if ($process.ExitCode -ne 0) { throw "NoLag uninstaller failed during $Phase with exit code $($process.ExitCode)." }
+    $log = Join-Path $env:RUNNER_TEMP ("nolag-uninstall-" + ($Phase -replace '[^a-zA-Z0-9]+', '-') + ".log")
+    $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "/LOG=$log") -Wait -PassThru
+    if ($process.ExitCode -ne 0) {
+        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 | Write-Host }
+        throw "NoLag uninstaller failed during $Phase with exit code $($process.ExitCode). Log: $log"
+    }
     Wait-NoLagServiceRemoved
     if (Test-Path -LiteralPath $appExe) { throw "[$Phase] Desktop executable remains after uninstall." }
     if (Test-Path -LiteralPath $serviceExe) { throw "[$Phase] NoLag service executable remains after uninstall." }
-    if ($null -ne (Get-RegistrySubKey $uninstallSubkey)) { throw "[$Phase] Stale Windows Apps & Features registration remains after uninstall." }
-    if ($null -ne (Get-RegistrySubKey 'SOFTWARE\NoLag')) { throw "[$Phase] Protected NoLag service configuration remains after uninstall." }
+    if (Test-RegistrySubKeyExists $uninstallSubkey) { throw "[$Phase] Stale Windows Apps & Features registration remains after uninstall." }
+    if (Test-RegistrySubKeyExists 'SOFTWARE\NoLag') { throw "[$Phase] Protected NoLag service configuration remains after uninstall." }
     Write-Host "[$Phase] Uninstall removed the service, application, and registry entries."
 }
 
 try {
     if (Test-Path -LiteralPath $installRoot) { throw "Unexpected pre-existing NoLag install directory on clean runner: $installRoot" }
     if ($null -ne (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) { throw 'Unexpected pre-existing NoLagNetworkService on clean runner.' }
-    if ($null -ne (Get-RegistrySubKey $uninstallSubkey)) { throw 'Unexpected pre-existing NoLag uninstall registration on clean runner.' }
-    if ($null -ne (Get-RegistrySubKey 'SOFTWARE\NoLag')) { throw 'Unexpected pre-existing protected NoLag registry key on clean runner.' }
+    if (Test-RegistrySubKeyExists $uninstallSubkey) { throw 'Unexpected pre-existing NoLag uninstall registration on clean runner.' }
+    if (Test-RegistrySubKeyExists 'SOFTWARE\NoLag') { throw 'Unexpected pre-existing protected NoLag registry key on clean runner.' }
 
     # Reproduce the user's failure: a failed old uninstall left only the Tauri
     # uninstall key behind while the actual NoLag installation directory is gone.

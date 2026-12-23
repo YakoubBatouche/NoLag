@@ -11,7 +11,7 @@ class AwsCloudShellSafety(unittest.TestCase):
     def test_help_is_offline_and_documents_staged_actions(self):
         result = subprocess.run(["bash", str(SCRIPT), "--help"], capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for action in ("preflight", "backup", "open-ports", "deploy"):
+        for action in ("preflight", "publish-ecr", "backup", "open-ports", "deploy"):
             self.assertIn(action, result.stdout)
 
     def test_snapshot_stage_is_multi_volume_and_waits_for_completion(self):
@@ -26,12 +26,39 @@ class AwsCloudShellSafety(unittest.TestCase):
         self.assertNotIn('--protocol tcp --port 22', SOURCE)
         self.assertNotIn('--protocol 22', SOURCE)
 
-    def test_public_immutable_image_is_checked_before_opening_ports(self):
-        self.assertIn("verify_public_image \"$IMAGE_SHA\"", SOURCE)
+    def test_private_immutable_ecr_image_is_checked_before_opening_ports(self):
+        self.assertIn("--image-tag-mutability IMMUTABLE", SOURCE)
+        self.assertIn("--image-scanning-configuration scanOnPush=true", SOURCE)
+        self.assertIn("docker pull --platform linux/amd64", SOURCE)
+        self.assertIn("docker push \"$ecr_image\"", SOURCE)
+        self.assertNotIn("verify_public_image", SOURCE)
+        self.assertIn("ImageDigest", SOURCE)
+        self.assertIn("imageDigest", SOURCE)
         open_stage = SOURCE.split("  open-ports)", 1)[1].split("  deploy)", 1)[0]
-        self.assertLess(open_stage.index("verify_public_image"), open_stage.index("ensure_port"))
-        self.assertIn("http_code", SOURCE)
-        self.assertIn("/manifests/sha-$image_sha", SOURCE)
+        self.assertLess(open_stage.index("verify_ecr_image"), open_stage.index("ensure_port"))
+        self.assertIn("selected-ecr-image.json", SOURCE)
+        self.assertIn("The ECR digest no longer matches", SOURCE)
+
+    def test_ghcr_token_is_hidden_and_temporary_docker_config_is_removed(self):
+        self.assertIn("read -r -s -p 'GitHub PAT (input hidden): ' ghcr_token", SOURCE)
+        self.assertIn("unset ghcr_token", SOURCE)
+        self.assertIn('export DOCKER_CONFIG="$docker_dir"', SOURCE)
+        self.assertIn('trap \'rm -rf "$docker_dir"; unset DOCKER_CONFIG ghcr_token\' EXIT', SOURCE)
+        self.assertIn("read:packages only", SOURCE)
+
+    def test_ec2_ecr_permissions_are_read_only_and_repository_scoped(self):
+        self.assertIn("aws iam list-role-policies", SOURCE)
+        self.assertIn("aws iam get-role-policy", SOURCE)
+        self.assertIn("aws iam put-role-policy", SOURCE)
+        self.assertIn('repository/$ECR_REPOSITORY', SOURCE)
+        self.assertIn('"ecr:BatchGetImage"', SOURCE)
+        self.assertIn('"ecr:GetDownloadUrlForLayer"', SOURCE)
+        self.assertIn("will not overwrite an unreadable policy", SOURCE)
+        self.assertIn("iam:ListRolePolicies", SOURCE)
+
+    def test_deployment_defaults_to_the_existing_instance_region(self):
+        self.assertIn('REGION="${NOLAG_AWS_REGION:-eu-north-1}"', SOURCE)
+        self.assertIn('INSTANCE_ID="${NOLAG_INSTANCE_ID:-i-03689e1af42827b20}"', SOURCE)
 
     def test_open_ports_pins_immutable_sha_for_the_later_deploy_stage(self):
         open_stage = SOURCE.split("  open-ports)", 1)[1].split("  deploy)", 1)[0]

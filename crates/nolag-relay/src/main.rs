@@ -1,3 +1,4 @@
+use anyhow::Context;
 use clap::Parser;
 use ed25519_dalek::SigningKey;
 use nolag_relay::{RelayAdminConfig, RelayConfig, RelayPolicy};

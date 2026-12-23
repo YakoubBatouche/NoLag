@@ -582,7 +582,7 @@ async fn coordinator_issue_session(
         relay_addr: state.relay_address,
         session_id,
         issued_at_unix: now,
-        expires_at_unix: now.saturating_add(900),
+        expires_at_unix: now.saturating_add(2 * 60 * 60),
         max_paths: 1,
         allowed_udp_destinations: request.destinations,
     };
@@ -596,7 +596,7 @@ async fn coordinator_issue_session(
         header::AUTHORIZATION,
         format!("Bearer {admin_token}").parse().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
     );
-    admin_provision_session(State(state.admin.clone()), admin_headers, Bytes::from(body)).await?;
+    let _ = admin_provision_session(State(state.admin.clone()), admin_headers, Bytes::from(body)).await?;
     Ok(Json(signed))
 }
 

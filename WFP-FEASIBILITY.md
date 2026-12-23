@@ -60,3 +60,44 @@ game process. It does not establish a routing capability. For the next lab,
 require a documented per-flow routing primitive that can select egress and
 bind its lifetime to the flow. Reject any design relying on an IP-wide
 route plus dynamic blocking filters or a periodic cleanup race.
+
+## Manual same-IP blocking variant
+
+The earlier matrix assumes other apps must continue direct. A separate trial
+could expressly allow blocking only that IP with fresh owner approval. Run
+python -B -m unittest tools.test_destination_lab. The synthetic model exercises
+288 combinations, abrupt child exit at eight committed boundaries, repeated
+recovery, release ordering and a failed route removal. SQLite represents
+durability. The model assumes atomic transitions, complete app and tuple
+metadata, complete reauthorization and a reliable independent recovery owner.
+It demonstrates necessary invariants only. It cannot certify Windows behavior.
+
+Never add an overriding permit. A candidate would combine independent deny
+conditions for mismatched app, protocol, source port or destination port, each
+limited to the exact peer. A missing field does not necessarily match an
+inequality condition. Require evidence of fail-closed classification when
+identity or port metadata is absent, including fragments and previously
+authorized flows. ALE policy changes can trigger reauthorization on the next
+packet. A policy transaction commit is not proof of a drain barrier for
+in-flight packets. File app IDs also do not uniquely identify a socket.
+Dynamic objects can vanish with their session. Persistent objects alone
+cannot atomically bind classification lifetime to a separate route manager.
+They can also leave traffic blocked after a crash.
+
+For a disposable authorized Windows lab require a durable recovery record,
+independent shutdown and cold-start reconciliation. Deny activation until
+guard readback and an enforceable data-plane barrier. Exercise BFE restart,
+reboot, partial commit, process death, stale port reuse and non-target
+same-IP sends already in progress. Observe only owned test datagram IDs on
+both sides of the tunnel. Release only owned filters after actual route
+removal, service stop and baseline checks. Keep recovery pending on any
+uncertainty. No supported barrier has yet been verified for this design.
+
+A cooperating sender selecting its own socket remains the demonstrated
+alternative. For applications that cannot opt in, evaluate managed per-app
+VPN traffic filters on a supported Windows edition or a vendor-supported
+signed steering component in a dedicated lab. Neither is approved for this
+PC. No activation fallback from automatic verification is permitted.
+
+https://learn.microsoft.com/windows-hardware/drivers/network/ale-re-authorization
+https://learn.microsoft.com/windows/client-management/mdm/vpnv2-csp

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 /// Keep ended destinations visible in Diagnostics for ten minutes. This cache is
 /// informational only; route filters are built from live FLOW records.
 pub const RECENT_DESTINATION_RETENTION: Duration = Duration::from_secs(600);
+pub const MAX_RECENT_DESTINATIONS: usize = 256;
 use thiserror::Error;
 
 pub const MAX_PACKET_FLOWS: usize = 1024;
@@ -229,10 +230,18 @@ impl PacketFlowRegistry {
     }
 
     fn remember_destination(&mut self, game_id: &str, tuple: &UdpFlowTuple, now: Instant) {
-        self.recent_destinations.insert(
-            (game_id.to_owned(), tuple.remote_address, tuple.remote_port),
-            now,
-        );
+        let key = (game_id.to_owned(), tuple.remote_address, tuple.remote_port);
+        if !self.recent_destinations.contains_key(&key)
+            && self.recent_destinations.len() >= MAX_RECENT_DESTINATIONS
+        {
+            if let Some(oldest_key) = self.recent_destinations.iter()
+                .min_by_key(|(_, last_seen)| **last_seen)
+                .map(|(existing, _)| existing.clone())
+            {
+                self.recent_destinations.remove(&oldest_key);
+            }
+        }
+        self.recent_destinations.insert(key, now);
     }
 
     pub fn flow_count_for_game(&self, game_id: &str) -> usize {
@@ -609,6 +618,27 @@ mod tests {
         let destinations = registry.observed_game_destinations(now + Duration::from_secs(121));
         assert_eq!(destinations.len(), 1);
         assert!(destinations[0].active);
+    }
+
+    #[test]
+    fn recent_destination_history_is_bounded() {
+        let mut registry = PacketFlowRegistry::default();
+        registry.set_process_snapshot(vec![identity(10, "valorant")]);
+        registry.select_game("valorant").unwrap();
+        let now = Instant::now();
+
+        for index in 0..(MAX_RECENT_DESTINATIONS + 40) {
+            let mut destination = tuple();
+            destination.remote_port = 1000 + index as u16;
+            registry.apply_flow_event(
+                &event(FlowEventKind::Established, 10, 1000 + index as u64, destination),
+                now + Duration::from_millis(index as u64),
+            ).unwrap();
+        }
+
+        let visible = registry.observed_game_destinations(now + Duration::from_secs(1));
+        assert_eq!(visible.len(), 64);
+        assert_eq!(registry.flow_count_for_game("valorant"), MAX_RECENT_DESTINATIONS + 40);
     }
 
     #[test]

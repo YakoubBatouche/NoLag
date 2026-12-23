@@ -35,6 +35,9 @@ function App() {
     ? "Checking Windows service status…"
     : "Mock mode is active. All route values are simulated.");
   const [testing, setTesting] = useState(false);
+  const [coordinatorUrl, setCoordinatorUrl] = useState("");
+  const [pairingCode, setPairingCode] = useState("");
+  const [pairing, setPairing] = useState(false);
   const [session, setSession] = useState(initialSession);
   const [controller] = useState(() => createSession(sendServiceCommand, setSession));
   const serviceStatus = useMemo(() => session.status && ({
@@ -255,6 +258,30 @@ function App() {
     }
   };
 
+  const handlePairDevice = async () => {
+    if (!nativeApp || pairing || !coordinatorUrl.trim() || !pairingCode.trim()) return;
+    setPairing(true);
+    try {
+      const result = await sendServiceCommand({
+        type: "pair_device",
+        coordinatorUrl: coordinatorUrl.trim(),
+        pairingCode
+      });
+      setPairingCode("");
+      if (result.ok) {
+        setNotice("This PC is paired with the private NoLag coordinator.");
+        await controller.request({ type: "get_status" });
+      } else {
+        setNotice(result.error?.message ?? "Device pairing failed.");
+      }
+    } catch (error) {
+      setPairingCode("");
+      setNotice("Device pairing failed: " + String(error));
+    } finally {
+      setPairing(false);
+    }
+  };
+
   const handleConnect = async () => {
     if (!nativeApp) {
       connect();
@@ -452,7 +479,17 @@ function App() {
             </div>}
           </section>}
           {page === "settings" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PREFERENCES</div><h1>Settings</h1><p>Configure how NoLag behaves.</p></div></div><div className="settings-panel"><div className="setting-row"><div><strong>Language</strong><small>Choose the application language.</small></div><select value={language} onChange={(e) => setLanguage(e.target.value as "en" | "fr" | "ar")}><option value="en">English</option><option value="fr">Français</option><option value="ar">العربية</option></select></div><div className="setting-row"><div><strong>Appearance</strong><small>Switch between dark and light themes.</small></div><button className="subtle-button" onClick={toggleTheme}>{theme === "dark" ? <Sun size={15}/> : <Moon size={15}/>} {theme === "dark" ? "Light theme" : "Dark theme"}</button></div><div className="setting-row"><div><strong>Capture backend</strong><small>WinDivert availability is reported by the Windows service. A verified driver package is required before connecting.</small></div><span className="status-tag">{nativeApp ? (serviceStatus?.captureAvailable ? "Available" : "Unavailable") : "Native app only"}</span></div><div className="setting-row"><div><strong>Telemetry</strong><small>Optional anonymous aggregate diagnostics. Off by default.</small></div><span className="status-tag">Off</span></div></div></section>}
-          {page === "account" && <section className="page"><div className="page-heading"><div><div className="eyebrow">PROFILE & LICENSE</div><h1>Account</h1><p>Manage your NoLag plan and license.</p></div></div><div className="account-card"><div className="account-avatar"><UserRound size={24}/></div><div><h2>Local demo account</h2><p>No account connected · Authentication is planned for the coordinator milestone.</p></div><span className="status-tag">Free · Mock</span></div></section>}
+          {page === "account" && <section className="page">
+            <div className="page-heading"><div><div className="eyebrow">PRIVATE TEST DEVICE</div><h1>Account</h1><p>Pair this PC with your self-hosted NoLag test server.</p></div></div>
+            <div className="account-card"><div className="account-avatar"><UserRound size={24}/></div><div><h2>{serviceStatus?.coordinatorPaired ? "Device paired" : "Not paired"}</h2><p>{nativeApp ? (serviceStatus?.coordinatorPaired ? "This Windows device has a protected coordinator token. Connect can request fresh League sessions." : "Pair once with the HTTPS address and one-time code from your private test server.") : "Pairing is available in the installed Windows app."}</p></div><span className="status-tag">{nativeApp ? (serviceStatus?.coordinatorPaired ? "Paired" : "Unpaired") : "Native app required"}</span></div>
+            {!serviceStatus?.coordinatorPaired && <div className="coordinator-card">
+              <h2>Private coordinator</h2>
+              <p>Use an HTTPS origin only. Your one-time code is sent to that server once and then cleared from this form.</p>
+              <label>Coordinator HTTPS URL<input type="url" autoComplete="url" placeholder="https://your-private-test-domain" value={coordinatorUrl} onChange={(event) => setCoordinatorUrl(event.target.value)} disabled={!nativeApp || pairing}/></label>
+              <label>One-time pairing code<input type="password" autoComplete="one-time-code" value={pairingCode} onChange={(event) => setPairingCode(event.target.value)} disabled={!nativeApp || pairing}/></label>
+              <button className="primary-button" type="button" onClick={() => { void handlePairDevice(); }} disabled={!nativeApp || pairing || coordinatorUrl.trim().length === 0 || pairingCode.length < 32}>{pairing ? "Pairing…" : "Pair this PC"}</button>
+            </div>}
+          </section>}
 
           <footer className="page-footer"><span><span className="footer-dot" /> {nativeApp ? view.label : "Mock environment · no traffic is being redirected"}</span><span>NOLAG · 0.1.0</span></footer>
         </main>
@@ -461,7 +498,7 @@ function App() {
       <div className="bottom-connect">
         <div className="connect-game"><div className="mini-game-icon">{(view.routed ? view.game : game.name).slice(0,1)}</div><div><strong>{view.routed ? view.game : game.name}</strong><small>{nativeApp ? (view.region ?? view.label) : (sessionConnected ? "Mock session running" : "Ready to optimize")}</small></div><ChevronDown size={14}/></div>
         <div className="connect-controls"><label>{nativeApp ? "Relay location" : "Region"} <select disabled={locked || (nativeApp && !serviceStatus?.probeIdentity)} value={view.region ?? selectedRegion} onChange={(e) => setRegion(e.target.value)}>{view.routed ? <option>{view.region}</option> : <><option>Frankfurt</option><option>Paris</option><option>London</option><option>Stockholm</option><option>Madrid</option><option>Istanbul</option></>}</select></label><label>Mode <select disabled={locked || nativeApp} value={routeMode} onChange={(e) => setRouteMode(e.target.value as typeof routeMode)}><option value="smart">{nativeApp ? "Single destination" : "Auto / Smart"}</option><option value="single-best">Single best</option><option value="always-multipath" disabled>Always multipath (not available)</option><option value="manual" disabled={nativeApp}>Manual{nativeApp ? " (requires multiple configured paths)" : ""}</option></select></label></div>
-        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && (view.probeBlocked || !serviceStatus?.probeIdentity))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && session.pending !== "connect" && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={session.pending === "connect" ? handleCancel : sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending === "connect" ? "Cancel" : session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
+        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && (view.probeBlocked || !serviceStatus?.coordinatorPaired))} title={nativeApp ? "Test the signed relay while disconnected" : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && session.pending !== "connect" && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={session.pending === "connect" ? handleCancel : sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending === "connect" ? "Cancel" : session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
       </div>
     </div>
   );

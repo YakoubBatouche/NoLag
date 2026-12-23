@@ -9,6 +9,7 @@ export type ServiceCommand =
   | { type: "start_league_trial" }
   | { type: "stop_private_trial" }
   | { type: "get_status" }
+  | { type: "pair_device"; coordinatorUrl: string; pairingCode: string }
   | { type: "disconnect" }
   | { type: "connect"; gameId: string; regionId: string; routingMode: RoutingMode }
   | { type: "compare_local"; gameId: string; regionId: string }
@@ -52,6 +53,7 @@ export interface ServiceStatus {
   trafficRedirected: boolean;
   flowObserverActive: boolean;
   flowObserverMessage: string;
+  coordinatorPaired: boolean;
   observedGameDestinations?: ObservedGameDestination[];
   activeGameId: string | null;
   activeRegionId: string | null;

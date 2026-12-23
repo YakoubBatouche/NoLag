@@ -14,15 +14,23 @@ $installRoot = Join-Path $env:ProgramFiles 'NoLag'
 $appExe = Join-Path $installRoot 'nolag-desktop.exe'
 $uninstaller = Join-Path $installRoot 'uninstall.exe'
 $serviceExe = Join-Path $installRoot 'nolag-service.exe'
-$driver = Join-Path $installRoot 'drivers\\WinDivert64.sys'
+$driver = Join-Path $installRoot 'drivers\WinDivert64.sys'
 $serviceName = 'NoLagNetworkService'
 $registryView = [Microsoft.Win32.RegistryView]::Registry64
 $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $registryView)
-$uninstallSubkey = 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\NoLag'
+$uninstallSubkey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\NoLag'
 
 function Get-RegistrySubKey {
     param([string]$Path)
     return $baseKey.OpenSubKey($Path, $false)
+}
+
+function Test-RegistrySubKeyExists {
+    param([string]$Path)
+    $key = Get-RegistrySubKey $Path
+    if ($null -eq $key) { return $false }
+    $key.Dispose()
+    return $true
 }
 
 function Invoke-NoLagInstaller {
@@ -48,9 +56,12 @@ function Test-NoLagInstall {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "[$Phase] Required installed file is missing: $path" }
     }
     $service = Get-Service -Name $serviceName -ErrorAction Stop
-    if ($service.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Running) {
-        throw "[$Phase] NoLagNetworkService is not running. Current state: $($service.Status)."
+    try {
+        if ($service.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Running) {
+            throw "[$Phase] NoLagNetworkService is not running. Current state: $($service.Status)."
+        }
     }
+    finally { $service.Dispose() }
     $uninstallKey = Get-RegistrySubKey $uninstallSubkey
     if ($null -eq $uninstallKey) { throw "[$Phase] Windows Apps & Features registration is missing." }
     try {
@@ -60,7 +71,7 @@ function Test-NoLagInstall {
         }
     }
     finally { $uninstallKey.Dispose() }
-    $protectedConfig = Get-RegistrySubKey 'SOFTWARE\\NoLag'
+    $protectedConfig = Get-RegistrySubKey 'SOFTWARE\NoLag'
     if ($null -eq $protectedConfig) { throw "[$Phase] Protected NoLag service configuration was not created." }
     $protectedConfig.Dispose()
 
@@ -74,7 +85,10 @@ function Test-NoLagInstall {
     }
     finally {
         $app.Refresh()
-        if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
+        if (-not $app.HasExited) {
+            Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+            Wait-Process -Id $app.Id -Timeout 10 -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -87,7 +101,7 @@ function Invoke-NoLagUninstall {
     if (Test-Path -LiteralPath $appExe) { throw "[$Phase] Desktop executable remains after uninstall." }
     if (Test-Path -LiteralPath $serviceExe) { throw "[$Phase] NoLag service executable remains after uninstall." }
     if ($null -ne (Get-RegistrySubKey $uninstallSubkey)) { throw "[$Phase] Stale Windows Apps & Features registration remains after uninstall." }
-    if ($null -ne (Get-RegistrySubKey 'SOFTWARE\\NoLag')) { throw "[$Phase] Protected NoLag service configuration remains after uninstall." }
+    if ($null -ne (Get-RegistrySubKey 'SOFTWARE\NoLag')) { throw "[$Phase] Protected NoLag service configuration remains after uninstall." }
     Write-Host "[$Phase] Uninstall removed the service, application, and registry entries."
 }
 
@@ -95,7 +109,7 @@ try {
     if (Test-Path -LiteralPath $installRoot) { throw "Unexpected pre-existing NoLag install directory on clean runner: $installRoot" }
     if ($null -ne (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) { throw 'Unexpected pre-existing NoLagNetworkService on clean runner.' }
     if ($null -ne (Get-RegistrySubKey $uninstallSubkey)) { throw 'Unexpected pre-existing NoLag uninstall registration on clean runner.' }
-    if ($null -ne (Get-RegistrySubKey 'SOFTWARE\\NoLag')) { throw 'Unexpected pre-existing protected NoLag registry key on clean runner.' }
+    if ($null -ne (Get-RegistrySubKey 'SOFTWARE\NoLag')) { throw 'Unexpected pre-existing protected NoLag registry key on clean runner.' }
 
     # Reproduce the user's failure: a failed old uninstall left only the Tauri
     # uninstall key behind while the actual NoLag installation directory is gone.

@@ -45,8 +45,11 @@ if ($null -ne $service) {
     $scOutput = & $scExe config $serviceName 'start=' 'disabled' 2>&1
     $scExitCode = $LASTEXITCODE
     $scOutput | ForEach-Object { Write-Host $_ }
-    if ($scExitCode -ne 0) {
+    if ($scExitCode -notin @(0, 1072)) {
         throw "Could not temporarily disable the NoLag service before upgrade (sc.exe exit code $scExitCode)."
+    }
+    if ($scExitCode -eq 1072) {
+        Write-Host 'The NoLag service is already marked for deletion; continuing with its stopped files.'
     }
 
     if ($service.State -ne 'Stopped') {

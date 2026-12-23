@@ -1,0 +1,347 @@
+#!/usr/bin/env bash
+# Staged AWS CloudShell setup for the existing NoLag test EC2 instance.
+# No instance, role, volume, EIP or security group is created.
+set -Eeuo pipefail
+
+REGION="§{AWS_REGION:-eu-north-1}"
+INSTANCE_ID="§{NOLAG_INSTANCE_ID:-i-03689e1af42827b20}"
+STATE_DIR="§{HOME}/.nolag-cloudshell"
+BACKUP_FILE="$STATE_DIR/latest-backup.json"
+REPO="YakoubBatouche/NoLag"
+BRANCH="feature/route-measurements"
+IMAGE_NAME="ghcr.io/yakoubbatouche/nolag-relay"
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  bash aws-cloudshell-setup.sh preflight
+  bash aws-cloudshell-setup.sh backup
+  bash aws-cloudshell-setup.sh open-ports
+  bash aws-cloudshell-setup.sh deploy [40-character-commit-sha]
+
+Stages:
+  preflight   Read-only EC2, EBS, security-group and SSM review.
+  backup      Create/wait for crash-consistent snapshots of all attached EBS volumes.
+  open-ports  After backup, add only TCP 80/443 and UDP 4434; requires confirmation.
+  deploy      After backup and ports, deploy through SSM; requires a public GHCR image.
+
+Defaults: existing NoLag instance in eu-north-1.
+Override with AWS_REGION or NOLAG_INSTANCE_ID.
+The helper never stops, reboots, resizes or replaces the EC2 instance.
+USAGE
+}
+MODE="§{1:-preflight}"
+if [[ "$MODE" == "-h" || "$MODE" == "--help" || "$MODE" == "help" ]]; then usage; exit 0; fi
+case "$MODE" in preflight|backup|open-ports|deploy) ;; *) usage >&2; exit 2 ;; esac
+
+fail() { printf 'NoLag CloudShell: %s\n' "$*" >&2; exit 1; }
+note() { printf '\n== %s ==\n' "$*"; }
+
+for tool in aws jq curl base64 sha256sum; do
+  command -v "$tool" >/dev/null 2>&1 || fail "required CloudShell tool missing: $tool"
+done
+mkdir -p "$STATE_DIR"
+chmod 0700 "$STATE_DIR"
+
+ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" \
+  || fail "AWS CLI is not signed in. Open CloudShell in the intended account."
+CALLER_ARN="$(aws sts get-caller-identity --query Arn --output text)"
+INSTANCE_JSON="$(aws ec2 describe-instances --region "$REGION" --instance-ids "$INSTANCE_ID" \
+  --query 'Reservations[0].Instances[0]' --output json 2>/dev/null)" \
+  || fail "cannot describe $INSTANCE_ID in $REGION; check account, region and EC2 read permission"
+
+[[ "$(jq -r '.InstanceId // empty' <<<"$INSTANCE_JSON")" == "$INSTANCE_ID" ]] || fail "no matching EC2 instance"
+INSTANCE_STATE="$(jq -r '.State.Name' <<<"$INSTANCE_JSON")"
+INSTANCE_TYPE="$(jq -r '.InstanceType' <<<"$INSTANCE_JSON")"
+PUBLIC_IPV4="$(jq -r '.PublicIpAddress // empty' <<<"$INSTANCE_JSON")"
+PRIVATE_IPV4="$(jq -r '.PrivateIpAddress // empty' <<<"$INSTANCE_JSON")"
+SG_IDS=($(jq -r '.SecurityGroups[].GroupId' <<<"$INSTANCE_JSON"))
+VOLUME_IDS=($(jq -r '.BlockDeviceMappings[].Ebs.VolumeId' <<<"$INSTANCE_JSON"))
+[[ "$INSTANCE_STATE" == "running" ]] || fail "instance is $INSTANCE_STATE; this helper will not start or stop it"
+[[ -n "$PUBLIC_IPV4" ]] || fail "instance has no public IPv4; public HTTPS relay cannot be configured"
+[[ §{#SG_IDS[@]} -gt 0 ]] || fail "instance has no security groups"
+[[ §{#VOLUME_IDS[@]} -gt 0 ]] || fail "instance has no EBS volumes"
+
+SSM_STATUS="$(aws ssm describe-instance-information --region "$REGION" \
+  --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
+  --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)"
+[[ "$SSM_STATUS" == "Online" ]] || SSM_STATUS="Not online / not registered"
+
+show_instance() {
+  note "AWS account and existing instance (read-only)"
+  printf 'Account:       %s\nCaller:        %s\nRegion:        %s\nInstance:      %s\nState/type:    %s / %s\nPublic IPv4:   %s\nPrivate IPv4:  %s\nTest hostname: %s.nip.io\nSSM status:    %s\n' \
+    "$ACCOUNT_ID" "$CALLER_ARN" "$REGION" "$INSTANCE_ID" "$INSTANCE_STATE" "$INSTANCE_TYPE" \
+    "$PUBLIC_IPV4" "$PRIVATE_IPV4" "$PUBLIC_IPV4" "$SSM_STATUS"
+  printf 'Security groups: %s\nEBS volumes:     %s\n' "§{SG_IDS[*]}" "§{VOLUME_IDS[*]}"
+  aws ec2 describe-volumes --region "$REGION" --volume-ids "§{VOLUME_IDS[@]}" \
+    --query 'Volumes[].{VolumeId:VolumeId,GiB:Size,Type:VolumeType,Encrypted:Encrypted,State:State}' \
+    --output table
+  printf '\nCurrent ingress rules:\n'
+  aws ec2 describe-security-groups --region "$REGION" --group-ids "§{SG_IDS[@]}" \
+    --query 'SecurityGroups[].{GroupId:GroupId,GroupName:GroupName,Ingress:IpPermissions}' --output json \
+    | jq -r '.[] | "GROUP \(.GroupId) (\(.GroupName))\n" + (.Ingress | tojson)'
+}
+
+backup_is_complete() {
+  [[ -s "$BACKUP_FILE" ]] || return 1
+  local set snapshot_json completed_count
+  set="$(jq -r '.BackupSet // empty' "$BACKUP_FILE")"
+  [[ -n "$set" ]] || return 1
+  snapshot_json="$(aws ec2 describe-snapshots --region "$REGION" --owner-ids self \
+    --snapshot-ids $(jq -r '.SnapshotIds[]' "$BACKUP_FILE") --output json 2>/dev/null)" || return 1
+  completed_count="$(jq '[.Snapshots[] | select(.State == "completed")] | length' <<<"$snapshot_json")"
+  [[ "$completed_count" -eq "§{#VOLUME_IDS[@]}" ]] || return 1
+  [[ "$(jq '.Snapshots | length' <<<"$snapshot_json")" -eq "§{#VOLUME_IDS[@]}" ]] || return 1
+  jq -e --arg id "$INSTANCE_ID" --arg set "$set" \
+    'all(.Snapshots[]; any(.Tags[]?; .Key == "NoLagInstanceId" and .Value == $id) and any(.Tags[]?; .Key == "NoLagBackupSet" and .Value == $set))' \
+    <<<"$snapshot_json" >/dev/null || return 1
+  return 0
+}
+
+require_backup() {
+  backup_is_complete || fail "no verified completed NoLag snapshot set found. Run '$0 backup' first."
+  printf 'Verified completed snapshot set: %s\n' "$(jq -r '.BackupSet' "$BACKUP_FILE")"
+  jq -r '.SnapshotIds[]' "$BACKUP_FILE" | sed 's/^/  /'
+}
+
+rule_is_open_to_world() {
+  local group="$1" protocol="$2" port="$3" sg_json
+  sg_json="$(aws ec2 describe-security-groups --region "$REGION" --group-ids "$group" --output json)"
+  jq -e --arg proto "$protocol" --argjson port "$port" '
+    any(.SecurityGroups[0].IpPermissions[]?;
+      ((.IpProtocol == "-1") or
+       (.IpProtocol == $proto and .FromPort != null and .ToPort != null
+        and .FromPort <= $port and .ToPort >= $port))
+      and any(.IpRanges[]?; .CidrIp == "0.0.0.0/0"))
+  ' <<<"$sg_json" >/dev/null
+}
+
+ensure_port() {
+  local group="$1" protocol="$2" port="$3" eni_json other_instances
+  if rule_is_open_to_world "$group" "$protocol" "$port"; then
+    printf 'Already allowed: %s %s/%s\n' "$group" "$protocol" "$port"
+    return
+  fi
+  eni_json="$(aws ec2 describe-network-interfaces --region "$REGION" \
+    --filters "Name=group-id,Values=$group" --output json)"
+  other_instances="$(jq -r --arg id "$INSTANCE_ID" \
+    '[.NetworkInterfaces[].Attachment.InstanceId | select(. != null and . != $id)] | unique | join(",")' \
+    <<<"$eni_json")"
+  [[ -z "$other_instances" ]] || fail "security group $group is shared with other instances ($other_instances); refusing to broaden it"
+  aws ec2 authorize-security-group-ingress --region "$REGION" --group-id "$group" \
+    --protocol "$protocol" --port "$port" --cidr 0.0.0.0/0 >/dev/null \
+    || fail "could not add $protocol/$port to $group"
+  printf 'Added: %s %s/%s from 0.0.0.0/0\n' "$group" "$protocol" "$port"
+}
+
+case "$MODE" in
+  preflight)
+    show_instance
+    cat <<'INFO'
+Preflight made no AWS changes.
+Run the next stages separately and review each prompt:
+  backup      billable EBS snapshots; requires typed confirmation.
+  open-ports  TCP 80/443 and UDP 4434 only; requires typed confirmation.
+  deploy      SSM installation; requires backup, ports, public image and SSM Online.
+INFO
+    ;;
+
+  backup)
+    show_instance
+    VOLUME_JSON="$(aws ec2 describe-volumes --region "$REGION" --volume-ids "§{VOLUME_IDS[@]}" --output json)"
+    TOTAL_GIB="$(jq '[.Volumes[].Size] | add' <<<"$VOLUME_JSON")"
+    BACKUP_SET="$(date -u +%Y%m%dT%H%M%SZ)"
+    printf 'This creates one crash-consistent snapshot per attached EBS volume.\n'
+    printf 'Instance: %s | volumes: %s | provisioned capacity: %s GiB\n' "$INSTANCE_ID" "§{#VOLUME_IDS[@]}" "$TOTAL_GIB"
+    printf 'EBS snapshots incur storage charges. Actual stored data/cost cannot be inferred from provisioned GiB alone; review current EBS pricing for %s.\n' "$REGION"
+    read -r -p 'Type CREATE NOLAG SNAPSHOTS to continue: ' approval
+    [[ "$approval" == "CREATE NOLAG SNAPSHOTS" ]] || fail "snapshot creation cancelled"
+    RAW="$(aws ec2 create-snapshots --region "$REGION" \
+      --instance-specification "InstanceId=$INSTANCE_ID" \
+      --description "NoLag pre-deployment rollback point $BACKUP_SET" \
+      --copy-tags-from-source volume \
+      --tag-specifications "ResourceType=snapshot,Tags=[{Key=Name,Value=NoLag-predeploy-$BACKUP_SET},{Key=NoLagInstanceId,Value=$INSTANCE_ID},{Key=NoLagBackupSet,Value=$BACKUP_SET},{Key=Purpose,Value=predeployment-rollback}]" \
+      --output json)"
+    SNAPSHOT_IDS=($(jq -r '.Snapshots[].SnapshotId' <<<"$RAW"))
+    [[ "§{#SNAPSHOT_IDS[@]}" -eq "§{#VOLUME_IDS[@]}" ]] || fail "AWS did not return one snapshot per attached volume"
+    printf 'Created snapshots: %s\n' "§{SNAPSHOT_IDS[*]}"
+    aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "§{SNAPSHOT_IDS[@]}"
+    FINAL="$(aws ec2 describe-snapshots --region "$REGION" --owner-ids self --snapshot-ids "§{SNAPSHOT_IDS[@]}" --output json)"
+    [[ "$(jq '[.Snapshots[] | select(.State == "completed")] | length' <<<"$FINAL")" -eq "§{#VOLUME_IDS[@]}" ]] \
+      || fail "not every snapshot reached completed state"
+    jq -n --arg instance "$INSTANCE_ID" --arg region "$REGION" --arg set "$BACKUP_SET" \
+      --argjson ids "$(jq -c '.Snapshots[].SnapshotId' <<<"$FINAL" | jq -s '.')" \
+      --argjson snapshots "$(jq -c '.Snapshots' <<<"$FINAL")" \
+      '{InstanceId:$instance,Region:$region,BackupSet:$set,SnapshotIds:$ids,Snapshots:$snapshots,CreatedAt:(now|todate)}' \
+      > "$BACKUP_FILE"
+    chmod 0600 "$BACKUP_FILE"
+    printf '\nCompleted snapshot set saved in CloudShell: %s\n' "$BACKUP_FILE"
+    printf 'Snapshots are completed, but a full restore has not been rehearsed.\n'
+    ;;
+
+  open-ports)
+    require_backup
+    show_instance
+    cat <<'PORTS'
+This stage can add only:
+  TCP 80    Caddy HTTP/ACME challenge
+  TCP 443   HTTPS coordinator API
+  UDP 4434  authenticated NoLag relay
+All three are opened to 0.0.0.0/0. No SSH, admin (8090), health (8088) or coordinator HTTP (8091) rule is changed.
+INFO
+    read -r -p 'Type OPEN NOLAG TEST PORTS to continue: ' approval
+    [[ "$approval" == "OPEN NOLAG TEST PORTS" ]] || fail "security-group changes cancelled"
+    for group in "§{SG_IDS[@]}"; do
+      ensure_port "$group" tcp 80
+      ensure_port "$group" tcp 443
+      ensure_port "$group" udp 4434
+    done
+    printf '\nIngress setup complete. Existing SSH and unrelated rules were left untouched.\n'
+    ;;
+
+  deploy)
+    require_backup
+    for group in "§{SG_IDS[@]}"; do
+      rule_is_open_to_world "$group" tcp 80 || fail "TCP 80 is not open in $group; run open-ports first"
+      rule_is_open_to_world "$group" tcp 443 || fail "TCP 443 is not open in $group; run open-ports first"
+      rule_is_open_to_world "$group" udp 4434 || fail "UDP 4434 is not open in $group; run open-ports first"
+    done
+    [[ "$SSM_STATUS" == "Online" ]] || fail "SSM is not Online. Attach AmazonSSMManagedInstanceCore to the existing instance role and ensure SSM Agent can reach Systems Manager; this helper will not edit IAM."
+
+    IMAGE_SHA="§{2:-}"
+    if [[ -z "$IMAGE_SHA" ]]; then
+      IMAGE_SHA="$(curl -fsSL "https://api.github.com/repos/$REPO/git/ref/heads/$BRANCH" | jq -r '.object.sha')"
+    fi
+    [[ "$IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "image SHA must be a 40-character lowercase commit SHA"
+    IMAGE_TAG="sha-$IMAGE_SHA"
+    note "Checking that the immutable GHCR image is publicly pullable"
+    GHCR_TOKEN="$(curl -fsSL "https://ghcr.io/token?scope=repository:yakoubbatouche/nolag-relay:pull&service=ghcr.io" \
+      | jq -r '.token // .access_token // empty')"
+    [[ -n "$GHCR_TOKEN" ]] || fail "could not obtain anonymous GHCR pull token"
+    HTTP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' \
+      -H "Authorization: Bearer $GHCR_TOKEN" \
+      -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+      "https://ghcr.io/v2/yakoubbatouche/nolag-relay/manifests/$IMAGE_TAG")"
+    unset GHCR_TOKEN
+    [[ "$HTTP_CODE" == "200" ]] || fail "GHCR image $IMAGE_TAG is not anonymously pullable (HTTP $HTTP_CODE). Publish the image and set its package visibility to Public before deploying."
+    note "Ready to deploy existing EC2 test node"
+    printf 'Instance: %s\nImage: %s:%s\nDomain: https://%s.nip.io\n' "$INSTANCE_ID" "$IMAGE_NAME" "$IMAGE_TAG" "$PUBLIC_IPV4"
+    printf 'A 12-hour one-time device-pairing code will be generated on the EC2 host.\n'
+    read -r -p 'Type DEPLOY NOLAG TEST RELAY to continue: ' approval
+    [[ "$approval" == "DEPLOY NOLAG TEST RELAY" ]] || fail "deployment cancelled"
+
+    REMOTE_SCRIPT="$(cat <<'REMOTE_EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+IMAGE_SHA="@@IMAGE_SHA@@"
+PUBLIC_IPV4="@@PUBLIC_IPV4@@"
+IMAGE="ghcr.io/yakoubbatouche/nolag-relay:sha-$IMAGE_SHA"
+DOMAIN="$PUBLIC_IPV4.nip.io"
+COMPOSE_VERSION="v5.6.1"
+COMPOSE_SHA256="822036fa8641d8fb144184480e1e76d2d3700f4351b242bd22a165af9cf5f273"
+
+source /etc/os-release
+[[ "$ID" == "amzn" && "$VERSION_ID" == 2023* ]] || { echo "Expected Amazon Linux 2023; found $PRETTY_NAME"; exit 1; }
+[[ "$(uname -m)" == "x86_64" ]] || { echo "Expected x86_64 EC2 architecture"; exit 1; }
+[[ ! -e /etc/nolag/relay.env && ! -e /etc/nolag/coordinator-private.hex ]] || {
+  echo "Existing NoLag config/key found. Refusing to overwrite; inspect and back it up first."; exit 1;
+}
+
+dnf install -y docker curl git jq openssl
+systemctl enable --now docker
+install -d -m 0755 /usr/local/lib/docker/cli-plugins
+curl -fsSL "https://github.com/docker/compose/releases/download/$COMPOSE_VERSION/docker-compose-linux-x86_64" \
+  -o /usr/local/lib/docker/cli-plugins/docker-compose
+echo "$COMPOSE_SHA256  /usr/local/lib/docker/cli-plugins/docker-compose" | sha256sum -c -
+chmod 0755 /usr/local/lib/docker/cli-plugins/docker-compose
+docker compose version
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+git clone --depth 1 --single-branch --branch feature/route-measurements \
+  https://github.com/YakoubBatouche/NoLag.git "$WORK/repo"
+install -d -m 0755 /opt/nolag/relay /etc/nolag
+install -d -m 0700 -o 65532 -g 65532 /var/lib/nolag/coordinator
+install -d -m 0700 -o 1000 -g 1000 /var/lib/nolag/caddy-data /var/lib/nolag/caddy-config
+install -m 0644 "$WORK/repo/deploy/relay/compose.yaml" /opt/nolag/relay/compose.yaml
+install -m 0644 "$WORK/repo/deploy/relay/Caddyfile" /opt/nolag/relay/Caddyfile
+install -m 0755 "$WORK/repo/deploy/relay/deploy.sh" /opt/nolag/relay/deploy.sh
+install -m 0644 "$WORK/repo/deploy/relay/policy.example.json" /etc/nolag/relay-policy.json
+
+docker pull "$IMAGE"
+docker run --rm --network none --user 0 --volume /etc/nolag:/etc/nolag:rw \
+  --entrypoint /usr/local/bin/nolag-relay-keygen "$IMAGE" \
+  --private-key /etc/nolag/coordinator-private.hex --public-key /etc/nolag/coordinator-public.hex
+chown 65532:65532 /etc/nolag/coordinator-private.hex
+chmod 0400 /etc/nolag/coordinator-private.hex
+
+ADMIN_TOKEN="$(openssl rand -hex 32)"
+PAIRING_CODE="$(openssl rand -hex 32)"
+PAIRING_EXPIRES="$(( $(date -u +%s) + 12 * 60 * 60 ))"
+PUBLIC_KEY="$(cat /etc/nolag/coordinator-public.hex)"
+umask 077
+cat > /etc/nolag/relay.env <<EOF
+NOLAG_RELAY_IMAGE_TAG=sha-$IMAGE_SHA
+NOLAG_RELAY_ADMIN_BIND=127.0.0.1:8090
+NOLAG_RELAY_ADMIN_TOKEN=$ADMIN_TOKEN
+NOLAG_COORDINATOR_PUBLIC_KEY=$PUBLIC_KEY
+NOLAG_COORDINATOR_BIND=127.0.0.1:8091
+NOLAG_COORDINATOR_RELAY_ADDRESS=$PUBLIC_IPV4:4434
+NOLAG_COORDINATOR_PAIRING_CODE=$PAIRING_CODE
+NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX=$PAIRING_EXPIRES
+NOLAG_COORDINATOR_DOMAIN=$DOMAIN
+NOLAG_COORDINATOR_SIGNING_KEY_FILE=/etc/nolag/coordinator-private.hex
+NOLAG_COORDINATOR_SIGNING_KEY_HOST_FILE=/etc/nolag/coordinator-private.hex
+NOLAG_COORDINATOR_STATE_FILE=/var/lib/nolag/coordinator/device.json
+NOLAG_COORDINATOR_STATE_DIR=/var/lib/nolag/coordinator
+NOLAG_COORDINATOR_CADDY_DATA_DIR=/var/lib/nolag/caddy-data
+NOLAG_COORDINATOR_CADDY_CONFIG_DIR=/var/lib/nolag/caddy-config
+EOF
+chmod 0600 /etc/nolag/relay.env
+
+bash /opt/nolag/relay/deploy.sh
+printf '\nCOORDINATOR_URL=https://%s\n' "$DOMAIN"
+printf 'PAIRING_CODE=%s\n' "$PAIRING_CODE"
+printf 'PAIRING_CODE_EXPIRES_UTC=%s\n' "$(date -u -d "@$PAIRING_EXPIRES" '+%Y-%m-%d %H:%M:%S UTC')"
+printf 'RELAY_UDP=%s:4434\n' "$PUBLIC_IPV4"
+printf 'Pair this one PC before expiry. Private key and admin token were not printed.\n'
+REMOTE_EOF
+)"
+    REMOTE_SCRIPT="§{REMOTE_SCRIPT//@@IMAGE_SHA@@/$IMAGE_SHA}"
+    REMOTE_SCRIPT="§{REMOTE_SCRIPT//@@PUBLIC_IPV4@@/$PUBLIC_IPV4}"
+    B64="$(printf '%s' "$REMOTE_SCRIPT" | base64 | tr -d '\n')"
+    COMMAND_TEXT="printf '%s' '$B64' | base64 -d > /tmp/nolag-cloudshell-deploy.sh && chmod 0700 /tmp/nolag-cloudshell-deploy.sh && /bin/bash /tmp/nolag-cloudshell-deploy.sh"
+    PARAM_FILE="$(mktemp)"
+    trap 'rm -f "$PARAM_FILE"' EXIT
+    jq -n --arg command "$COMMAND_TEXT" '{commands:[$command]}' > "$PARAM_FILE"
+    COMMAND_ID="$(aws ssm send-command --region "$REGION" --instance-ids "$INSTANCE_ID" \
+      --document-name AWS-RunShellScript --comment "NoLag private Stockholm test relay deployment" \
+      --timeout-seconds 1800 --parameters "file://$PARAM_FILE" \
+      --query 'Command.CommandId' --output text)"
+    rm -f "$PARAM_FILE"
+    trap - EXIT
+    printf 'SSM command: %s\n' "$COMMAND_ID"
+    for attempt in $(seq 1 180); do
+      INVOCATION="$(aws ssm get-command-invocation --region "$REGION" \
+        --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --output json 2>/dev/null || true)"
+      STATUS="$(jq -r '.Status // empty' <<<"$INVOCATION" 2>/dev/null || true)"
+      case "$STATUS" in
+        Success)
+          printf '\n--- EC2 deployment output ---\n'
+          jq -r '.StandardOutputContent // empty' <<<"$INVOCATION"
+          printf '\nSSM deployment completed successfully.\n'
+          exit 0
+          ;;
+        Failed|TimedOut|Cancelled|Cancelling)
+          printf '\n--- EC2 deployment output ---\n'
+          jq -r '.StandardOutputContent // empty' <<<"$INVOCATION"
+          printf '\n--- EC2 deployment errors ---\n' >&2
+          jq -r '.StandardErrorContent // empty' <<<"$INVOCATION" >&2
+          fail "SSM deployment ended with status $STATUS"
+          ;;
+      esac
+      sleep 5
+    done
+    fail "SSM command is still running. Command ID: $COMMAND_ID. Check Systems Manager > Run Command; do not launch a second deployment."
+    ;;
+esac

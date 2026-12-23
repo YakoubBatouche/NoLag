@@ -1,0 +1,127 @@
+#requires -Version 5.1
+#requires -RunAsAdministrator
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+    [string]$InstallerPath
+)
+
+$ErrorActionPreference = 'Stop'
+if ($env:OS -ne 'Windows_NT') { throw 'The NoLag install lifecycle test must run on Windows.' }
+$installer = (Resolve-Path -LiteralPath $InstallerPath).Path
+$installRoot = Join-Path $env:ProgramFiles 'NoLag'
+$appExe = Join-Path $installRoot 'nolag-desktop.exe'
+$uninstaller = Join-Path $installRoot 'uninstall.exe'
+$serviceExe = Join-Path $installRoot 'nolag-service.exe'
+$driver = Join-Path $installRoot 'drivers\\WinDivert64.sys'
+$serviceName = 'NoLagNetworkService'
+$registryView = [Microsoft.Win32.RegistryView]::Registry64
+$baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $registryView)
+$uninstallSubkey = 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\NoLag'
+
+function Get-RegistrySubKey {
+    param([string]$Path)
+    return $baseKey.OpenSubKey($Path, $false)
+}
+
+function Invoke-NoLagInstaller {
+    param([string]$Phase)
+    Write-Host "[$Phase] Running NoLag setup silently..."
+    $process = Start-Process -FilePath $installer -ArgumentList @('/S') -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw "NoLag installer failed during $Phase with exit code $($process.ExitCode)." }
+}
+
+function Wait-NoLagServiceRemoved {
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
+        if ($null -eq $service) { return }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'NoLagNetworkService remained registered after uninstall.'
+}
+
+function Test-NoLagInstall {
+    param([string]$Phase)
+    foreach ($path in @($appExe, $uninstaller, $serviceExe, $driver)) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "[$Phase] Required installed file is missing: $path" }
+    }
+    $service = Get-Service -Name $serviceName -ErrorAction Stop
+    if ($service.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Running) {
+        throw "[$Phase] NoLagNetworkService is not running. Current state: $($service.Status)."
+    }
+    $uninstallKey = Get-RegistrySubKey $uninstallSubkey
+    if ($null -eq $uninstallKey) { throw "[$Phase] Windows Apps & Features registration is missing." }
+    try {
+        $uninstallString = [string]$uninstallKey.GetValue('UninstallString')
+        if ([string]::IsNullOrWhiteSpace($uninstallString) -or -not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
+            throw "[$Phase] Windows uninstall registration does not point to a real uninstaller."
+        }
+    }
+    finally { $uninstallKey.Dispose() }
+    $protectedConfig = Get-RegistrySubKey 'SOFTWARE\\NoLag'
+    if ($null -eq $protectedConfig) { throw "[$Phase] Protected NoLag service configuration was not created." }
+    $protectedConfig.Dispose()
+
+    Write-Host "[$Phase] Installed files, Windows service, and uninstall registry registration verified."
+    Write-Host "[$Phase] Testing the installed desktop process startup..."
+    $app = Start-Process -FilePath $appExe -PassThru
+    try {
+        Start-Sleep -Seconds 8
+        $app.Refresh()
+        if ($app.HasExited) { throw "[$Phase] Installed NoLag desktop exited during startup (exit code $($app.ExitCode))." }
+    }
+    finally {
+        $app.Refresh()
+        if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Invoke-NoLagUninstall {
+    param([string]$Phase)
+    Write-Host "[$Phase] Running NoLag uninstaller silently..."
+    $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S') -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw "NoLag uninstaller failed during $Phase with exit code $($process.ExitCode)." }
+    Wait-NoLagServiceRemoved
+    if (Test-Path -LiteralPath $appExe) { throw "[$Phase] Desktop executable remains after uninstall." }
+    if (Test-Path -LiteralPath $serviceExe) { throw "[$Phase] NoLag service executable remains after uninstall." }
+    if ($null -ne (Get-RegistrySubKey $uninstallSubkey)) { throw "[$Phase] Stale Windows Apps & Features registration remains after uninstall." }
+    if ($null -ne (Get-RegistrySubKey 'SOFTWARE\\NoLag')) { throw "[$Phase] Protected NoLag service configuration remains after uninstall." }
+    Write-Host "[$Phase] Uninstall removed the service, application, and registry entries."
+}
+
+try {
+    if (Test-Path -LiteralPath $installRoot) { throw "Unexpected pre-existing NoLag install directory on clean runner: $installRoot" }
+    if ($null -ne (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) { throw 'Unexpected pre-existing NoLagNetworkService on clean runner.' }
+    if ($null -ne (Get-RegistrySubKey $uninstallSubkey)) { throw 'Unexpected pre-existing NoLag uninstall registration on clean runner.' }
+    if ($null -ne (Get-RegistrySubKey 'SOFTWARE\\NoLag')) { throw 'Unexpected pre-existing protected NoLag registry key on clean runner.' }
+
+    # Reproduce the user's failure: a failed old uninstall left only the Tauri
+    # uninstall key behind while the actual NoLag installation directory is gone.
+    $stale = $baseKey.CreateSubKey($uninstallSubkey)
+    try {
+        $stale.SetValue('', $installRoot, [Microsoft.Win32.RegistryValueKind]::String)
+        $stale.SetValue('DisplayName', 'NoLag', [Microsoft.Win32.RegistryValueKind]::String)
+        $stale.SetValue('DisplayVersion', '0.1.0', [Microsoft.Win32.RegistryValueKind]::String)
+        $stale.SetValue('Publisher', 'NoLag', [Microsoft.Win32.RegistryValueKind]::String)
+        $stale.SetValue('InstallLocation', ('"' + $installRoot + '"'), [Microsoft.Win32.RegistryValueKind]::String)
+        $stale.SetValue('UninstallString', ('"' + $uninstaller + '"'), [Microsoft.Win32.RegistryValueKind]::String)
+        $stale.Flush()
+    }
+    finally { $stale.Dispose() }
+    Write-Host 'Seeded the exact stale NoLag uninstall registration with no installed files.'
+
+    Invoke-NoLagInstaller 'stale-registration recovery'
+    Test-NoLagInstall 'stale-registration recovery'
+    Invoke-NoLagUninstall 'first uninstall'
+
+    Invoke-NoLagInstaller 'clean reinstall'
+    Test-NoLagInstall 'clean reinstall'
+    Invoke-NoLagUninstall 'second uninstall'
+
+    Write-Host 'PASS: stale-registration recovery, real install, installed-app startup, uninstall, and clean reinstall/uninstall lifecycle all passed.'
+}
+finally {
+    $baseKey.Dispose()
+}

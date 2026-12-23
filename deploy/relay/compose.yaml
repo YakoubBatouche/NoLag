@@ -42,7 +42,7 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     # NET_BIND_SERVICE must remain effective for this non-root process to bind host ports 80/443.
-    # Keep all other capabilities dropped; the tested Amazon Linux 2023 runtime denies this bind with no-new-privileges enabled.
+    # Keep all other capabilities dropped; the tested Amazon Linux 2023 runtime requires this single capability to be effective.
     tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
     environment:
       NOLAG_COORDINATOR_DOMAIN: ${NOLAG_COORDINATOR_DOMAIN}

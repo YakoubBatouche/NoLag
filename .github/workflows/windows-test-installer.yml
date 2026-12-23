@@ -137,6 +137,13 @@ jobs:
           )
           $info | Set-Content -LiteralPath (Join-Path $outputDirectory 'BUILD-INFO.txt') -Encoding utf8
 
+      - name: Run real install, uninstall, and clean reinstall lifecycle
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer') -Filter '*.exe' -File)
+          if ($installers.Count -ne 1) { throw "Expected one installer for lifecycle testing; found $($installers.Count)." }
+          ./tools/package/Test-NoLagWindowsInstallLifecycle.ps1 -InstallerPath $installers[0].FullName
+
       - name: Upload the Windows test installer
         uses: actions/upload-artifact@v4
         with:

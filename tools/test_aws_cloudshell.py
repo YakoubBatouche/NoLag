@@ -118,7 +118,7 @@ class AwsCloudShellSafety(unittest.TestCase):
         resume_source = resume_script.read_text(encoding="utf-8")
         self.assertIn("RESUME NOLAG TEST RELAY", resume_source)
         self.assertIn("snap-0243b36b3051aa96f", resume_source)
-        self.assertIn("4b3a83e32d1ac0f3975428e66fc7de9e64f76709", resume_source)
+        self.assertIn("33771ed8e912e0f71bda6ebdeb7eefe27ac7189c", resume_source)
         self.assertIn("docker compose --env-file", resume_source)
         self.assertIn("bash \"$DEPLOY_SCRIPT\"", resume_source)
         self.assertIn("Coordinator private key permissions are not 0400.", resume_source)

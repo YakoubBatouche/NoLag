@@ -227,6 +227,26 @@ try {
                 if ($events.Count -eq 0) { Write-Host 'No matching Service Control Manager events were found.' }
             }
             catch { Write-Host ("SCM event query failed: " + $_.Exception.Message) }
+            $serviceLog = Join-Path $root 'NoLag-service-startup.log'
+            if (Test-Path -LiteralPath $serviceLog -PathType Leaf) {
+                Write-Host 'NoLag secret-free startup log (last 80 lines):'
+                Get-Content -LiteralPath $serviceLog -Tail 80 | ForEach-Object { Write-Host $_ }
+            } else {
+                Write-Host 'NoLag startup log was not created; service_main may not have been entered.'
+            }
+            try {
+                $applicationEvents = @(Get-WinEvent -FilterHashtable @{
+                    LogName = 'Application'
+                    StartTime = (Get-Date).AddMinutes(-5)
+                } -ErrorAction Stop | Where-Object {
+                    $_.Message -match 'nolag-service\.exe|NoLagNetworkService'
+                } | Select-Object -First 8)
+                foreach ($event in $applicationEvents) {
+                    Write-Host ("Application event {0} ({1}) at {2}: {3}" -f $event.Id, $event.ProviderName, $event.TimeCreated, $event.Message)
+                }
+                if ($applicationEvents.Count -eq 0) { Write-Host 'No matching Application events were found.' }
+            }
+            catch { Write-Host ("Application event query failed: " + $_.Exception.Message) }
             throw
         }
         Write-Output 'NoLag service registered. Open the desktop as a standard user after operator peer confirmation.'

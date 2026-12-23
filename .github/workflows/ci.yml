@@ -60,6 +60,8 @@ jobs:
             'tools/package/Prepare-WinDivert.ps1',
             'tools/package/Build-NoLagWindows.ps1',
             'tools/package/Test-NoLagWindowsInstaller.ps1',
+            'tools/package/Install-NoLagPrivateTrial.ps1',
+            'tools/package/Test-PrivateTrialRegistration.ps1',
             'apps/desktop/src-tauri/windows/Register-NoLagService.ps1',
             'apps/desktop/src-tauri/windows/Remove-NoLagService.ps1',
             'tools/local-relay/Initialize-NoLagLocalRelay.ps1',
@@ -79,6 +81,9 @@ jobs:
               throw "PowerShell syntax validation failed for $file."
             }
           }
+      - name: Test private installer registration and rollback
+        shell: pwsh
+        run: ./tools/package/Test-PrivateTrialRegistration.ps1
       - name: Compile the native Tauri Windows shell
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: Build local relay tools for Windows

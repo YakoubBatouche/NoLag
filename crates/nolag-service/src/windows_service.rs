@@ -1334,3 +1334,94 @@ mod cancellation_tests {
         assert_eq!(result, Some(true));
     }
 }
+
+#[cfg(test)]
+mod local_loopback_session_tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use nolag_crypto::provision::{SessionProvisionClaims, SESSION_PROVISION_VERSION};
+
+    fn signed_provision(
+        game_id: &str,
+        region_id: &str,
+        relay_addr: SocketAddr,
+        issued_at_unix: u64,
+        expires_at_unix: u64,
+    ) -> (SignedSessionProvision, [u8; 32]) {
+        let signing_key = SigningKey::from_bytes(&[0x35; 32]);
+        let claims = SessionProvisionClaims {
+            version: SESSION_PROVISION_VERSION,
+            game_id: game_id.to_owned(),
+            region_id: region_id.to_owned(),
+            relay_addr,
+            session_id: 42,
+            issued_at_unix,
+            expires_at_unix,
+            max_paths: 1,
+            allowed_udp_destinations: Vec::new(),
+        };
+        let signed = SignedSessionProvision::sign(
+            claims,
+            [0x71; 32],
+            &signing_key,
+            issued_at_unix,
+        ).expect("fixture provision must be valid");
+        (signed, signing_key.verifying_key().to_bytes())
+    }
+
+    #[test]
+    fn accepts_only_a_fresh_signed_local_league_session() {
+        let relay = SocketAddr::from(([127, 0, 0, 1], 4434));
+        let (signed, key) = signed_provision(
+            "league-of-legends", "stockholm", relay, 1_000, 4_600,
+        );
+        assert!(validate_local_loopback_session(
+            signed, key, "league-of-legends", "stockholm", 1_000,
+        ).is_ok());
+    }
+
+    #[test]
+    fn rejects_non_loopback_relays_and_non_local_ports() {
+        let (remote, remote_key) = signed_provision(
+            "league-of-legends", "stockholm",
+            "203.0.113.20:4434".parse().unwrap(), 1_000, 4_600,
+        );
+        assert!(validate_local_loopback_session(
+            remote, remote_key, "league-of-legends", "stockholm", 1_000,
+        ).is_err());
+
+        let (wrong_port, wrong_port_key) = signed_provision(
+            "league-of-legends", "stockholm",
+            "127.0.0.1:4435".parse().unwrap(), 1_000, 4_600,
+        );
+        assert!(validate_local_loopback_session(
+            wrong_port, wrong_port_key, "league-of-legends", "stockholm", 1_000,
+        ).is_err());
+    }
+
+    #[test]
+    fn rejects_wrong_game_region_and_expired_sessions() {
+        let relay = SocketAddr::from(([127, 0, 0, 1], 4434));
+        let (wrong_game, wrong_game_key) = signed_provision(
+            "valorant", "stockholm", relay, 1_000, 4_600,
+        );
+        assert!(validate_local_loopback_session(
+            wrong_game, wrong_game_key, "league-of-legends", "stockholm", 1_000,
+        ).is_err());
+
+        let (wrong_region, wrong_region_key) = signed_provision(
+            "league-of-legends", "frankfurt", relay, 1_000, 4_600,
+        );
+        assert!(validate_local_loopback_session(
+            wrong_region, wrong_region_key, "league-of-legends", "stockholm", 1_000,
+        ).is_err());
+
+        let (expired, expired_key) = signed_provision(
+            "league-of-legends", "stockholm", relay, 1_000, 1_100,
+        );
+        assert!(validate_local_loopback_session(
+            expired, expired_key, "league-of-legends", "stockholm", 1_100,
+        ).is_err());
+    }
+}
+

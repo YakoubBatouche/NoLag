@@ -29,12 +29,16 @@ class AwsCloudShellSafety(unittest.TestCase):
     def test_public_immutable_image_is_checked_before_opening_ports(self):
         self.assertIn("verify_public_image \"$IMAGE_SHA\"", SOURCE)
         open_stage = SOURCE.split("  open-ports)", 1)[1].split("  deploy)", 1)[0]
-        self.assertLess(open_stage.index("verify_public_image"), open_stage.index("authorize-security-group-ingress"))
+        self.assertLess(open_stage.index("verify_public_image"), open_stage.index("ensure_port"))
+        self.assertIn("HTTP_CODE", SOURCE)
+        self.assertIn("/manifests/sha-$image_sha", SOURCE)
 
     def test_shared_security_groups_are_rejected_before_any_ingress_change(self):
         open_stage = SOURCE.split("  open-ports)", 1)[1].split("  deploy)", 1)[0]
-        self.assertLess(open_stage.index("for group in"), open_stage.index("authorize-security-group-ingress"))
+        self.assertLess(open_stage.index("for group in"), open_stage.index("read -r -p"))
         self.assertIn("security group $group is shared with other instances", open_stage)
+        port_helper = SOURCE.split("ensure_port() {", 1)[1].split("\n}", 1)[0]
+        self.assertLess(port_helper.index("other_instances"), port_helper.index("aws ec2 authorize-security-group-ingress"))
 
     def test_remote_deploy_uses_ssm_and_refuses_overwrite(self):
         self.assertIn("ssm send-command", SOURCE)

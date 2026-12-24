@@ -8,6 +8,16 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $serviceName = 'NoLagNetworkService'
+$registrationLog = Join-Path $env:TEMP 'NoLagServiceRegistration.log'
+try { Remove-Item -LiteralPath $registrationLog -Force -ErrorAction SilentlyContinue } catch { }
+
+function Write-RegistrationLog {
+    param([Parameter(Mandatory = $true)][string]$Message)
+    $timestamp = [DateTime]::UtcNow.ToString('o')
+    try { Add-Content -LiteralPath $registrationLog -Value "[$timestamp] $Message" -Encoding UTF8 -ErrorAction Stop }
+    catch { Write-Warning "Could not write NoLag service-registration log: $($_.Exception.Message)" }
+    Write-Host $Message
+}
 $installPath = (Resolve-Path -LiteralPath $InstallRoot).Path
 $serviceExe = Join-Path $installPath 'nolag-service.exe'
 $dllPath = Join-Path $installPath 'drivers\WinDivert.dll'
@@ -17,9 +27,11 @@ $expectedDllSha256 = 'c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8
 $expectedSysSha256 = '8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2'
 $expectedSignerThumbprint = '043589F75FCE2795E7F2CC3E526D46784D5DDAB3'
 
+Write-RegistrationLog "Starting NoLag service registration. InstallRoot=$installPath"
 foreach ($path in @($serviceExe, $dllPath, $sysPath, $manifestPath)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required NoLag release file is missing: $path" }
 }
+Write-RegistrationLog 'Required service and driver files are present.'
 $dllHash = (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $sysHash = (Get-FileHash -LiteralPath $sysPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($dllHash -ne $expectedDllSha256) { throw "WinDivert DLL hash mismatch: $dllHash" }
@@ -37,6 +49,7 @@ if ($manifest.product -ne 'WinDivert' -or $manifest.version -ne '2.2.2-A' -or
     $manifest.driverSha256 -ne $expectedSysSha256) {
     throw 'WinDivert staging manifest does not match the pinned NoLag driver package.'
 }
+Write-RegistrationLog 'WinDivert hashes, Authenticode signature, and staging manifest passed.'
 
 $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 if ($null -eq $currentSid) { throw 'Could not determine the installer user SID. Elevate as the same Windows user who will run NoLag.' }
@@ -47,25 +60,39 @@ $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive
 $key = $null
 $createdService = $false
 try {
-    $key = $hklm.CreateSubKey('SOFTWARE\NoLag')
-    if ($null -eq $key) { throw 'Could not create HKLM\SOFTWARE\NoLag.' }
+    Write-RegistrationLog 'Creating protected HKLM service configuration.'
+    $createdKey = $hklm.CreateSubKey('SOFTWARE\NoLag')
+    if ($null -eq $createdKey) { throw 'Could not create HKLM\SOFTWARE\NoLag.' }
+    $createdKey.Dispose()
 
-    # Registry contains the relay PSK and is readable/writable only by LocalSystem and local Administrators.
+    # SetAccessControl requires WRITE_DAC. Reopen the key with explicit
+    # FullControl rights instead of reusing CreateSubKey's ordinary write handle.
+    $key = $hklm.OpenSubKey(
+        'SOFTWARE\NoLag',
+        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+        [System.Security.AccessControl.RegistryRights]::FullControl
+    )
+    if ($null -eq $key) { throw 'Could not reopen HKLM\SOFTWARE\NoLag with FullControl rights for ACL configuration.' }
+
     $security = New-Object System.Security.AccessControl.RegistrySecurity
     $security.SetAccessRuleProtection($true, $false)
     $systemSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
     $adminsSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $security.SetOwner($adminsSid)
     $fullControl = [System.Security.AccessControl.RegistryRights]::FullControl
     $allow = [System.Security.AccessControl.AccessControlType]::Allow
     foreach ($sid in @($systemSid, $adminsSid)) {
         $rule = [System.Security.AccessControl.RegistryAccessRule]::new($sid, $fullControl, $allow)
         [void]$security.AddAccessRule($rule)
     }
+    Write-RegistrationLog 'Applying protected service-configuration registry permissions.'
     $key.SetAccessControl($security)
+    Write-RegistrationLog 'Protected service-configuration registry permissions applied.'
     $key.SetValue('InstallerUserSid', $sidValue, [Microsoft.Win32.RegistryValueKind]::String)
     $key.Flush()
     $key.Dispose()
     $key = $null
+    Write-RegistrationLog "Installer user SID saved: $sidValue"
 
     $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
     $quotedServiceExe = '"' + $serviceExe + '"'
@@ -78,32 +105,46 @@ try {
         # sc.exe expects each option name and value as separate command-line arguments.
         # Keeping "binPath= <path>" or "start= auto" in one PowerShell string makes
         # sc.exe parse the option incorrectly, especially for Program Files paths.
+        Write-RegistrationLog 'Updating the existing NoLag service registration.'
         $scOutput = & $scExe config $serviceName 'binPath=' $quotedServiceExe 'start=' 'auto' 'obj=' 'LocalSystem' 2>&1
         $scExitCode = $LASTEXITCODE
-        $scOutput | ForEach-Object { Write-Host $_ }
+        $scOutput | ForEach-Object { Write-RegistrationLog ([string]$_) }
         if ($scExitCode -ne 0) { throw "sc.exe config failed with exit code $scExitCode." }
     }
     else {
+        Write-RegistrationLog 'Creating the NoLag Windows service as LocalSystem.'
         $scOutput = & $scExe create $serviceName 'binPath=' $quotedServiceExe 'start=' 'auto' 'obj=' 'LocalSystem' 'DisplayName=' 'NoLag Network Service' 2>&1
         $scExitCode = $LASTEXITCODE
-        $scOutput | ForEach-Object { Write-Host $_ }
+        $scOutput | ForEach-Object { Write-RegistrationLog ([string]$_) }
         if ($scExitCode -ne 0) { throw "sc.exe create failed with exit code $scExitCode." }
         $createdService = $true
     }
+    Write-RegistrationLog 'Setting the NoLag service description.'
     $scOutput = & $scExe description $serviceName 'NoLag per-game UDP network routing service' 2>&1
     $scExitCode = $LASTEXITCODE
-    $scOutput | ForEach-Object { Write-Host $_ }
+    $scOutput | ForEach-Object { Write-RegistrationLog ([string]$_) }
     if ($scExitCode -ne 0) { throw "sc.exe description failed with exit code $scExitCode." }
 
+    Write-RegistrationLog 'Starting NoLagNetworkService.'
     Start-Service -Name $serviceName -ErrorAction Stop
     (Get-Service -Name $serviceName).WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds(20))
-    Write-Host 'NoLag Windows service installed and started as LocalSystem.'
+    Write-RegistrationLog 'NoLagNetworkService is running as LocalSystem.'
     Write-Host 'A signed session and configured relay are still required before Connect can redirect game traffic.'
 }
 catch {
+    Write-RegistrationLog "FAILED: $($_.Exception.GetType().FullName): $($_.Exception.Message)"
+    if ($_.ScriptStackTrace) { Write-RegistrationLog "PowerShell stack: $($_.ScriptStackTrace)" }
+    if ($_.Exception.InnerException) { Write-RegistrationLog "Inner exception: $($_.Exception.InnerException.Message)" }
     if ($createdService) {
-        & "$env:SystemRoot\System32\sc.exe" stop $serviceName *> $null
-        & "$env:SystemRoot\System32\sc.exe" delete $serviceName *> $null
+        Write-RegistrationLog 'Rolling back the newly created service after registration failure.'
+        $stopOutput = & "$env:SystemRoot\System32\sc.exe" stop $serviceName 2>&1
+        $stopCode = $LASTEXITCODE
+        $stopOutput | ForEach-Object { Write-RegistrationLog ([string]$_) }
+        Write-RegistrationLog "Service stop rollback exit code: $stopCode"
+        $deleteOutput = & "$env:SystemRoot\System32\sc.exe" delete $serviceName 2>&1
+        $deleteCode = $LASTEXITCODE
+        $deleteOutput | ForEach-Object { Write-RegistrationLog ([string]$_) }
+        Write-RegistrationLog "Service delete rollback exit code: $deleteCode"
     }
     throw
 }

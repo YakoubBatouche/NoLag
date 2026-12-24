@@ -200,6 +200,18 @@ jobs:
           )
           $info | Set-Content -LiteralPath (Join-Path $outputDirectory 'BUILD-INFO.txt') -Encoding utf8
 
+      - name: Build local relay and provisioner for active-tunnel testing
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p nolag-relay -p nolag-provisioner
+          if ($LASTEXITCODE -ne 0) { throw 'Local relay and provisioner binaries failed to build.' }
+          foreach ($binary in @('target/release/nolag-relay.exe', 'target/release/nolag-provisioner.exe')) {
+            if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
+              throw "Active-tunnel lifecycle dependency is missing: $binary"
+            }
+          }
+
       - name: Run real MSI install, repair, uninstall, and clean reinstall lifecycle
         shell: pwsh
         timeout-minutes: 30

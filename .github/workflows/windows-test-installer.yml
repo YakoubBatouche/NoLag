@@ -3,6 +3,15 @@ name: Build Windows test installer
 on:
   push:
     branches: [main, feature/route-measurements]
+    paths:
+      - ".github/workflows/windows-test-installer.yml"
+      - "apps/desktop/**"
+      - "crates/**"
+      - "tools/package/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "pnpm-lock.yaml"
+      - "package.json"
   pull_request:
     branches: [main]
     paths:

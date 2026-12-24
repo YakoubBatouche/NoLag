@@ -248,6 +248,15 @@ impl PacketFlowRegistry {
         self.flows.values().filter(|flow| flow.game_id == game_id).count()
     }
 
+    /// Complete live destination set for authorization decisions. Unlike the UI's
+    /// bounded diagnostic snapshot, this includes every active FLOW record.
+    pub fn active_game_destinations(&self, game_id: &str) -> BTreeSet<SocketAddr> {
+        self.flows.values()
+            .filter(|flow| flow.game_id == game_id)
+            .map(|flow| SocketAddr::new(flow.tuple.remote_address, flow.tuple.remote_port))
+            .collect()
+    }
+
     /// Bounded destination history for Diagnostics. `active` reflects a live FLOW
     /// lifecycle record; recent entries are never used by `network_filter()`.
     pub fn observed_game_destinations(&self, now: Instant) -> Vec<ObservedGameDestination> {
@@ -417,6 +426,31 @@ mod tests {
         assert!(!registry.contains_process(0));
         registry.set_process_snapshot(vec![]);
         assert!(!registry.contains_process(10));
+    }
+
+    #[test]
+    fn active_destination_api_is_complete_beyond_diagnostic_display_limit() {
+        let now = Instant::now();
+        let mut registry = PacketFlowRegistry::default();
+        registry.set_process_snapshot(vec![identity(10, "league-of-legends")]);
+        for index in 0..70_u64 {
+            let mut flow = tuple();
+            flow.remote_port = 10_000 + index as u16;
+            registry.apply_flow_event(
+                &event(FlowEventKind::Established, 10, index + 1, flow),
+                now,
+            ).unwrap();
+        }
+
+        assert_eq!(
+            registry.active_game_destinations("league-of-legends").len(),
+            70,
+        );
+        assert_eq!(
+            registry.observed_game_destinations(now).len(),
+            64,
+            "diagnostics remains intentionally bounded",
+        );
     }
 
     #[test]

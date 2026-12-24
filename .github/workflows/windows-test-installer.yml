@@ -182,7 +182,7 @@ jobs:
           @(
             'REBUILT LEGACY TEST FIXTURE — NOT THE ORIGINAL SHIPPED 0.1.0 INSTALLER.'
             'Historical source commit: 8311a2e40abfe4aa3f421b3344ee5779b20d6126'
-            'Patches: /SD IDOK for legacy MB_ICONSTOP; independent registration transcript; explicit exit 1 on failure.'
+            'Patches: /SD IDOK for legacy MB_ICONSTOP; separate PREINSTALL and service-registration transcripts; explicit exit 1/exit 0 helper codes.'
             "Fixture SHA256: $hash"
             "Authenticode: $($signature.Status)"
             'Application and routing source are historical 0.1.0; package is rebuilt for testing.'

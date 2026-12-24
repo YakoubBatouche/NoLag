@@ -33,15 +33,59 @@ function Test-RegistrySubKeyExists {
     return $true
 }
 
+function Write-InstallerLogTail {
+    param([string]$Path)
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        Write-Host "---- Installer log tail: $Path ----"
+        Get-Content -LiteralPath $Path -Tail 100 | ForEach-Object { Write-Host $_ }
+        Write-Host '---- End installer log ----'
+    } else {
+        Write-Warning "The installer did not create its expected log: $Path"
+    }
+}
+
+function Invoke-BoundedInstallerProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$Executable,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [Parameter(Mandatory = $true)][string]$Phase,
+        [Parameter(Mandatory = $true)][string]$LogPath,
+        [ValidateRange(30, 1800)][int]$TimeoutSeconds = 600
+    )
+
+    Write-Host "[$Phase] Starting: $Executable $($Arguments -join ' ')"
+    $process = Start-Process -FilePath $Executable -ArgumentList $Arguments -PassThru
+    try {
+        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+            Write-Error "[$Phase] Process exceeded the $TimeoutSeconds-second limit (PID $($process.Id))."
+            Write-InstallerLogTail -Path $LogPath
+            try {
+                $process.Kill($true)
+                [void]$process.WaitForExit(10000)
+            } catch {
+                Write-Warning "Could not terminate the full installer process tree: $($_.Exception.Message)"
+                try { Stop-Process -Id $process.Id -Force -ErrorAction Stop } catch { }
+            }
+            throw "[$Phase] Timed out after $TimeoutSeconds seconds. The process was terminated. Log: $LogPath"
+        }
+
+        $process.Refresh()
+        if ($process.ExitCode -ne 0) {
+            Write-InstallerLogTail -Path $LogPath
+            throw "[$Phase] Process exited with code $($process.ExitCode). Log: $LogPath"
+        }
+        Write-Host "[$Phase] Process exited successfully (PID $($process.Id))."
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
 function Invoke-NoLagInstaller {
     param([string]$Phase)
-    Write-Host "[$Phase] Running NoLag setup silently..."
     $log = Join-Path $env:RUNNER_TEMP ("nolag-install-" + ($Phase -replace '[^a-zA-Z0-9]+', '-') + ".log")
-    $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/LOG=$log") -Wait -PassThru
-    if ($process.ExitCode -ne 0) {
-        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 | Write-Host }
-        throw "NoLag installer failed during $Phase with exit code $($process.ExitCode). Log: $log"
-    }
+    Write-Host "[$Phase] Running NoLag setup silently. NSIS log: $log"
+    Invoke-BoundedInstallerProcess -Executable $installer -Arguments @('/S', "/LOG=$log") -Phase $Phase -LogPath $log -TimeoutSeconds 600
 }
 
 function Wait-NoLagServiceRemoved {
@@ -100,11 +144,8 @@ function Invoke-NoLagUninstall {
     param([string]$Phase)
     Write-Host "[$Phase] Running NoLag uninstaller silently..."
     $log = Join-Path $env:RUNNER_TEMP ("nolag-uninstall-" + ($Phase -replace '[^a-zA-Z0-9]+', '-') + ".log")
-    $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "/LOG=$log") -Wait -PassThru
-    if ($process.ExitCode -ne 0) {
-        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 | Write-Host }
-        throw "NoLag uninstaller failed during $Phase with exit code $($process.ExitCode). Log: $log"
-    }
+    Write-Host "[$Phase] Running NoLag uninstaller silently. NSIS log: $log"
+    Invoke-BoundedInstallerProcess -Executable $uninstaller -Arguments @('/S', "/LOG=$log") -Phase "$Phase uninstall" -LogPath $log -TimeoutSeconds 600
     Wait-NoLagServiceRemoved
     if (Test-Path -LiteralPath $appExe) { throw "[$Phase] Desktop executable remains after uninstall." }
     if (Test-Path -LiteralPath $serviceExe) { throw "[$Phase] NoLag service executable remains after uninstall." }
@@ -133,6 +174,8 @@ try {
     }
     finally { $stale.Dispose() }
     Write-Host 'Seeded the exact stale NoLag uninstall registration with no installed files.'
+    Write-Host "Lifecycle test install target: $installRoot"
+    Write-Host "Lifecycle test installer: $installer"
 
     Invoke-NoLagInstaller 'stale-registration recovery'
     Test-NoLagInstall 'stale-registration recovery'

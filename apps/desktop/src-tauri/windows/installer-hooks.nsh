@@ -6,7 +6,11 @@ Var NoLagDiagnosticHandle
 ; $0, because ExecWait stores the helper exit code there and the hook compares
 ; that same value immediately afterwards.
 !macro NOLAG_DIAG MESSAGE
+  ; NSIS opens append-mode files with the file pointer at the beginning.
+  ; Seek explicitly to EOF or each diagnostic overwrites the previous entry.
   FileOpen $NoLagDiagnosticHandle "$TEMP\NoLagInstallerDiagnostics.log" a
+  StrCmp $NoLagDiagnosticHandle "" +4
+  FileSeek $NoLagDiagnosticHandle 0 END
   FileWrite $NoLagDiagnosticHandle "${MESSAGE}$\r$\n"
   FileClose $NoLagDiagnosticHandle
 !macroend
@@ -105,8 +109,10 @@ Var NoLagDiagnosticHandle
     MessageBox MB_ICONSTOP "NoLag could not register or start its Windows service (exit code $0)." /SD IDOK
     Abort
   service_registered:
+  !insertmacro NOLAG_DIAG "POSTINSTALL: service registration passed"
   ; Restore the normal install working directory for any finish-page launch action.
   SetOutPath "$INSTDIR"
+  !insertmacro NOLAG_DIAG "POSTINSTALL: hook completed"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

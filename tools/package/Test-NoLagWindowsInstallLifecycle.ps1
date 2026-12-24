@@ -150,22 +150,29 @@ function Test-BuiltMsiTables {
     }
 
     $actions = @{}
-    foreach ($actionName in @('NoLagReleaseDriver', 'NoLagRollbackStart', 'NoLagPurge')) {
+    foreach ($actionName in @('NoLagRestoreInstallDir', 'NoLagReleaseDriver', 'NoLagRollbackStart', 'NoLagPurge')) {
         $query = "SELECT $q" + "Action" + "$q, $q" + "Type" + "$q, $q" + "Source" + "$q, $q" + "Target" + "$q FROM $q" + "CustomAction" + "$q WHERE $q" + "Action" + "$q='" + $actionName + "'"
         $rows = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $query -Columns @('Action','Type','Source','Target') -IntegerColumns @(2))
-        if ($rows.Count -ne 1 -or $rows[0].Source -ne 'NoLagHelper') {
+        if ($rows.Count -ne 1) {
             throw "The built MSI CustomAction table has an invalid $actionName row."
+        }
+        if ($actionName -eq 'NoLagRestoreInstallDir') {
+            if ($rows[0].Source -ne 'INSTALLDIR' -or $rows[0].Target -ne '[NOLAG_PREVIOUS_INSTALLDIR]') {
+                throw 'The built MSI install-directory restore action is invalid.'
+            }
+        } elseif ($rows[0].Source -ne 'NoLagHelper') {
+            throw "$actionName does not execute from the embedded NoLagHelper binary."
         }
         $actions[$actionName] = $rows[0]
     }
     if ($actions['NoLagReleaseDriver'].Target -ne '--release-driver "[INSTALLDIR]."' -or
         $actions['NoLagRollbackStart'].Target -ne '--start-service' -or
-        $actions['NoLagPurge'].Target -ne '--purge-config') {
+        $actions['NoLagPurge'].Target -ne '--purge-config "[INSTALLDIR]."') {
         throw 'The built MSI custom-action command lines do not match the NoLag helper contract.'
     }
 
     $sequence = @{}
-    foreach ($actionName in @('NoLagRollbackStart','NoLagReleaseDriver','NoLagPurge','RemoveExistingProducts','RemoveRegistryValues')) {
+    foreach ($actionName in @('NoLagRestoreInstallDir','NoLagRollbackStart','NoLagReleaseDriver','NoLagPurge','RemoveExistingProducts','RemoveRegistryValues','CostFinalize')) {
         $query = "SELECT $q" + "Action" + "$q, $q" + "Condition" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallExecuteSequence" + "$q WHERE $q" + "Action" + "$q='" + $actionName + "'"
         $rows = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $query -Columns @('Action','Condition','Sequence') -IntegerColumns @(3))
         if ($rows.Count -ne 1) {
@@ -173,12 +180,14 @@ function Test-BuiltMsiTables {
         }
         $sequence[$actionName] = $rows[0]
     }
-    if ($sequence['NoLagRollbackStart'].Sequence -ge $sequence['NoLagReleaseDriver'].Sequence -or
+    if ($sequence['NoLagRestoreInstallDir'].Sequence -ge $sequence['CostFinalize'].Sequence -or
+        $sequence['NoLagRollbackStart'].Sequence -ge $sequence['NoLagReleaseDriver'].Sequence -or
         $sequence['NoLagReleaseDriver'].Sequence -ge $sequence['RemoveExistingProducts'].Sequence -or
         $sequence['NoLagPurge'].Sequence -le $sequence['RemoveRegistryValues'].Sequence) {
-        throw 'The built MSI sequence order is unsafe: verify rollback, driver release, RemoveExistingProducts, and config purge order.'
+        throw 'The built MSI sequence order is unsafe: verify install-folder restore, rollback, driver release, RemoveExistingProducts, and config purge.'
     }
-    if ($sequence['NoLagRollbackStart'].Condition -ne 'Installed OR WIX_UPGRADE_DETECTED' -or
+    if ($sequence['NoLagRestoreInstallDir'].Condition -ne 'WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR' -or
+        $sequence['NoLagRollbackStart'].Condition -ne 'Installed OR WIX_UPGRADE_DETECTED' -or
         $sequence['NoLagReleaseDriver'].Condition -ne 'Installed OR WIX_UPGRADE_DETECTED' -or
         $sequence['NoLagPurge'].Condition -ne 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE') {
         throw 'The built MSI custom-action conditions do not match the safe repair/upgrade/uninstall policy.'
@@ -483,8 +492,13 @@ try {
     Wait-NoLagServiceRunning -Phase 'in-place-repair'
     Test-NoLagInstalled -Phase 'in-place-repair'
 
-    Invoke-Msi -Operation Uninstall -Phase 'first-uninstall'
-    Test-NoLagUninstalled -Phase 'first-uninstall'
+    $activeTunnelTest = Join-Path $PSScriptRoot 'Test-NoLagActiveTunnelLifecycle.ps1'
+    & $activeTunnelTest -Operation Repair -InstallerPath $script:InstallerPath
+    Wait-NoLagServiceRunning -Phase 'active-tunnel-repair'
+    Test-NoLagInstalled -Phase 'active-tunnel-repair'
+
+    & $activeTunnelTest -Operation Uninstall -InstallerPath $script:InstallerPath
+    Test-NoLagUninstalled -Phase 'active-tunnel-uninstall'
 
     Set-NoLagInstallRoot -Path $script:UpgradeInstallRoot
     Invoke-Msi -Operation Install -Phase 'previous-version-install' -MsiPath $script:PreviousInstallerPath -ProductCode $script:PreviousProductCode

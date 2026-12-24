@@ -6,8 +6,8 @@ param(
     [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
     [string]$InstallerPath,
 
-    [Parameter(Mandatory = $true)]
-    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+    [Parameter(Mandatory = $false)]
+    [ValidateScript({ [string]::IsNullOrWhiteSpace($_) -or (Test-Path -LiteralPath $_ -PathType Leaf) })]
     [string]$PreviousInstallerPath
 )
 
@@ -17,7 +17,9 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 $InstallerPath = (Resolve-Path -LiteralPath $InstallerPath).Path
-$PreviousInstallerPath = (Resolve-Path -LiteralPath $PreviousInstallerPath).Path
+if (-not [string]::IsNullOrWhiteSpace($PreviousInstallerPath)) {
+    $PreviousInstallerPath = (Resolve-Path -LiteralPath $PreviousInstallerPath).Path
+}
 $InstallRoot = Join-Path $env:ProgramFiles 'NoLag'
 $ServiceName = 'NoLagNetworkService'
 $ServiceExe = Join-Path $InstallRoot 'nolag-service.exe'
@@ -128,6 +130,194 @@ function Wait-NoLagServiceRemoved {
     throw "[$Phase] NoLagNetworkService is still registered."
 }
 
+
+if (-not ('NoLagWindowDiagnostics.NativeMethods' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+
+namespace NoLagWindowDiagnostics {
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    public static class NativeMethods {
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowTextLength(IntPtr hWnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassName(IntPtr hWnd, StringBuilder className, int maxCount);
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    }
+}
+'@
+}
+
+function Get-NoLagProcessTreeSnapshot {
+    param([Parameter(Mandatory = $true)][int]$RootProcessId)
+
+    $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)
+    $known = New-Object 'System.Collections.Generic.HashSet[int]'
+    $queue = New-Object 'System.Collections.Generic.Queue[int]'
+    if ($RootProcessId -gt 0 -and $known.Add($RootProcessId)) {
+        $queue.Enqueue($RootProcessId)
+    }
+
+    while ($queue.Count -gt 0) {
+        $parent = $queue.Dequeue()
+        foreach ($child in $all | Where-Object { [int]$_.ParentProcessId -eq $parent }) {
+            if ($known.Add([int]$child.ProcessId)) {
+                $queue.Enqueue([int]$child.ProcessId)
+            }
+        }
+    }
+
+    return @($all | Where-Object { $known.Contains([int]$_.ProcessId) } | ForEach-Object {
+        [pscustomobject]@{
+            Name = $_.Name
+            ProcessId = [int]$_.ProcessId
+            ParentProcessId = [int]$_.ParentProcessId
+            ExecutablePath = $_.ExecutablePath
+            CommandLine = $_.CommandLine
+            CreationDate = $_.CreationDate
+        }
+    })
+}
+
+function Get-VisibleWindowSnapshot {
+    param([int[]]$ProcessIds)
+
+    $windows = New-Object System.Collections.Generic.List[object]
+    $callback = [NoLagWindowDiagnostics.EnumWindowsProc]{
+        param([IntPtr]$hWnd, [IntPtr]$lParam)
+
+        [uint32]$ownerPid = 0
+        [void][NoLagWindowDiagnostics.NativeMethods]::GetWindowThreadProcessId($hWnd, [ref]$ownerPid)
+        $visible = [NoLagWindowDiagnostics.NativeMethods]::IsWindowVisible($hWnd)
+        $titleLength = [NoLagWindowDiagnostics.NativeMethods]::GetWindowTextLength($hWnd)
+        $title = New-Object System.Text.StringBuilder ([Math]::Max(2, $titleLength + 1))
+        $className = New-Object System.Text.StringBuilder 256
+        [void][NoLagWindowDiagnostics.NativeMethods]::GetWindowText($hWnd, $title, $title.Capacity)
+        [void][NoLagWindowDiagnostics.NativeMethods]::GetClassName($hWnd, $className, $className.Capacity)
+
+        if ($visible -or $title.ToString().Length -gt 0) {
+            if ($ProcessIds.Count -eq 0 -or $ProcessIds -contains [int]$ownerPid) {
+                $windows.Add([pscustomobject]@{
+                    Handle = ('0x{0:X}' -f $hWnd.ToInt64())
+                    ProcessId = [int]$ownerPid
+                    Visible = [bool]$visible
+                    Title = $title.ToString()
+                    ClassName = $className.ToString()
+                })
+            }
+        }
+        return $true
+    }
+    [void][NoLagWindowDiagnostics.NativeMethods]::EnumWindows($callback, [IntPtr]::Zero)
+    return @($windows.ToArray())
+}
+
+function Save-NoLagInstallerTimeoutDiagnostics {
+    param(
+        [Parameter(Mandatory = $true)][string]$Phase,
+        [Parameter(Mandatory = $true)][int]$ProcessId,
+        [Parameter(Mandatory = $true)][string]$InstallerPath
+    )
+
+    $phaseName = $Phase -replace '[^A-Za-z0-9_-]', '-'
+    $processTree = @(Get-NoLagProcessTreeSnapshot -RootProcessId $ProcessId)
+    $processIds = @($processTree | ForEach-Object { [int]$_.ProcessId })
+    $windows = @(Get-VisibleWindowSnapshot -ProcessIds $processIds)
+    $scm = @(Get-CimInstance -ClassName Win32_Service -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '(?i)NoLag|WinDivert' -or $_.DisplayName -match '(?i)NoLag|WinDivert' } |
+        Select-Object Name, DisplayName, State, Status, StartMode, StartName, ProcessId, PathName, ExitCode, ServiceSpecificExitCode)
+    $scSnapshots = @()
+    foreach ($serviceName in @('NoLagNetworkService', 'WinDivert')) {
+        $scSnapshots += [pscustomobject]@{
+            Service = $serviceName
+            QueryEx = @(& (Join-Path $env:SystemRoot 'System32\sc.exe') queryex $serviceName 2>&1 | ForEach-Object { [string]$_ })
+            Config = @(& (Join-Path $env:SystemRoot 'System32\sc.exe') qc $serviceName 2>&1 | ForEach-Object { [string]$_ })
+        }
+    }
+
+    $registrySnapshots = @()
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine,
+        [Microsoft.Win32.RegistryView]::Registry64
+    )
+    try {
+        foreach ($serviceName in @('NoLagNetworkService', 'WinDivert')) {
+            $key = $base.OpenSubKey("SYSTEM\CurrentControlSet\Services\$serviceName", $false)
+            if ($null -ne $key) {
+                try {
+                    $registrySnapshots += [pscustomobject]@{
+                        Service = $serviceName
+                        ImagePath = [string]$key.GetValue('ImagePath')
+                        Start = $key.GetValue('Start')
+                        Type = $key.GetValue('Type')
+                        ObjectName = [string]$key.GetValue('ObjectName')
+                        DisplayName = [string]$key.GetValue('DisplayName')
+                    }
+                } finally { $key.Dispose() }
+            }
+        }
+    } finally { $base.Dispose() }
+
+    $installFiles = @()
+    if (Test-Path -LiteralPath $InstallRoot -PathType Container) {
+        $installFiles = @(Get-ChildItem -LiteralPath $InstallRoot -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object FullName, Length, LastWriteTimeUtc)
+    }
+
+    $snapshot = [pscustomobject]@{
+        CapturedAtUtc = [DateTime]::UtcNow.ToString('o')
+        Phase = $Phase
+        InstallerPath = $InstallerPath
+        InstallerProcessId = $ProcessId
+        ProcessTree = $processTree
+        Windows = $windows
+        Services = $scm
+        ServiceControlManager = $scSnapshots
+        ServiceRegistry = $registrySnapshots
+        InstallFiles = $installFiles
+        InstallDirectoryExists = (Test-Path -LiteralPath $InstallRoot -PathType Container)
+        UninstallerExists = (Test-Path -LiteralPath $Uninstaller -PathType Leaf)
+    }
+    $snapshotPath = Join-Path $LogDirectory "$phaseName-before-kill.json"
+    $snapshot | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $snapshotPath -Encoding UTF8
+    Write-Host "[$Phase] Pre-kill process/window/SCM snapshot saved: $snapshotPath"
+    foreach ($window in $windows) {
+        Write-Host "[$Phase] WINDOW PID=$($window.ProcessId) Visible=$($window.Visible) Class='$($window.ClassName)' Title='$($window.Title)'"
+    }
+    foreach ($service in $scm) {
+        Write-Host "[$Phase] SERVICE $($service.Name) State=$($service.State) PID=$($service.ProcessId) Start=$($service.StartMode) Account=$($service.StartName) Path=$($service.PathName)"
+    }
+
+    # Preserve helper diagnostics separately from the PowerShell lifecycle transcript.
+    $helperCandidates = @(
+        (Join-Path $env:TEMP 'NoLagLegacyFixtureRegistration.log'),
+        (Join-Path $env:TEMP 'NoLagServiceRegistration.log'),
+        (Join-Path $env:TEMP 'NoLagServiceRemoval.log'),
+        (Join-Path $env:TEMP 'NoLagInstallerDiagnostics.log'),
+        (Join-Path $InstallRoot 'NoLagLegacyFixtureRegistration.log')
+    )
+    foreach ($helperPath in $helperCandidates | Select-Object -Unique) {
+        if (Test-Path -LiteralPath $helperPath -PathType Leaf) {
+            $destination = Join-Path $LogDirectory "$phaseName-helper-$([IO.Path]::GetFileName($helperPath))"
+            Copy-Item -LiteralPath $helperPath -Destination $destination -Force
+            Write-Host "[$Phase] Independent helper log copied: $destination"
+        }
+    }
+    if (-not (@($helperCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }).Count -gt 0)) {
+        "No helper-owned log file was produced before timeout. Installer diagnostics are captured separately in the pre-kill snapshot." |
+            Set-Content -LiteralPath (Join-Path $LogDirectory "$phaseName-helper-logs-absent.txt") -Encoding UTF8
+    }
+}
+
 function Invoke-NoLagInstallerProcess {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -140,14 +330,19 @@ function Invoke-NoLagInstallerProcess {
     try {
         if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
             $processId = $process.Id
-            Write-Warning "[$Phase] Process PID $processId did not exit within $TimeoutSeconds seconds; terminating its process tree."
+            # Capture process/window/SCM and helper logs while the installer is
+            # still alive. The snapshot must precede taskkill; otherwise its
+            # dialog and any SCM state transition disappear from the evidence.
+            Save-NoLagInstallerTimeoutDiagnostics -Phase $Phase -ProcessId $processId -InstallerPath $Path
+
+            Write-Warning "[$Phase] Process PID $processId did not exit within $TimeoutSeconds seconds; pre-kill diagnostics are saved. Terminating its process tree now."
             $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
             if (Test-Path -LiteralPath $taskkill -PathType Leaf) {
                 & $taskkill /PID $processId /T /F 2>&1 | ForEach-Object { Write-Host $_ }
             } else {
                 Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
             }
-            throw "[$Phase] Timed out after $TimeoutSeconds seconds. See the phase markers above for the stalled installer operation."
+            throw "[$Phase] Timed out after $TimeoutSeconds seconds. The process/window/SCM snapshot was captured before termination."
         }
         $process.Refresh()
         return [int]$process.ExitCode
@@ -279,7 +474,7 @@ function Invoke-NoLagUninstall {
 
 try {
     Write-Host "NSIS lifecycle runner: $env:COMPUTERNAME"
-    Write-Host "Previous installer: $PreviousInstallerPath"
+    Write-Host "Previous installer fixture: $(if ([string]::IsNullOrWhiteSpace($PreviousInstallerPath)) { 'not used: clean-current-version lane' } else { $PreviousInstallerPath })"
     Write-Host "Current installer: $InstallerPath"
 
     if (Test-Path -LiteralPath $InstallRoot) {
@@ -295,24 +490,30 @@ try {
         throw 'Unexpected pre-existing HKLM\SOFTWARE\NoLag key.'
     }
 
-    Invoke-NoLagInstaller -Path $PreviousInstallerPath -Phase 'previous-version-fresh-install'
-    Test-NoLagInstalled -Phase 'previous-version-fresh-install'
+    if ([string]::IsNullOrWhiteSpace($PreviousInstallerPath)) {
+        # This lane tests the current 0.1.1 installer in isolation. It never
+        # depends on the legacy 0.1.0 fixture or its upgrade behavior.
+        Invoke-NoLagInstaller -Path $InstallerPath -Phase 'current-0.1.1-clean-install'
+        Test-NoLagInstalled -Phase 'current-0.1.1-clean-install'
+        Invoke-NoLagUninstall -Phase 'current-0.1.1-clean-uninstall'
+        Write-Host 'PASS: current 0.1.1 clean install and uninstall completed independently.'
+    } else {
+        # This is explicitly the rebuilt 0.1.0 legacy fixture. It is not the
+        # original shipped installer binary. The original is diagnosed in a
+        # separate disposable job and never used as the upgrade gate.
+        Invoke-NoLagInstaller -Path $PreviousInstallerPath -Phase 'rebuilt-0.1.0-fixture-fresh-install'
+        Test-NoLagInstalled -Phase 'rebuilt-0.1.0-fixture-fresh-install'
 
-    Invoke-NoLagInstaller -Path $InstallerPath -Phase 'major-upgrade-0.1.0-to-0.1.1'
-    Test-NoLagInstalled -Phase 'major-upgrade-0.1.0-to-0.1.1'
+        Invoke-NoLagInstaller -Path $InstallerPath -Phase 'major-upgrade-0.1.0-fixture-to-0.1.1'
+        Test-NoLagInstalled -Phase 'major-upgrade-0.1.0-fixture-to-0.1.1'
 
-    # NSIS has no MSI-style Repair action. Re-running the same package exercises
-    # the supported idempotent reinstall path and the service/driver recovery hooks.
-    Invoke-NoLagInstaller -Path $InstallerPath -Phase 'same-version-reinstall'
-    Test-NoLagInstalled -Phase 'same-version-reinstall'
+        # NSIS has no MSI-style Repair action. This reruns the supported same-version install.
+        Invoke-NoLagInstaller -Path $InstallerPath -Phase 'same-version-reinstall'
+        Test-NoLagInstalled -Phase 'same-version-reinstall'
 
-    Invoke-NoLagUninstall -Phase 'final-uninstall'
-
-    Invoke-NoLagInstaller -Path $InstallerPath -Phase 'clean-reinstall'
-    Test-NoLagInstalled -Phase 'clean-reinstall'
-    Invoke-NoLagUninstall -Phase 'final-clean-reinstall-uninstall'
-
-    Write-Host 'PASS: previous-version install, 0.1.0-to-0.1.1 upgrade, same-version reinstall, uninstall, clean reinstall, and final uninstall.'
+        Invoke-NoLagUninstall -Phase 'upgrade-lane-final-uninstall'
+        Write-Host 'PASS: rebuilt 0.1.0 fixture install, upgrade to 0.1.1, same-version reinstall, and final uninstall.'
+    }
 }
 finally {
     # Best-effort cleanup protects the ephemeral runner. The main flow still

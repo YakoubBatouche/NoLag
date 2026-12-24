@@ -30,14 +30,20 @@ $script:LogDirectory = if (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) 
 }
 New-Item -ItemType Directory -Path $script:LogDirectory -Force | Out-Null
 
-$script:InstallRoot = Join-Path $env:ProgramFiles 'NoLag'
-$script:DesktopExe = Join-Path $script:InstallRoot 'nolag-desktop.exe'
-$script:ServiceExe = Join-Path $script:InstallRoot 'nolag-service.exe'
-$script:DriverDll = Join-Path $script:InstallRoot 'drivers\WinDivert.dll'
-$script:DriverSys = Join-Path $script:InstallRoot 'drivers\WinDivert64.sys'
-$script:Manifest = Join-Path $script:InstallRoot 'windivert-manifest.json'
-$script:License = Join-Path $script:InstallRoot 'third_party\WinDivert-LICENSE.txt'
 $script:ServiceName = 'NoLagNetworkService'
+function Set-NoLagInstallRoot {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $script:InstallRoot = [System.IO.Path]::GetFullPath($Path)
+    $script:DesktopExe = Join-Path $script:InstallRoot 'nolag-desktop.exe'
+    $script:ServiceExe = Join-Path $script:InstallRoot 'nolag-service.exe'
+    $script:DriverDll = Join-Path $script:InstallRoot 'drivers\WinDivert.dll'
+    $script:DriverSys = Join-Path $script:InstallRoot 'drivers\WinDivert64.sys'
+    $script:Manifest = Join-Path $script:InstallRoot 'windivert-manifest.json'
+    $script:License = Join-Path $script:InstallRoot 'third_party\WinDivert-LICENSE.txt'
+}
+$script:DefaultInstallRoot = Join-Path $env:ProgramFiles 'NoLag'
+$script:UpgradeInstallRoot = Join-Path $env:ProgramFiles 'NoLag Upgrade Fixture'
+Set-NoLagInstallRoot -Path $script:DefaultInstallRoot
 $script:MsiExec = Join-Path $env:SystemRoot 'System32\msiexec.exe'
 $script:RegistryBase = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
     [Microsoft.Win32.RegistryHive]::LocalMachine,
@@ -255,7 +261,8 @@ function Invoke-Msi {
             $arguments = '/i "' + $MsiPath + '" /qn /norestart REINSTALL=ALL REINSTALLMODE=amus INSTALLDIR="' + $script:InstallRoot + '" /l*v ' + $quotedLog
         }
         'Upgrade' {
-            $arguments = '/i "' + $MsiPath + '" /qn /norestart INSTALLDIR="' + $script:InstallRoot + '" /l*v ' + $quotedLog
+            # Deliberately omit INSTALLDIR: the MSI must restore the previous custom folder via AppSearch.
+            $arguments = '/i "' + $MsiPath + '" /qn /norestart /l*v ' + $quotedLog
         }
         'Uninstall' {
             $arguments = '/x ' + $ProductCode + ' /qn /norestart /l*v ' + $quotedLog
@@ -479,16 +486,23 @@ try {
     Invoke-Msi -Operation Uninstall -Phase 'first-uninstall'
     Test-NoLagUninstalled -Phase 'first-uninstall'
 
+    Set-NoLagInstallRoot -Path $script:UpgradeInstallRoot
     Invoke-Msi -Operation Install -Phase 'previous-version-install' -MsiPath $script:PreviousInstallerPath -ProductCode $script:PreviousProductCode
     Wait-NoLagServiceRunning -Phase 'previous-version-install'
     Test-NoLagInstalled -Phase 'previous-version-install'
+    $previousArp = @(Get-NoLagArpEntries)
+    if ($previousArp.Count -ne 1 -or [string]::IsNullOrWhiteSpace($previousArp[0].InstallLocation) -or
+        $previousArp[0].InstallLocation.TrimEnd('\') -ine $script:UpgradeInstallRoot.TrimEnd('\')) {
+        throw '[previous-version-install] Previous MSI did not register the custom INSTALLDIR in Apps & Features.'
+    }
 
     Invoke-Msi -Operation Upgrade -Phase 'major-upgrade'
     Wait-NoLagServiceRunning -Phase 'major-upgrade'
     Test-NoLagInstalled -Phase 'major-upgrade'
     $upgradeArp = @(Get-NoLagArpEntries)
-    if ($upgradeArp.Count -ne 1 -or $upgradeArp[0].InstallLocation.TrimEnd('\\') -ine $script:InstallRoot.TrimEnd('\\')) {
-        throw '[major-upgrade] Upgrade did not preserve the existing Program Files install directory and single Apps & Features entry.'
+    if ($upgradeArp.Count -ne 1 -or [string]::IsNullOrWhiteSpace($upgradeArp[0].InstallLocation) -or
+        $upgradeArp[0].InstallLocation.TrimEnd('\') -ine $script:UpgradeInstallRoot.TrimEnd('\')) {
+        throw '[major-upgrade] New MSI did not preserve the previous non-default install directory and single Apps & Features entry.'
     }
     if (Test-Path -LiteralPath $script:PreviousInstallerPath) {
         Write-Host 'Previous MSI source remains available for test diagnostics.'
@@ -501,6 +515,7 @@ try {
     Invoke-Msi -Operation Uninstall -Phase 'post-upgrade-uninstall'
     Test-NoLagUninstalled -Phase 'post-upgrade-uninstall'
 
+    Set-NoLagInstallRoot -Path $script:DefaultInstallRoot
     Invoke-Msi -Operation Install -Phase 'clean-reinstall'
     Wait-NoLagServiceRunning -Phase 'clean-reinstall'
     Test-NoLagInstalled -Phase 'clean-reinstall'

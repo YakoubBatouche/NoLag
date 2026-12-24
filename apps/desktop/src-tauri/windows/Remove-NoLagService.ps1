@@ -80,32 +80,7 @@ if ($null -ne $existing) {
 # The installer uses the 64-bit registry view even when NSIS launches the
 # 32-bit Windows PowerShell host. Use that same explicit view here; HKLM:\
 # provider paths can otherwise be redirected to Wow6432Node on 64-bit Windows.
-Write-RemovalLog 'Opening the 64-bit HKLM registry view for protected configuration cleanup.'
-$registryBase = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
-    [Microsoft.Win32.RegistryHive]::LocalMachine,
-    [Microsoft.Win32.RegistryView]::Registry64
-)
-try {
-    $configKey = $registryBase.OpenSubKey('SOFTWARE\NoLag', $true)
-    if ($null -ne $configKey) {
-        $configKey.Dispose()
-        Write-RemovalLog 'Deleting protected HKLM\SOFTWARE\NoLag.'
-        $registryBase.DeleteSubKeyTree('SOFTWARE\NoLag', $false)
-    } else {
-        Write-RemovalLog 'No protected configuration key exists in the 64-bit HKLM view.'
-    }
-
-    $remainingKey = $registryBase.OpenSubKey('SOFTWARE\NoLag', $false)
-    if ($null -ne $remainingKey) {
-        $remainingKey.Dispose()
-        throw 'HKLM\SOFTWARE\NoLag still exists after the 64-bit registry delete operation.'
-    }
-    Write-RemovalLog 'Verified that protected HKLM\SOFTWARE\NoLag is absent.'
-}
-finally {
-    $registryBase.Dispose()
-}
-Write-RemovalLog 'NoLag service stopped and disabled/removed. Protected NoLag session configuration was deleted.'
+Write-RemovalLog 'Service has been stopped and removed from SCM. Native NSIS will remove and verify the protected 64-bit registry configuration.'
 }
 catch {
     $removalError = $_

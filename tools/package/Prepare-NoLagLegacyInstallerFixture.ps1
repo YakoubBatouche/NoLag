@@ -92,7 +92,7 @@ if ($verifiedReadyIndexes.Count -ne 1 -or
     throw 'Historical PREINSTALL success path does not restore SetOutPath "$INSTDIR".'
 }
 $verifiedHookText = $verifiedHookLines -join [Environment]::NewLine
-if ($verifiedHookText -notmatch '(?m)^[ \t]*IfFileExists[ \t]+"\$INSTDIR\\nolag-desktop\.exe"') {
+if ($verifiedHookText -notmatch '(?m)^[ \t]*IfFileExists[ \t]+"\$INSTDIR\\{1,2}nolag-desktop\.exe"') {
     throw 'Historical POSTINSTALL missing-executable safety check was lost.'
 }
 

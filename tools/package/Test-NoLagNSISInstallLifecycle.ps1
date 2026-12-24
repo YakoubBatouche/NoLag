@@ -124,12 +124,23 @@ function Wait-NoLagServiceRunning {
 
 function Wait-NoLagServiceRemoved {
     param([Parameter(Mandatory = $true)][string]$Phase)
+
+    $scExe = Join-Path $env:SystemRoot 'System32\sc.exe'
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
-        if ($null -eq (Get-ScmService)) { return }
+        $output = @(& $scExe query $ServiceName 2>&1 | ForEach-Object { [string]$_ })
+        $scExitCode = $LASTEXITCODE
+        if ($scExitCode -eq 1060) {
+            Write-Host "[$Phase] PASS: sc.exe confirms $ServiceName is not registered (1060)."
+            return
+        }
+        if ($scExitCode -notin @(0, 1072)) {
+            throw "[$Phase] sc.exe query $ServiceName failed with exit code $scExitCode: $($output -join ' ')"
+        }
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw "[$Phase] NoLagNetworkService is still registered."
+
+    throw "[$Phase] NoLagNetworkService is still registered or marked for deletion after 45 seconds."
 }
 
 
@@ -558,24 +569,41 @@ finally {
 }
 
 function Get-NoLagInstallerLogRoots {
-    $roots = @(
+    $candidateRoots = New-Object System.Collections.Generic.List[string]
+    foreach ($root in @(
         $env:TEMP,
         (Join-Path $env:WINDIR 'Temp'),
-        (Join-Path $env:LOCALAPPDATA 'Temp')
-    ) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Unique
-    return @($roots | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+        (Join-Path $env:LOCALAPPDATA 'Temp'),
+        (Join-Path (Join-Path $env:SystemRoot 'System32\config\systemprofile') 'AppData\Local\Temp')
+    )) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$root)) { $candidateRoots.Add([string]$root) }
+    }
+
+    $usersRoot = Join-Path $env:SystemDrive 'Users'
+    if (Test-Path -LiteralPath $usersRoot -PathType Container) {
+        foreach ($profile in Get-ChildItem -LiteralPath $usersRoot -Directory -Force -ErrorAction SilentlyContinue) {
+            $candidateRoots.Add((Join-Path $profile.FullName 'AppData\Local\Temp'))
+        }
+    }
+
+    return @($candidateRoots.ToArray() |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
+        Select-Object -Unique)
 }
 
 function Clear-NoLagInstallerHookLogs {
+    $knownNames = @(
+        'NoLagInstallerDiagnostics.log',
+        'NoLagServiceRegistration.log',
+        'NoLagServiceRemoval.log',
+        'NoLagLegacyFixtureUpgradePreparation.log',
+        'NoLagLegacyFixtureRegistration.log'
+    )
     foreach ($root in (Get-NoLagInstallerLogRoots)) {
-        foreach ($name in @(
-            'NoLagInstallerDiagnostics.log',
-            'NoLagServiceRegistration.log',
-            'NoLagServiceRemoval.log',
-            'NoLagLegacyFixtureUpgradePreparation.log',
-            'NoLagLegacyFixtureRegistration.log'
-        )) {
-            Remove-Item -LiteralPath (Join-Path $root $name) -Force -ErrorAction SilentlyContinue
+        foreach ($file in Get-ChildItem -LiteralPath $root -File -Recurse -Force -ErrorAction SilentlyContinue) {
+            if ($knownNames -contains $file.Name) {
+                Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue
+            }
         }
     }
 }
@@ -591,13 +619,17 @@ function Save-NoLagInstallerHookLogs {
     $rootIndex = 0
     foreach ($root in (Get-NoLagInstallerLogRoots)) {
         $rootIndex++
-        $files = @(Get-ChildItem -LiteralPath $root -File -Filter 'NoLag*.log' -Force -ErrorAction SilentlyContinue)
+        $files = @(Get-ChildItem -LiteralPath $root -File -Filter 'NoLag*.log' -Recurse -Force -ErrorAction SilentlyContinue)
         foreach ($file in $files) {
-            $destination = Join-Path $LogDirectory "$phaseName-hook-$rootIndex-$($file.Name)"
+            $relative = $file.FullName.Substring($root.Length).TrimStart('\', '/')
+            $safeRelative = $relative -replace '[^A-Za-z0-9_.-]', '-'
+            $destination = Join-Path $LogDirectory "$phaseName-hook-$rootIndex-$safeRelative"
             try {
+                $destinationDirectory = Split-Path -Parent $destination
+                New-Item -ItemType Directory -Path $destinationDirectory -Force | Out-Null
                 Copy-Item -LiteralPath $file.FullName -Destination $destination -Force -ErrorAction Stop
                 $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
-                Write-Host "[$Phase] Captured hook/helper log '$($file.Name)' from '$root' (SHA256 $hash): $destination"
+                Write-Host "[$Phase] Captured hook/helper log '$($file.FullName)' (SHA256 $hash): $destination"
                 $captured++
             } catch {
                 Write-Warning "[$Phase] Could not copy hook/helper log '$($file.FullName)': $($_.Exception.Message)"
@@ -605,9 +637,9 @@ function Save-NoLagInstallerHookLogs {
         }
     }
 
-    if ($captured -eq 0) {
+    if ($captured -eq 0 -and $ExitCode -ne 'RUNNING') {
         $note = Join-Path $LogDirectory "$phaseName-hook-logs-not-found.txt"
-        "NoLag NSIS/helper logs were not present in the known temp roots after installer exit code $ExitCode." |
+        "NoLag NSIS/helper logs were not present in user, system, or system-profile temp roots after installer exit code $ExitCode." |
             Set-Content -LiteralPath $note -Encoding UTF8
         Write-Warning "[$Phase] No NSIS/helper logs were found in known temp roots after exit code $ExitCode."
     }
@@ -624,7 +656,16 @@ function Invoke-NoLagInstallerProcess {
     Write-Host "[$Phase] Starting process (timeout: $TimeoutSeconds seconds): $Path"
     $process = Start-Process -FilePath $Path -ArgumentList '/S' -PassThru
     try {
-        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+        $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+        $exited = $false
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if ($process.WaitForExit(250)) {
+                $exited = $true
+                break
+            }
+            Save-NoLagInstallerHookLogs -Phase $Phase -ExitCode 'RUNNING'
+        }
+        if (-not $exited) {
             $processId = $process.Id
             # Capture process/window/SCM and helper logs while the installer is
             # still alive. The snapshot must precede taskkill; otherwise its
@@ -846,6 +887,31 @@ function Invoke-NoLagUninstall {
     if ($exitCode -ne 0) {
         throw "[$Phase] NSIS uninstaller returned exit code $exitCode."
     }
+
+    $scExe = Join-Path $env:SystemRoot 'System32\sc.exe'
+    $serviceQuery = @(& $scExe queryex $ServiceName 2>&1 | ForEach-Object { [string]$_ })
+    $serviceQueryExit = $LASTEXITCODE
+    $protectedKeyExists = Test-RegistryKeyExists 'SOFTWARE\NoLag'
+    $arpEntries = @(Get-NoLagArpEntries)
+    $remainingSnapshot = @()
+    if (Test-Path -LiteralPath $InstallRoot -PathType Container) {
+        $remainingSnapshot = @(Get-ChildItem -LiteralPath $InstallRoot -Force -Recurse |
+            Select-Object FullName, PSIsContainer, Length, Attributes)
+    }
+    $postUninstallSnapshot = [pscustomobject]@{
+        CapturedAtUtc = [DateTime]::UtcNow.ToString('o')
+        Phase = $Phase
+        InstallerExitCode = $exitCode
+        ServiceQueryExitCode = $serviceQueryExit
+        ServiceQuery = $serviceQuery
+        ProtectedRegistryKeyExists = $protectedKeyExists
+        ArpEntries = $arpEntries
+        InstallTree = $remainingSnapshot
+    }
+    $snapshotFile = Join-Path $LogDirectory "$($Phase -replace '[^A-Za-z0-9_-]', '-')-post-uninstall-state.json"
+    $postUninstallSnapshot | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $snapshotFile -Encoding UTF8
+    Write-Host "[$Phase] Post-uninstall snapshot: service sc.exe exit=$serviceQueryExit; SOFTWARE\\NoLag exists=$protectedKeyExists; ARP entries=$($arpEntries.Count); remaining files=$($remainingSnapshot.Count)."
+    $serviceQuery | ForEach-Object { Write-Host "[$Phase] SCM: $_" }
 
     Wait-NoLagServiceRemoved -Phase $Phase
     $pendingDriverDelete = $false

@@ -48,6 +48,9 @@ if ($registerText.Contains('Get-FileHash')) {
 if ($registerText.Contains('Get-AuthenticodeSignature') -or $registerText.Contains('Microsoft.PowerShell.Security')) {
     throw 'The elevated installer must not reload the PowerShell Security module; Authenticode is verified during staging and pinned hashes are rechecked at install.'
 }
+if ($registerText.Contains('SetAccessRuleProtection') -or $registerText.Contains('RegistryAccessRule')) {
+    throw 'NoLag service configuration must inherit the standard HKLM\SOFTWARE ACL instead of installing a custom protected DACL.'
+}
 
 # The installer invokes Windows PowerShell 5.1 rather than the PowerShell 7
 # workflow host. Verify the required Authenticode module in that exact host.
@@ -146,6 +149,12 @@ foreach ($required in @(
     'NoLag upgrade preflight returned exit code',
     'NoLag service registration returned exit code',
     'NoLag service removal returned exit code',
+    'SetRegView 64',
+    'DeleteRegKey HKLM "SOFTWARE\NoLag"',
+    'reg.exe',
+    '/reg:64',
+    'UNINSTALL: invoking service-removal helper',
+    'UNINSTALL: registry SID value remains',
     'NoLagInstallerDiagnostics.log',
     'PREINSTALL: entered',
     'PREINSTALL: upgrade helper returned exit code $0',
@@ -156,7 +165,9 @@ foreach ($required in @(
     }
 }
 
-# Exercise the exact registry handle rights required by service registration.
+# Verify the installer relies on the inherited machine-software ACL. This
+# matches the production key's effective permissions and keeps it deletable by
+# the elevated NSIS uninstaller without custom owner/DACL manipulation.
 $aclSmokePath = 'SOFTWARE\NoLagInstallerAclSmoke\' + [guid]::NewGuid().ToString('N')
 $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
     [Microsoft.Win32.RegistryHive]::LocalMachine,
@@ -164,57 +175,31 @@ $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
 )
 $aclKey = $null
 try {
-    $created = $hklm.CreateSubKey($aclSmokePath)
-    if ($null -eq $created) { throw 'Could not create disposable registry ACL test key.' }
-    $created.Dispose()
-    $aclKey = $hklm.OpenSubKey(
-        $aclSmokePath,
-        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
-        [System.Security.AccessControl.RegistryRights]::FullControl
-    )
-    if ($null -eq $aclKey) { throw 'Could not reopen disposable registry ACL test key with FullControl.' }
-    $security = New-Object System.Security.AccessControl.RegistrySecurity
-    $security.SetAccessRuleProtection($true, $false)
-    $adminSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
-    $systemSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
-    $security.SetOwner($adminSid)
-    foreach ($sid in @($adminSid, $systemSid)) {
-        $rule = [System.Security.AccessControl.RegistryAccessRule]::new(
-            $sid,
-            [System.Security.AccessControl.RegistryRights]::FullControl,
-            [System.Security.AccessControl.AccessControlType]::Allow
-        )
-        [void]$security.AddAccessRule($rule)
+    $aclKey = $hklm.CreateSubKey($aclSmokePath)
+    if ($null -eq $aclKey) { throw 'Could not create disposable inherited-ACL registry test key.' }
+    $security = $aclKey.GetAccessControl()
+    if ($security.AreAccessRulesProtected) {
+        throw 'A new NoLag registry key unexpectedly blocks inherited machine ACLs.'
     }
-    $aclKey.SetAccessControl($security)
+    $rules = $security.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    foreach ($sidValue in @('S-1-5-18', 'S-1-5-32-544')) {
+        $matched = @($rules | Where-Object {
+            $_.IdentityReference.Value -eq $sidValue -and
+            $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+            (($_.RegistryRights -band [System.Security.AccessControl.RegistryRights]::FullControl) -eq [System.Security.AccessControl.RegistryRights]::FullControl)
+        })
+        if ($matched.Count -eq 0) {
+            throw "The inherited HKLM\SOFTWARE ACL does not grant FullControl to $sidValue."
+        }
+    }
     $aclKey.SetValue('AclSmoke', 'passed', [Microsoft.Win32.RegistryValueKind]::String)
     $aclKey.Flush()
-    Write-Host 'NoLag service registry FullControl/DACL smoke test passed.'
+    Write-Host 'NoLag inherited HKLM\SOFTWARE ACL smoke test passed.'
 }
 finally {
     if ($null -ne $aclKey) { $aclKey.Dispose() }
     $hklm.DeleteSubKeyTree($aclSmokePath, $false)
     $hklm.Dispose()
-}
-
-# Registry cleanup is intentionally native NSIS, not PowerShell. Assert the
-# uninstaller sets the 64-bit registry view, deletes the protected key, and
-# reads it back to verify removal. The full lifecycle later executes these
-# exact instructions using the generated NSIS uninstaller.
-$hookText = Get-Content -LiteralPath $hookScript -Raw
-foreach ($required in @(
-    'SetRegView 64',
-    'DeleteRegKey HKLM "SOFTWARE\NoLag"',
-    'ReadRegStr $NoLagRegistryCheck HKLM "SOFTWARE\NoLag" "InstallerUserSid"',
-    'IfErrors nolag_registry_removed',
-    '$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe'
-)) {
-    if (-not $hookText.Contains($required)) {
-        throw "Native NSIS uninstall safeguard missing: $required"
-    }
-}
-if (-not $hookText.Contains('Var NoLagRegistryCheck')) {
-    throw 'Native NSIS registry verification variable is missing.'
 }
 
 $testRoot = Join-Path $env:RUNNER_TEMP ('nolag-recovery-test-' + [guid]::NewGuid().ToString('N'))

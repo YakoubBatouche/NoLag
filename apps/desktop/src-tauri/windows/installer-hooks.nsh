@@ -101,12 +101,14 @@ Var NoLagDiagnosticHandle
     MessageBox MB_ICONSTOP "The NoLag service registration helper is missing. Setup cannot finish safely." /SD IDOK
     Abort
   nolag_register_helper_ready:
+  Delete "$TEMP\NoLagServiceRegistration.log"
   ExecWait '"$NoLagPowerShell" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\scripts\Register-NoLagService.ps1" -InstallRoot "$INSTDIR"' $0
   DetailPrint "NoLag service registration returned exit code $0."
   !insertmacro NOLAG_DIAG "POSTINSTALL: service registration returned exit code $0"
   IntCmp $0 0 service_registered service_failed service_failed
   service_failed:
-    MessageBox MB_ICONSTOP "NoLag could not register or start its Windows service (exit code $0)." /SD IDOK
+    !insertmacro NOLAG_DIAG "POSTINSTALL: service registration failed; see NoLagServiceRegistration.log in the installer temporary directory"
+    MessageBox MB_ICONSTOP "NoLag could not register or start its Windows service (exit code $0). The detailed reason is in NoLagServiceRegistration.log in your Windows temporary folder." /SD IDOK
     Abort
   service_registered:
   !insertmacro NOLAG_DIAG "POSTINSTALL: service registration passed"

@@ -26,11 +26,11 @@
                         Wait="yes" />
       </Component>
 
-      <!-- MSI creates the shared machine settings key and removes it on uninstall.
-           There is no custom installer SID or protected per-key DACL anymore. -->
+      <!-- MSI stores the install location for future major upgrades. The elevated
+           uninstall helper purges this key only on full removal, not on upgrade. -->
       <Component Id="NoLagMachineSettingsComponent" Guid="B0139BB2-AC1C-4D30-81A9-56C1E0B63C21" Win64="yes">
-        <!-- MSI owns only this marker. Any later coordinator/session values
-             must survive major upgrades; empty keys naturally disappear on uninstall. -->
+        <!-- The install markers are owned by this component. The helper preserves
+             the complete NoLag key during upgrade and purges it on full uninstall. -->
         <RegistryKey Root="HKLM" Key="SOFTWARE\NoLag">
           <RegistryValue Name="InstallSource"
                          Type="string"

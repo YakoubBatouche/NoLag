@@ -137,10 +137,32 @@ if (-not ('NoLagWindowDiagnostics.NativeMethods' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Text;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 namespace NoLagWindowDiagnostics {
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    public class ChildControlSnapshot {
+        public string Handle { get; set; }
+        public int ProcessId { get; set; }
+        public int ControlId { get; set; }
+        public bool Visible { get; set; }
+        public bool Enabled { get; set; }
+        public string ClassName { get; set; }
+        public string Text { get; set; }
+    }
+
+    public class WindowSnapshot {
+        public string Handle { get; set; }
+        public int ProcessId { get; set; }
+        public bool Visible { get; set; }
+        public bool Enabled { get; set; }
+        public string Title { get; set; }
+        public string ClassName { get; set; }
+        public ChildControlSnapshot[] ChildControls { get; set; }
+    }
+
     public static class NativeMethods {
         [DllImport("user32.dll")]
         public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
@@ -160,6 +182,74 @@ namespace NoLagWindowDiagnostics {
         public static extern int GetClassName(IntPtr hWnd, StringBuilder className, int maxCount);
         [DllImport("user32.dll")]
         public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        private static string HandleText(IntPtr hWnd) {
+            return "0x" + hWnd.ToInt64().ToString("X");
+        }
+
+        private static string WindowText(IntPtr hWnd) {
+            int length = GetWindowTextLength(hWnd);
+            StringBuilder text = new StringBuilder(Math.Max(2, length + 1));
+            GetWindowText(hWnd, text, text.Capacity);
+            return text.ToString();
+        }
+
+        private static string WindowClass(IntPtr hWnd) {
+            StringBuilder text = new StringBuilder(256);
+            GetClassName(hWnd, text, text.Capacity);
+            return text.ToString();
+        }
+
+        public static WindowSnapshot[] GetWindowSnapshot(int[] processIds) {
+            List<WindowSnapshot> windows = new List<WindowSnapshot>();
+            EnumWindowsProc topCallback = delegate(IntPtr hWnd, IntPtr lParam) {
+                uint ownerPid = 0;
+                GetWindowThreadProcessId(hWnd, out ownerPid);
+                if (processIds != null && processIds.Length > 0 &&
+                    Array.IndexOf(processIds, (int)ownerPid) < 0) {
+                    return true;
+                }
+
+                List<ChildControlSnapshot> children = new List<ChildControlSnapshot>();
+                EnumWindowsProc childCallback = delegate(IntPtr child, IntPtr childParam) {
+                    uint childPid = 0;
+                    GetWindowThreadProcessId(child, out childPid);
+                    bool childVisible = IsWindowVisible(child);
+                    string childText = WindowText(child);
+                    if (childText.Length > 0 || childVisible) {
+                        children.Add(new ChildControlSnapshot {
+                            Handle = HandleText(child),
+                            ProcessId = (int)childPid,
+                            ControlId = GetDlgCtrlID(child),
+                            Visible = childVisible,
+                            Enabled = IsWindowEnabled(child),
+                            ClassName = WindowClass(child),
+                            Text = childText
+                        });
+                    }
+                    return true;
+                };
+                EnumChildWindows(hWnd, childCallback, IntPtr.Zero);
+
+                bool visible = IsWindowVisible(hWnd);
+                string title = WindowText(hWnd);
+                if (visible || title.Length > 0 || children.Count > 0) {
+                    windows.Add(new WindowSnapshot {
+                        Handle = HandleText(hWnd),
+                        ProcessId = (int)ownerPid,
+                        Visible = visible,
+                        Enabled = IsWindowEnabled(hWnd),
+                        Title = title,
+                        ClassName = WindowClass(hWnd),
+                        ChildControls = children.ToArray()
+                    });
+                }
+                return true;
+            };
+
+            EnumWindows(topCallback, IntPtr.Zero);
+            return windows.ToArray();
+        }
     }
 }
 '@
@@ -199,71 +289,9 @@ function Get-NoLagProcessTreeSnapshot {
 function Get-VisibleWindowSnapshot {
     param([int[]]$ProcessIds)
 
-    $windows = New-Object System.Collections.Generic.List[object]
-    $topLevelCallback = [NoLagWindowDiagnostics.EnumWindowsProc]{
-        param([IntPtr]$hWnd, [IntPtr]$lParam)
-
-        [uint32]$ownerPid = 0
-        [void][NoLagWindowDiagnostics.NativeMethods]::GetWindowThreadProcessId($hWnd, [ref]$ownerPid)
-        if ($ProcessIds.Count -gt 0 -and $ProcessIds -notcontains [int]$ownerPid) {
-            return $true
-        }
-
-        $visible = [NoLagWindowDiagnostics.NativeMethods]::IsWindowVisible($hWnd)
-        $enabled = [NoLagWindowDiagnostics.NativeMethods]::IsWindowEnabled($hWnd)
-        $titleLength = [NoLagWindowDiagnostics.NativeMethods]::GetWindowTextLength($hWnd)
-        $title = New-Object System.Text.StringBuilder ([Math]::Max(2, $titleLength + 1))
-        $className = New-Object System.Text.StringBuilder 256
-        [void][NoLagWindowDiagnostics.NativeMethods]::GetWindowText($hWnd, $title, $title.Capacity)
-        [void][NoLagWindowDiagnostics.NativeMethods]::GetClassName($hWnd, $className, $className.Capacity)
-
-        $children = New-Object System.Collections.Generic.List[object]
-        $childCallback = [NoLagWindowDiagnostics.EnumWindowsProc]{
-            param([IntPtr]$childHwnd, [IntPtr]$childLParam)
-            [uint32]$childPid = 0
-            [void][NoLagWindowDiagnostics.NativeMethods]::GetWindowThreadProcessId($childHwnd, [ref]$childPid)
-            $childLength = [NoLagWindowDiagnostics.NativeMethods]::GetWindowTextLength($childHwnd)
-            $childText = New-Object System.Text.StringBuilder ([Math]::Max(2, $childLength + 1))
-            $childClass = New-Object System.Text.StringBuilder 256
-            [void][NoLagWindowDiagnostics.NativeMethods]::GetWindowText($childHwnd, $childText, $childText.Capacity)
-            [void][NoLagWindowDiagnostics.NativeMethods]::GetClassName($childHwnd, $childClass, $childClass.Capacity)
-            $childVisible = [NoLagWindowDiagnostics.NativeMethods]::IsWindowVisible($childHwnd)
-            $childEnabled = [NoLagWindowDiagnostics.NativeMethods]::IsWindowEnabled($childHwnd)
-            $ctrlId = [NoLagWindowDiagnostics.NativeMethods]::GetDlgCtrlID($childHwnd)
-
-            # Retain all text-bearing child controls, including hidden edit/static
-            # controls, because NSIS modal dialogs render their actual error text here.
-            if ($childText.ToString().Length -gt 0 -or $childVisible) {
-                $children.Add([pscustomobject]@{
-                    Handle = ('0x{0:X}' -f $childHwnd.ToInt64())
-                    ProcessId = [int]$childPid
-                    ControlId = $ctrlId
-                    Visible = [bool]$childVisible
-                    Enabled = [bool]$childEnabled
-                    ClassName = $childClass.ToString()
-                    Text = $childText.ToString()
-                })
-            }
-            return $true
-        }
-        [void][NoLagWindowDiagnostics.NativeMethods]::EnumChildWindows($hWnd, $childCallback, [IntPtr]::Zero)
-
-        if ($visible -or $title.ToString().Length -gt 0 -or $children.Count -gt 0) {
-            $window = [pscustomobject]@{
-                Handle = ('0x{0:X}' -f $hWnd.ToInt64())
-                ProcessId = [int]$ownerPid
-                Visible = [bool]$visible
-                Enabled = [bool]$enabled
-                Title = $title.ToString()
-                ClassName = $className.ToString()
-                ChildControls = @($children.ToArray())
-            }
-            $windows.Add($window)
-        }
-        return $true
-    }
-    [void][NoLagWindowDiagnostics.NativeMethods]::EnumWindows($topLevelCallback, [IntPtr]::Zero)
-    return @($windows.ToArray())
+    # Enumerate both top-level windows and their child controls in native code.
+    # This avoids nested PowerShell callbacks while a modal dialog is open.
+    return @([NoLagWindowDiagnostics.NativeMethods]::GetWindowSnapshot([int[]]$ProcessIds))
 }
 
 function Save-NoLagInstallerTimeoutDiagnostics {

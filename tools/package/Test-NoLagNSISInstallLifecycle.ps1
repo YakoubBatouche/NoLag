@@ -649,12 +649,14 @@ function Invoke-NoLagInstallerProcess {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][string]$Phase,
+        [string[]]$Arguments = @('/S'),
         [ValidateRange(10, 600)][int]$TimeoutSeconds = 90
     )
 
     Clear-NoLagInstallerHookLogs
     Write-Host "[$Phase] Starting process (timeout: $TimeoutSeconds seconds): $Path"
-    $process = Start-Process -FilePath $Path -ArgumentList '/S' -PassThru
+    Write-Host "[$Phase] Arguments: $($Arguments -join ' ')"
+    $process = Start-Process -FilePath $Path -ArgumentList $Arguments -PassThru
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
         $exited = $false
@@ -882,8 +884,13 @@ function Invoke-NoLagUninstall {
         throw "[$Phase] NSIS uninstaller is missing: $Uninstaller"
     }
 
-    Write-Host "[$Phase] Running NSIS uninstaller silently."
-    $exitCode = Invoke-NoLagInstallerProcess -Path $Uninstaller -Phase "$Phase-uninstaller"
+    Write-Host "[$Phase] Running NSIS uninstaller silently and synchronously."
+    # NSIS normally copies the uninstaller to %TEMP% and exits the original
+    # process early. _?=$InstallRoot prevents that self-copy so WaitForExit
+    # observes the real uninstall section, hooks, service cleanup, and result.
+    # Per NSIS syntax this final argument is intentionally unquoted.
+    $uninstallArguments = @('/S', "_?=$InstallRoot")
+    $exitCode = Invoke-NoLagInstallerProcess -Path $Uninstaller -Phase "$Phase-uninstaller" -Arguments $uninstallArguments
     if ($exitCode -ne 0) {
         throw "[$Phase] NSIS uninstaller returned exit code $exitCode."
     }

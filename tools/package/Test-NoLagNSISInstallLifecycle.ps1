@@ -320,6 +320,86 @@ function Save-NoLagInstallerTimeoutDiagnostics {
     }
 }
 
+function Invoke-LegacyRegistrationHelperProbe {
+    $legacyHelper = Join-Path $InstallRoot 'scripts\Register-NoLagService.ps1'
+    if (-not (Test-Path -LiteralPath $legacyHelper -PathType Leaf)) {
+        'The original installer did not leave scripts\Register-NoLagService.ps1 in the install tree.' |
+            Set-Content -LiteralPath (Join-Path $LogDirectory 'original-0.1.0-registration-helper-absent.txt') -Encoding UTF8
+        Write-Warning 'Original 0.1.0 registration helper was not present after the installer hang.'
+        return
+    }
+
+    $helperCopy = Join-Path $LogDirectory 'original-0.1.0-Register-NoLagService.ps1'
+    Copy-Item -LiteralPath $legacyHelper -Destination $helperCopy -Force
+    $wrapperPath = Join-Path $LogDirectory 'Invoke-OriginalLegacyRegistrationProbe.ps1'
+    $transcriptPath = Join-Path $LogDirectory 'original-0.1.0-registration-helper-transcript.log'
+    $stdoutPath = Join-Path $LogDirectory 'original-0.1.0-registration-helper-stdout.log'
+    $stderrPath = Join-Path $LogDirectory 'original-0.1.0-registration-helper-stderr.log'
+
+    $wrapper = @'
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$InstallRoot,
+    [Parameter(Mandatory = $true)][string]$HelperPath,
+    [Parameter(Mandatory = $true)][string]$TranscriptPath
+)
+$ErrorActionPreference = 'Stop'
+try { Start-Transcript -LiteralPath $TranscriptPath -Force | Out-Null }
+catch { Write-Warning "Could not start independent helper transcript: $($_.Exception.Message)" }
+try {
+    Write-Host "Re-running the exact extracted historical registration helper after the original NSIS process was captured and stopped."
+    Write-Host "HelperPath=$HelperPath"
+    Write-Host "InstallRoot=$InstallRoot"
+    & $HelperPath -InstallRoot $InstallRoot
+    exit 0
+}
+catch {
+    $failure = $_
+    Write-Host "LEGACY REGISTRATION HELPER FAILED: $($failure.Exception.GetType().FullName): $($failure.Exception.Message)"
+    if ($failure.ScriptStackTrace) { Write-Host "Helper stack: $($failure.ScriptStackTrace)" }
+    if ($failure.Exception.InnerException) { Write-Host "Inner exception: $($failure.Exception.InnerException.Message)" }
+    exit 1
+}
+finally {
+    try { Stop-Transcript | Out-Null } catch { }
+}
+'@
+    Set-Content -LiteralPath $wrapperPath -Value $wrapper -Encoding UTF8
+
+    $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $powerShell -PathType Leaf)) {
+        throw 'Windows PowerShell 5.1 was not found for the independent legacy helper probe.'
+    }
+    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $wrapperPath +
+        '" -InstallRoot "' + $InstallRoot + '" -HelperPath "' + $helperCopy +
+        '" -TranscriptPath "' + $transcriptPath + '"'
+    Write-Host 'Running a separate post-capture probe of the extracted legacy service-registration helper.'
+    $probe = Start-Process -FilePath $powerShell -ArgumentList $arguments -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+    try {
+        if (-not $probe.WaitForExit(45000)) {
+            $probePid = $probe.Id
+            $probeTree = @(Get-NoLagProcessTreeSnapshot -RootProcessId $probePid)
+            $probeTree | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $LogDirectory 'original-0.1.0-registration-probe-timeout-process-tree.json') -Encoding UTF8
+            Write-Warning "The independent legacy helper probe also timed out (PID $probePid); capturing its tree before terminating it."
+            & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $probePid /T /F 2>&1 |
+                ForEach-Object { Write-Host ([string]$_) }
+        } else {
+            $probe.Refresh()
+            Write-Host "Independent legacy registration helper probe exit code: $($probe.ExitCode)"
+        }
+    } finally {
+        $probe.Dispose()
+    }
+
+    foreach ($logPath in @($transcriptPath, $stdoutPath, $stderrPath)) {
+        if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+            Write-Host "Independent helper evidence saved: $logPath"
+            Get-Content -LiteralPath $logPath -Tail 100 -ErrorAction SilentlyContinue |
+                ForEach-Object { Write-Host ([string]$_) }
+        }
+    }
+}
+
 function Invoke-NoLagInstallerProcess {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -492,7 +572,8 @@ try {
             $snapshotPath = Join-Path $LogDirectory 'original-shipped-0.1.0-diagnostic-before-kill.json'
             if ($diagnosticError.Exception.Message -like '*Timed out after 90 seconds*' -and
                 (Test-Path -LiteralPath $snapshotPath -PathType Leaf)) {
-                Write-Warning 'DIAGNOSTIC ONLY: reproduced the original 0.1.0 installer hang and captured its process tree, windows, SCM state, registry service paths, and helper logs before termination.'
+                Invoke-LegacyRegistrationHelperProbe
+                Write-Warning 'DIAGNOSTIC ONLY: reproduced the original 0.1.0 installer hang and captured pre-kill process/window/SCM state plus a separate post-capture registration-helper probe.'
                 Write-Host "Pre-kill snapshot: $snapshotPath"
             } else {
                 throw $diagnosticError

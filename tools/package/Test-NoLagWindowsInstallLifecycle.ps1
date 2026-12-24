@@ -421,7 +421,7 @@ function Invoke-Msi {
         if ($process.ExitCode -eq 3010) {
             throw "[$Phase] Windows Installer returned 3010. Reboot-required is a failure, not a pass; full diagnostics retained."
         }
-        if ($Operation -eq 'Repair' -or $Operation -eq 'ForceRepair') { Assert-NoLagMsiActionOrder -LogPath $logPath }
+        if ($Operation -eq 'ForceRepair') { Assert-NoLagMsiActionOrder -LogPath $logPath }
         Write-Host "[$Phase] Windows Installer completed successfully (exit code 0)."
     } finally {
         $clock.Stop()

@@ -277,62 +277,11 @@ function Get-NoLagProcessTree {
 function Get-NoLagProcessSnapshot {
     $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)
     $rootIds = @($all | Where-Object {
-        $_.Name -match '(?i)^nolag-(desktop|service)\.exe
-
-        [Parameter(Mandatory = $true)]
-        [string]$Phase,
-
-        [ValidateRange(60, 900)]
-        [int]$TimeoutSeconds = 600
-    )
-
-    $safePhase = $Phase -replace '[^A-Za-z0-9-]', '-'
-    $logPath = Join-Path $env:TEMP "NoLag-MSI-$safePhase.log"
-    if (Test-Path -LiteralPath $logPath) {
-        Remove-Item -LiteralPath $logPath -Force
-    }
-    $quotedLog = '"' + $logPath + '"'
-
-    switch ($Operation) {
-        'Install' {
-            $arguments = '/i "' + $script:InstallerPath + '" /qn /norestart INSTALLDIR="' + $script:InstallRoot + '" /l*v ' + $quotedLog
-        }
-        'Repair' {
-            $arguments = '/i "' + $script:InstallerPath + '" /qn /norestart REINSTALL=ALL REINSTALLMODE=amus INSTALLDIR="' + $script:InstallRoot + '" /l*v ' + $quotedLog
-        }
-        'Uninstall' {
-            $arguments = '/x ' + $script:ProductCode + ' /qn /norestart /l*v ' + $quotedLog
-        }
-    }
-
-    Write-Host "[$Phase] msiexec.exe $arguments"
-    $process = Start-Process -FilePath $script:MsiExec -ArgumentList $arguments -PassThru
-    try {
-        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
-            try {
-                $process.Kill()
-            } catch {
-            }
-            throw "[$Phase] Windows Installer exceeded $TimeoutSeconds seconds."
-        }
-
-        $process.Refresh()
-        if ($process.ExitCode -notin @(0, 3010)) {
-            if (Test-Path -LiteralPath $logPath) {
-                Write-Host "---- MSI log: $logPath ----"
-                Get-Content -LiteralPath $logPath -Tail 120 | ForEach-Object { Write-Host ([string]$_) }
-                Write-Host '---- End MSI log ----'
-            }
-            throw "[$Phase] msiexec returned exit code $($process.ExitCode)."
-        }
-        if ($process.ExitCode -eq 3010) {
-            throw "[$Phase] Windows Installer requires a reboot; the unattended lifecycle test cannot continue."
-        }
-        Write-Host "[$Phase] Windows Installer completed successfully."
-    }
-    finally {
-        $process.Dispose()
-    }
+        $_.Name -match '(?i)^nolag-(desktop|service)\.exe$' -or
+        (-not [string]::IsNullOrWhiteSpace($_.ExecutablePath) -and
+         $_.ExecutablePath.StartsWith($script:InstallRoot, [System.StringComparison]::OrdinalIgnoreCase))
+    } | ForEach-Object { [int]$_.ProcessId })
+    return @(Get-NoLagProcessTree -RootProcessIds $rootIds)
 }
 
 function Wait-NoLagServiceRunning {

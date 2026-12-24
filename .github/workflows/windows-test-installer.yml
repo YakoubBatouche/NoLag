@@ -159,7 +159,7 @@ jobs:
 
       - name: Test real NSIS install, upgrade, reinstall, and uninstall lifecycle
         shell: pwsh
-        timeout-minutes: 45
+        timeout-minutes: 15
         run: |
           $current = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer') -Filter '*.exe' -File)
           $previous = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-previous-installer') -Filter '*.exe' -File)

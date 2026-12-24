@@ -52,7 +52,9 @@ foreach ($requiredHookText in @(
     'keep-WinDivert64.sys',
     'NSIS_HOOK_PREUNINSTALL',
     'Remove-NoLagService.ps1',
-    'NoLag could not safely prepare'
+    'NoLag could not safely prepare',
+    'WindowsPowerShell\\v1.0\\powershell.exe',
+    'nolag_upgrade_helper_ready'
 )) {
     if (-not $hookText.Contains($requiredHookText)) {
         throw "The NSIS install/uninstall hook is missing required safety behavior: $requiredHookText"

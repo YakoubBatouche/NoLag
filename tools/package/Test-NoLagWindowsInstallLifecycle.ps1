@@ -246,6 +246,13 @@ try {
 
     Invoke-NoLagInstaller 'stale-registration recovery'
     Test-NoLagInstall 'stale-registration recovery'
+
+    # Re-run setup over an installed copy while the NoLag service is live.
+    # This exercises the user's former WinDivert file-in-use failure path:
+    # preflight must stop/disable the service, preserve only exact pinned files
+    # that remain locked, and finish registration without leaving a half-install.
+    Invoke-NoLagInstaller 'in-place upgrade'
+    Test-NoLagInstall 'in-place upgrade'
     Invoke-NoLagUninstall 'first uninstall'
 
     Invoke-NoLagInstaller 'clean reinstall'

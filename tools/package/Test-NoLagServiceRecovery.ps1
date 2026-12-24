@@ -64,7 +64,17 @@ if ($restoreIndex -lt 0 -or $repairIndex -lt 0 -or $restoreIndex -gt $repairInde
 }
 
 $hookText = Get-Content -LiteralPath $hookScript -Raw
-foreach ($required in @('NSIS_HOOK_PREINSTALL', 'Prepare-NoLagUpgrade.ps1', 'NSIS_HOOK_PREUNINSTALL', 'Remove-NoLagService.ps1')) {
+foreach ($required in @(
+    'NSIS_HOOK_PREINSTALL',
+    'Prepare-NoLagUpgrade.ps1',
+    'NSIS_HOOK_PREUNINSTALL',
+    'Remove-NoLagService.ps1',
+    'WindowsPowerShell\\v1.0\\powershell.exe',
+    'nolag_upgrade_helper_ready',
+    'NoLag upgrade preflight returned exit code',
+    'NoLag service registration returned exit code',
+    'NoLag service removal returned exit code'
+)) {
     if (-not $hookText.Contains($required)) {
         throw "NSIS hook is missing recovery entry point: $required"
     }

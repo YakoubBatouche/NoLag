@@ -25,6 +25,11 @@ foreach ($scriptPath in @($upgradeScript, $registerScript, $removeScript)) {
 }
 
 $upgradeText = Get-Content -LiteralPath $upgradeScript -Raw
+if (-not $upgradeText.Contains('function Get-Sha256Hex') -or
+    -not $upgradeText.Contains('[System.Security.Cryptography.SHA256]::Create()') -or
+    $upgradeText.Contains('Get-FileHash')) {
+    throw 'The upgrade helper must use .NET SHA-256 without the optional Get-FileHash cmdlet.'
+}
 foreach ($required in @("start=' 'disabled'", 'restart Windows once', 'nolag-service.exe')) {
     if (-not $upgradeText.Contains($required)) {
         throw "Upgrade recovery safeguard missing: $required"

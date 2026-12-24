@@ -9,9 +9,9 @@ Var NoLagDiagnosticHandle
 
 Function NoLagWriteDiagnostic
   Exch $0
-  FileOpen $NoLagDiagnosticHandle "$TEMP\\NoLagInstallerDiagnostics.log" a
+  FileOpen $NoLagDiagnosticHandle "$TEMP\NoLagInstallerDiagnostics.log" a
   IfErrors nolag_diag_restore
-  FileWrite $NoLagDiagnosticHandle "$0$\\r$\\n"
+  FileWrite $NoLagDiagnosticHandle "$0$\r$\n"
   FileClose $NoLagDiagnosticHandle
   nolag_diag_restore:
   Pop $0

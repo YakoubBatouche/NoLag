@@ -4,6 +4,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 $serviceName = 'NoLagNetworkService'
 $scExe = Join-Path $env:SystemRoot 'System32\sc.exe'
 

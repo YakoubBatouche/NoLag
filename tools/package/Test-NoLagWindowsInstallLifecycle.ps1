@@ -193,6 +193,15 @@ function Test-BuiltMsiTables {
         throw 'The built MSI custom-action conditions do not match the safe repair/upgrade/uninstall policy.'
     }
 
+    $uiAppSearchQuery = "SELECT $q" + "Action" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallUISequence" + "$q WHERE $q" + "Action" + "$q='AppSearch'"
+    $uiFindRelatedQuery = "SELECT $q" + "Action" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallUISequence" + "$q WHERE $q" + "Action" + "$q='FindRelatedProducts'"
+    $uiAppSearch = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $uiAppSearchQuery -Columns @('Action','Sequence') -IntegerColumns @(2))
+    $uiFindRelated = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $uiFindRelatedQuery -Columns @('Action','Sequence') -IntegerColumns @(2))
+    if ($uiAppSearch.Count -ne 1 -or $uiFindRelated.Count -ne 1 -or
+        $uiAppSearch[0].Sequence -le $uiFindRelated[0].Sequence) {
+        throw 'The built MSI UI sequence must run AppSearch after FindRelatedProducts so the existing ProductCode is available.'
+    }
+
     $uiRestoreQuery = "SELECT $q" + "Action" + "$q, $q" + "Condition" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallUISequence" + "$q WHERE $q" + "Action" + "$q='NoLagRestoreInstallDir'"
     $uiRestoreRows = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $uiRestoreQuery -Columns @('Action','Condition','Sequence') -IntegerColumns @(3))
     $uiCostFinalizeQuery = "SELECT $q" + "Action" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallUISequence" + "$q WHERE $q" + "Action" + "$q='CostFinalize'"
@@ -201,6 +210,15 @@ function Test-BuiltMsiTables {
         $uiRestoreRows[0].Sequence -ge $uiCostFinalizeRows[0].Sequence -or
         $uiRestoreRows[0].Condition -ne 'WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR') {
         throw 'The built MSI UI sequence does not restore the previous installation directory before costing.'
+    }
+
+    $executeAppSearchQuery = "SELECT $q" + "Action" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallExecuteSequence" + "$q WHERE $q" + "Action" + "$q='AppSearch'"
+    $executeFindRelatedQuery = "SELECT $q" + "Action" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallExecuteSequence" + "$q WHERE $q" + "Action" + "$q='FindRelatedProducts'"
+    $executeAppSearch = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $executeAppSearchQuery -Columns @('Action','Sequence') -IntegerColumns @(2))
+    $executeFindRelated = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $executeFindRelatedQuery -Columns @('Action','Sequence') -IntegerColumns @(2))
+    if ($executeAppSearch.Count -ne 1 -or $executeFindRelated.Count -ne 1 -or
+        $executeAppSearch[0].Sequence -le $executeFindRelated[0].Sequence) {
+        throw 'The built MSI execute sequence must run AppSearch after FindRelatedProducts so the existing ProductCode is available.'
     }
 
     $directoryQuery = "SELECT $q" + "Directory_Parent" + "$q, $q" + "DefaultDir" + "$q FROM $q" + "Directory" + "$q WHERE $q" + "Directory" + "$q='INSTALLDIR'"

@@ -73,7 +73,11 @@ foreach ($required in @(
     'nolag_upgrade_helper_ready',
     'NoLag upgrade preflight returned exit code',
     'NoLag service registration returned exit code',
-    'NoLag service removal returned exit code'
+    'NoLag service removal returned exit code',
+    'NoLagInstallerDiagnostics.log',
+    'PREINSTALL: entered',
+    'PREINSTALL: upgrade helper returned exit code $0',
+    'POSTINSTALL: entered'
 )) {
     if (-not $hookText.Contains($required)) {
         throw "NSIS hook is missing recovery entry point: $required"

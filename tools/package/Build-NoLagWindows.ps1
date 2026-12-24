@@ -88,7 +88,6 @@ Copy-Item -LiteralPath $serviceExe -Destination (Join-Path $resources 'nolag-ser
 Copy-Item -LiteralPath (Join-Path $drivers 'WinDivert.dll') -Destination (Join-Path $resources 'drivers\WinDivert.dll')
 Copy-Item -LiteralPath (Join-Path $drivers 'WinDivert64.sys') -Destination (Join-Path $resources 'drivers\WinDivert64.sys')
 Copy-Item -LiteralPath (Join-Path $thirdParty 'WinDivert-LICENSE.txt') -Destination (Join-Path $resources 'third_party\WinDivert-LICENSE.txt')
-Copy-Item -LiteralPath (Join-Path $thirdParty 'WinDivert-2.2.2-Source.zip') -Destination (Join-Path $resources 'third_party\WinDivert-2.2.2-Source.zip')
 Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $resources 'windivert-manifest.json')
 
 $desktopRoot = Join-Path $repoRoot 'apps\desktop'
@@ -111,14 +110,14 @@ New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
 Push-Location $desktopRoot
 try {
-    & pnpm exec tauri build --target $target --bundles nsis
-    if ($LASTEXITCODE -ne 0) { throw 'Tauri NSIS packaging failed.' }
+    & pnpm exec tauri build --target $target --bundles msi
+    if ($LASTEXITCODE -ne 0) { throw 'Tauri WiX MSI packaging failed.' }
 }
 finally { Pop-Location }
 
-$bundleDirectory = Join-Path $tauriRoot "target\$target\release\bundle\nsis"
-$installers = @(Get-ChildItem -LiteralPath $bundleDirectory -Filter '*.exe' -File -ErrorAction SilentlyContinue)
-if ($installers.Count -ne 1) { throw "Expected one NSIS installer in $bundleDirectory; found $($installers.Count)." }
+$bundleDirectory = Join-Path $tauriRoot "target\$target\release\bundle\msi"
+$installers = @(Get-ChildItem -LiteralPath $bundleDirectory -Filter '*.msi' -File -ErrorAction SilentlyContinue)
+if ($installers.Count -ne 1) { throw "Expected one WiX MSI in $bundleDirectory; found $($installers.Count)." }
 $destination = Join-Path $OutputDirectory $installers[0].Name
 Copy-Item -LiteralPath $installers[0].FullName -Destination $destination -Force
 $installerSignature = Get-AuthenticodeSignature -FilePath $destination

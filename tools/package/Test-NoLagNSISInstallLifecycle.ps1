@@ -8,7 +8,9 @@ param(
 
     [Parameter(Mandatory = $false)]
     [ValidateScript({ [string]::IsNullOrWhiteSpace($_) -or (Test-Path -LiteralPath $_ -PathType Leaf) })]
-    [string]$PreviousInstallerPath
+    [string]$PreviousInstallerPath,
+
+    [switch]$DiagnosticOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -477,57 +479,77 @@ try {
     Write-Host "Previous installer fixture: $(if ([string]::IsNullOrWhiteSpace($PreviousInstallerPath)) { 'not used: clean-current-version lane' } else { $PreviousInstallerPath })"
     Write-Host "Current installer: $InstallerPath"
 
-    if (Test-Path -LiteralPath $InstallRoot) {
-        throw "Unexpected pre-existing install directory on clean runner: $InstallRoot"
-    }
-    if ($null -ne (Get-ScmService)) {
-        throw 'Unexpected pre-existing NoLagNetworkService on clean runner.'
-    }
-    if (@(Get-NoLagArpEntries).Count -ne 0) {
-        throw 'Unexpected pre-existing NoLag Apps & Features registration.'
-    }
-    if (Test-RegistryKeyExists 'SOFTWARE\NoLag') {
-        throw 'Unexpected pre-existing HKLM\SOFTWARE\NoLag key.'
-    }
-
-    if ([string]::IsNullOrWhiteSpace($PreviousInstallerPath)) {
-        # This lane tests the current 0.1.1 installer in isolation. It never
-        # depends on the legacy 0.1.0 fixture or its upgrade behavior.
-        Invoke-NoLagInstaller -Path $InstallerPath -Phase 'current-0.1.1-clean-install'
-        Test-NoLagInstalled -Phase 'current-0.1.1-clean-install'
-        Invoke-NoLagUninstall -Phase 'current-0.1.1-clean-uninstall'
-        Write-Host 'PASS: current 0.1.1 clean install and uninstall completed independently.'
+    if ($DiagnosticOnly) {
+        # This is a symptom-reproduction lane for the original shipped 0.1.0
+        # binary. A reproduced hang is a successful diagnostic observation,
+        # not an installation/lifecycle pass.
+        try {
+            $exitCode = Invoke-NoLagInstallerProcess -Path $InstallerPath -Phase 'original-shipped-0.1.0-diagnostic' -TimeoutSeconds 90
+            throw "Original installer exited within the diagnostic window (exit code $exitCode); the expected hang was not reproduced."
+        }
+        catch {
+            $diagnosticError = $_
+            $snapshotPath = Join-Path $LogDirectory 'original-shipped-0.1.0-diagnostic-before-kill.json'
+            if ($diagnosticError.Exception.Message -like '*Timed out after 90 seconds*' -and
+                (Test-Path -LiteralPath $snapshotPath -PathType Leaf)) {
+                Write-Warning 'DIAGNOSTIC ONLY: reproduced the original 0.1.0 installer hang and captured its process tree, windows, SCM state, registry service paths, and helper logs before termination.'
+                Write-Host "Pre-kill snapshot: $snapshotPath"
+            } else {
+                throw $diagnosticError
+            }
+        }
     } else {
-        # This is explicitly the rebuilt 0.1.0 legacy fixture. It is not the
-        # original shipped installer binary. The original is diagnosed in a
-        # separate disposable job and never used as the upgrade gate.
-        Invoke-NoLagInstaller -Path $PreviousInstallerPath -Phase 'rebuilt-0.1.0-fixture-fresh-install'
-        Test-NoLagInstalled -Phase 'rebuilt-0.1.0-fixture-fresh-install'
+        if (Test-Path -LiteralPath $InstallRoot) {
+            throw "Unexpected pre-existing install directory on clean runner: $InstallRoot"
+        }
+        if ($null -ne (Get-ScmService)) {
+            throw 'Unexpected pre-existing NoLagNetworkService on clean runner.'
+        }
+        if (@(Get-NoLagArpEntries).Count -ne 0) {
+            throw 'Unexpected pre-existing NoLag Apps & Features registration.'
+        }
+        if (Test-RegistryKeyExists 'SOFTWARE\NoLag') {
+            throw 'Unexpected pre-existing HKLM\SOFTWARE\NoLag key.'
+        }
 
-        Invoke-NoLagInstaller -Path $InstallerPath -Phase 'major-upgrade-0.1.0-fixture-to-0.1.1'
-        Test-NoLagInstalled -Phase 'major-upgrade-0.1.0-fixture-to-0.1.1'
+        if ([string]::IsNullOrWhiteSpace($PreviousInstallerPath)) {
+            Invoke-NoLagInstaller -Path $InstallerPath -Phase 'current-0.1.1-clean-install'
+            Test-NoLagInstalled -Phase 'current-0.1.1-clean-install'
+            Invoke-NoLagUninstall -Phase 'current-0.1.1-clean-uninstall'
+            Write-Host 'PASS: current 0.1.1 clean install and uninstall completed independently.'
+        } else {
+            # This is explicitly the rebuilt 0.1.0 legacy fixture; it is not the
+            # original shipped binary. The latter is diagnosed separately.
+            Invoke-NoLagInstaller -Path $PreviousInstallerPath -Phase 'rebuilt-0.1.0-fixture-fresh-install'
+            Test-NoLagInstalled -Phase 'rebuilt-0.1.0-fixture-fresh-install'
 
-        # NSIS has no MSI-style Repair action. This reruns the supported same-version install.
-        Invoke-NoLagInstaller -Path $InstallerPath -Phase 'same-version-reinstall'
-        Test-NoLagInstalled -Phase 'same-version-reinstall'
+            Invoke-NoLagInstaller -Path $InstallerPath -Phase 'major-upgrade-0.1.0-fixture-to-0.1.1'
+            Test-NoLagInstalled -Phase 'major-upgrade-0.1.0-fixture-to-0.1.1'
 
-        Invoke-NoLagUninstall -Phase 'upgrade-lane-final-uninstall'
-        Write-Host 'PASS: rebuilt 0.1.0 fixture install, upgrade to 0.1.1, same-version reinstall, and final uninstall.'
+            Invoke-NoLagInstaller -Path $InstallerPath -Phase 'same-version-reinstall'
+            Test-NoLagInstalled -Phase 'same-version-reinstall'
+
+            Invoke-NoLagUninstall -Phase 'upgrade-lane-final-uninstall'
+            Write-Host 'PASS: rebuilt 0.1.0 fixture install, upgrade to 0.1.1, same-version reinstall, and final uninstall.'
+        }
     }
 }
 finally {
-    # Best-effort cleanup protects the ephemeral runner. The main flow still
-    # fails above if a required uninstall or verification step did not pass.
-    try {
-        if (Test-Path -LiteralPath $Uninstaller -PathType Leaf) {
-            $cleanupExitCode = Invoke-NoLagInstallerProcess -Path $Uninstaller -Phase 'best-effort-final-cleanup' -TimeoutSeconds 30
-            if ($cleanupExitCode -ne 0) {
-                Write-Warning "Best-effort final cleanup returned exit code $cleanupExitCode."
+    # Do not run another UI-based uninstaller during the original-binary
+    # diagnostic lane. That runner is disposable and its pre-kill evidence
+    # must remain the primary result, not be obscured by a second timeout.
+    if (-not $DiagnosticOnly) {
+        try {
+            if (Test-Path -LiteralPath $Uninstaller -PathType Leaf) {
+                $cleanupExitCode = Invoke-NoLagInstallerProcess -Path $Uninstaller -Phase 'best-effort-final-cleanup' -TimeoutSeconds 30
+                if ($cleanupExitCode -ne 0) {
+                    Write-Warning "Best-effort final cleanup returned exit code $cleanupExitCode."
+                }
             }
         }
-    }
-    catch {
-        Write-Warning "Best-effort runner cleanup failed: $($_.Exception.Message)"
+        catch {
+            Write-Warning "Best-effort runner cleanup failed: $($_.Exception.Message)"
+        }
     }
     Stop-Transcript | Out-Null
 }

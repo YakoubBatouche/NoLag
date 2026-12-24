@@ -832,8 +832,28 @@ function Invoke-NoLagUninstall {
     }
 
     Wait-NoLagServiceRemoved -Phase $Phase
+    if (Test-Path -LiteralPath $InstallRoot -PathType Container) {
+        # NSIS uses Delete/RMDir /REBOOTOK for its own running uninstaller.
+        # After the process exits, it is safe to remove that one self-delete
+        # remnant. Any other file is an uninstall failure and is never hidden.
+        $remainingFiles = @(Get-ChildItem -LiteralPath $InstallRoot -File -Force -Recurse -ErrorAction Stop)
+        $unexpectedFiles = @($remainingFiles | Where-Object {
+            -not [string]::Equals($_.FullName, $Uninstaller, [System.StringComparison]::OrdinalIgnoreCase)
+        })
+        foreach ($file in $remainingFiles) {
+            Write-Host "[$Phase] Post-uninstall file: $($file.FullName) ($($file.Length) bytes)"
+        }
+        if ($unexpectedFiles.Count -gt 0) {
+            throw "[$Phase] NSIS left NoLag payload files behind: $($unexpectedFiles.FullName -join '; ')"
+        }
+        if ($remainingFiles.Count -eq 1) {
+            Write-Host "[$Phase] Only the self-uninstaller remains after NSIS /REBOOTOK; deleting it after the process exited."
+            Remove-Item -LiteralPath $Uninstaller -Force -ErrorAction Stop
+        }
+        Remove-Item -LiteralPath $InstallRoot -Recurse -Force -ErrorAction Stop
+    }
     if (Test-Path -LiteralPath $InstallRoot) {
-        throw "[$Phase] NSIS left the install directory behind: $InstallRoot"
+        throw "[$Phase] NSIS left the install directory behind after self-uninstaller cleanup: $InstallRoot"
     }
     if (@(Get-NoLagArpEntries).Count -ne 0) {
         throw "[$Phase] NSIS left a NoLag Apps & Features entry behind."

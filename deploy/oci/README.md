@@ -36,8 +36,9 @@ Official references:
 4. Place the instance in a public subnet with an ephemeral public IPv4. Upload your SSH public key. Keep the boot volume at 50 GB.
 5. Attach a Network Security Group (or carefully edit the subnet security list) with only these inbound rules:
    - TCP 22 from **your current public IP/32** for SSH.
+   - TCP 80 and TCP 443 from client networks for the HTTPS coordinator and certificate provisioning.
    - UDP 4434 from the client networks that must reach the relay. For initial tests, this may be `0.0.0.0/0`; narrow it later if possible.
-   - Do not add public TCP rules for 8088 (health/metrics) or 8090 (admin).
+   - Do not add public TCP rules for 8088 (health/metrics) or 8090/8091 (admin/coordinator internals).
 6. Leave required outbound traffic enabled for DNS, HTTPS, package updates and relay-to-game UDP. Save the instance's public IP.
 
 Never publish your SSH private key or relay signing key. If OCI cannot allocate A1 capacity, wait or try another availability domain in the chosen home region rather than creating a paid resource.

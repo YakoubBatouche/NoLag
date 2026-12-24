@@ -138,7 +138,12 @@ function Stop-OwnedWinDivertDriver {
 }
 
 function Write-RemovalLog {
-    param([Parameter(Mandatory = $true)][string]$Message)
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Message
+    )
+    if ([string]::IsNullOrWhiteSpace($Message)) { return }
     $timestamp = [DateTime]::UtcNow.ToString('o')
     try { Add-Content -LiteralPath $removalLog -Value "[$timestamp] $Message" -Encoding UTF8 -ErrorAction Stop }
     catch { Write-Warning "Could not write NoLag service-removal log: $($_.Exception.Message)" }

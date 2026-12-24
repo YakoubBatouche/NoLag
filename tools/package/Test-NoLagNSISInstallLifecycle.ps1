@@ -1067,8 +1067,9 @@ function Invoke-NoLagUninstall {
         throw "[$Phase] NSIS left HKLM\SOFTWARE\NoLag behind."
     }
 
-    # WinDivert may be shared. Fail only if its service ImagePath still points
-    # inside this removed NoLag directory; do not remove another product's service.
+    # WinDivert is shared system-wide. Only this package's exact service image
+    # may be considered ours; if it remains in the registry, SCM must prove it
+    # is already marked for deletion or no longer installed.
     $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
         [Microsoft.Win32.RegistryHive]::LocalMachine,
         [Microsoft.Win32.RegistryView]::Registry64
@@ -1078,14 +1079,29 @@ function Invoke-NoLagUninstall {
         if ($null -ne $key) {
             try {
                 $imagePath = [string]$key.GetValue('ImagePath')
-                $imagePath = $imagePath.Trim().Trim('"')
+                $imagePath = [Environment]::ExpandEnvironmentVariables($imagePath.Trim().Trim('"'))
                 $imagePath = $imagePath -replace '^\\\?\?\\', ''
                 $imagePath = $imagePath -replace '^\\\\\?\\', ''
                 if ($imagePath -and [System.IO.Path]::IsPathRooted($imagePath)) {
                     $resolved = [System.IO.Path]::GetFullPath($imagePath)
-                    $prefix = $InstallRoot.TrimEnd('\') + '\'
-                    if ($resolved.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-                        throw "[$Phase] WinDivert service still points into the removed NoLag installation: $resolved"
+                    $expectedDriver = [System.IO.Path]::GetFullPath((Join-Path $InstallRoot 'drivers\WinDivert64.sys'))
+                    if ([string]::Equals($resolved, $expectedDriver, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $scExe = Join-Path $env:SystemRoot 'System32\sc.exe'
+                        $driverServiceOutput = @(& $scExe query 'WinDivert' 2>&1 | ForEach-Object { [string]$_ })
+                        $driverServiceExitCode = $LASTEXITCODE
+                        if ($driverServiceExitCode -eq 1072) {
+                            Write-Host "[$Phase] PASS: this install's WinDivert service is marked for deletion by SCM (1072)."
+                        } elseif ($driverServiceExitCode -eq 1060) {
+                            Write-Host "[$Phase] PASS: this install's WinDivert service is no longer registered (1060)."
+                        } elseif ($driverServiceExitCode -eq 0) {
+                            $stateText = $driverServiceOutput -join ' '
+                            throw "[$Phase] NoLag-owned WinDivert service is still registered after uninstall (SCM exit 0): $stateText; ImagePath=$resolved"
+                        } else {
+                            $stateText = $driverServiceOutput -join ' '
+                            throw "[$Phase] Could not prove NoLag-owned WinDivert service deletion (SCM exit $driverServiceExitCode): $stateText; ImagePath=$resolved"
+                        }
+                    } else {
+                        Write-Host "[$Phase] Leaving external/shared WinDivert service untouched (ImagePath=$resolved)."
                     }
                 }
             }

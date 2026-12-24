@@ -172,7 +172,7 @@ function Test-BuiltMsiTables {
     }
 
     $sequence = @{}
-    foreach ($actionName in @('AppSearch','NoLagRestoreInstallDir','NoLagRollbackStart','NoLagReleaseDriver','NoLagPurge','RemoveExistingProducts','RemoveRegistryValues','CostFinalize')) {
+    foreach ($actionName in @('AppSearch','NoLagRestoreInstallDir','NoLagRollbackStart','NoLagReleaseDriver','NoLagPurge','RemoveExistingProducts','RemoveRegistryValues','RemoveFiles','CostFinalize')) {
         $query = "SELECT $q" + "Action" + "$q, $q" + "Condition" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallExecuteSequence" + "$q WHERE $q" + "Action" + "$q='" + $actionName + "'"
         $rows = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $query -Columns @('Action','Condition','Sequence') -IntegerColumns @(3))
         if ($rows.Count -ne 1) {
@@ -184,7 +184,8 @@ function Test-BuiltMsiTables {
         $sequence['NoLagRestoreInstallDir'].Sequence -ge $sequence['CostFinalize'].Sequence -or
         $sequence['NoLagRollbackStart'].Sequence -ge $sequence['NoLagReleaseDriver'].Sequence -or
         $sequence['NoLagReleaseDriver'].Sequence -ge $sequence['RemoveExistingProducts'].Sequence -or
-        $sequence['NoLagPurge'].Sequence -le $sequence['RemoveRegistryValues'].Sequence) {
+        $sequence['NoLagPurge'].Sequence -le $sequence['RemoveRegistryValues'].Sequence -or
+        $sequence['NoLagPurge'].Sequence -ge $sequence['RemoveFiles'].Sequence) {
         throw 'The built MSI sequence order is unsafe: verify install-folder restore, rollback, driver release, RemoveExistingProducts, and config purge.'
     }
     if ($sequence['NoLagRestoreInstallDir'].Condition -ne 'WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR' -or

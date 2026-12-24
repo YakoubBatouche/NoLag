@@ -48,15 +48,7 @@ if (-not (Test-Path -LiteralPath $templatePath -PathType Leaf)) {
 }
 $templateText = Get-Content -LiteralPath $templatePath -Raw
 foreach ($variable in @('ExistingUninstallKeyValue', 'ExistingUninstallString')) {
-    $declaration = '(?m)^\s*Var\s+' + [regex]::Escape($variable) + '\s*$'
-    if ([regex]::IsMatch($templateText, $declaration)) {
-        throw ('The custom NSIS template must not redeclare $' + $variable + '; Tauri pages\reinstall.nsh declares it already.')
-    }
-    if (-not $templateText.Contains('$' + $variable)) {
-        throw ('The stale-registration repair no longer uses Tauri variable $' + $variable + '.')
-    }
-}
-$restoreIndex = $templateText.IndexOf('Call RestorePreviousInstallLocation')
+    $declaration = '(?m)^\s*Var\s+' + [regex]::Escape($variable) + '\s*$restoreIndex = $templateText.IndexOf('Call RestorePreviousInstallLocation')
 $repairIndex = $templateText.IndexOf('Removing stale NoLag uninstall registration')
 if ($restoreIndex -lt 0 -or $repairIndex -lt 0 -or $restoreIndex -gt $repairIndex -or
     -not $templateText.Contains('DeleteRegKey SHCTX "${UNINSTKEY}"')) {
@@ -89,8 +81,7 @@ finally {
 Write-Host 'NoLag upgrade and uninstall recovery checks passed.'
 
     if ([regex]::IsMatch($templateText, $declaration)) {
-        throw ('The custom NSIS template must not redeclare 
-$restoreIndex = $templateText.IndexOf('Call RestorePreviousInstallLocation')
+        throw ('The custom NSIS template must not redeclare $restoreIndex = $templateText.IndexOf('Call RestorePreviousInstallLocation')
 $repairIndex = $templateText.IndexOf('Removing stale NoLag uninstall registration')
 if ($restoreIndex -lt 0 -or $repairIndex -lt 0 -or $restoreIndex -gt $repairIndex -or
     -not $templateText.Contains('DeleteRegKey SHCTX "${UNINSTKEY}"')) {
@@ -121,10 +112,9 @@ finally {
 }
 
 Write-Host 'NoLag upgrade and uninstall recovery checks passed.'
- + $variable + '; Tauri pages\\reinstall.nsh declares it already.')
+ + $variable + '; Tauri pages\reinstall.nsh declares it already.')
     }
-    if (-not $templateText.Contains('
-$restoreIndex = $templateText.IndexOf('Call RestorePreviousInstallLocation')
+    if (-not $templateText.Contains('$restoreIndex = $templateText.IndexOf('Call RestorePreviousInstallLocation')
 $repairIndex = $templateText.IndexOf('Removing stale NoLag uninstall registration')
 if ($restoreIndex -lt 0 -or $repairIndex -lt 0 -or $restoreIndex -gt $repairIndex -or
     -not $templateText.Contains('DeleteRegKey SHCTX "${UNINSTKEY}"')) {
@@ -156,8 +146,7 @@ finally {
 
 Write-Host 'NoLag upgrade and uninstall recovery checks passed.'
  + $variable)) {
-        throw ('The stale-registration repair no longer uses Tauri variable 
-$restoreIndex = $templateText.IndexOf('Call RestorePreviousInstallLocation')
+        throw ('The stale-registration repair no longer uses Tauri variable $restoreIndex = $templateText.IndexOf('Call RestorePreviousInstallLocation')
 $repairIndex = $templateText.IndexOf('Removing stale NoLag uninstall registration')
 if ($restoreIndex -lt 0 -or $repairIndex -lt 0 -or $restoreIndex -gt $repairIndex -or
     -not $templateText.Contains('DeleteRegKey SHCTX "${UNINSTKEY}"')) {

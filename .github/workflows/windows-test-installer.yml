@@ -35,6 +35,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -57,7 +59,7 @@ jobs:
         run: ./tools/package/Test-NoLagServiceRecovery.ps1
 
       - name: Install desktop dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Download the upstream WinDivert 2.2.2-A archives
         shell: pwsh

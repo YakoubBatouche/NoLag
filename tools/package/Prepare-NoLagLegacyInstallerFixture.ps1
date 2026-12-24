@@ -41,11 +41,37 @@ $desktopPackage | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $desktopPa
 # MessageBox reached after a helper error. This changes only the UI response;
 # the existing stop/Abort branches remain failures.
 $hookText = Get-Content -LiteralPath $hooksPath -Raw
-$preinstallMacro = [regex]::Match($hookText, '(?s)!macro NSIS_HOOK_PREINSTALL(.*?)!macroend')
-if (-not $preinstallMacro.Success) {
+$preinstallMacroMatch = [regex]::Match($hookText, '(?s)!macro NSIS_HOOK_PREINSTALL.*?!macroend')
+if (-not $preinstallMacroMatch.Success) {
     throw 'Could not locate the historical NSIS_HOOK_PREINSTALL macro.'
 }
-$preinstallSuccessPattern = '(?m)^(\s*nolag_upgrade_ready:\s*)$dialogCount = 0
+
+# The preflight helper is extracted into $PLUGINSDIR. Restore $OUTDIR after
+# successful preflight so Tauri extracts nolag-desktop.exe under $INSTDIR.
+$preinstallMacro = $preinstallMacroMatch.Value
+$successfulLabelPattern = '(?m)^(\s*nolag_upgrade_ready:\s*)$'
+if ($preinstallMacro -notmatch '(?m)^\s*nolag_upgrade_ready:\s*\r?\n\s*SetOutPath\s+"\$INSTDIR"') {
+    $patchedPreinstall = [regex]::Replace(
+        $preinstallMacro,
+        $successfulLabelPattern,
+        [System.Text.RegularExpressions.MatchEvaluator]{
+            param($match)
+            return $match.Groups[1].Value + [Environment]::NewLine + '  SetOutPath "$INSTDIR"'
+        },
+        1
+    )
+    if ($patchedPreinstall -eq $preinstallMacro) {
+        throw 'Could not insert SetOutPath "$INSTDIR" after the historical PREINSTALL success label.'
+    }
+    $hookText = $hookText.Substring(0, $preinstallMacroMatch.Index) +
+        $patchedPreinstall +
+        $hookText.Substring($preinstallMacroMatch.Index + $preinstallMacroMatch.Length)
+    Set-Content -LiteralPath $hooksPath -Value $hookText -Encoding UTF8
+}
+
+# Apply the silent default to every stop dialog while preserving Abort behavior.
+$hookLines = @(Get-Content -LiteralPath $hooksPath)
+$dialogCount = 0
 for ($i = 0; $i -lt $hookLines.Count; $i++) {
     if ($hookLines[$i] -match '^\s*MessageBox\s+MB_ICONSTOP\b' -and $hookLines[$i] -notmatch '/SD\s+IDOK\b') {
         $hookLines[$i] = $hookLines[$i].TrimEnd() + ' /SD IDOK'
@@ -60,6 +86,10 @@ if (@($hookLines | Where-Object { $_ -match '^\s*MessageBox\s+MB_ICONSTOP\b' -an
 }
 Set-Content -LiteralPath $hooksPath -Value $hookLines -Encoding UTF8
 
+$verifiedPreinstall = [regex]::Match((Get-Content -LiteralPath $hooksPath -Raw), '(?s)!macro NSIS_HOOK_PREINSTALL(.*?)!macroend').Value
+if ($verifiedPreinstall -notmatch '(?m)^\s*nolag_upgrade_ready:\s*\r?\n\s*SetOutPath\s+"\$INSTDIR"') {
+    throw 'Legacy fixture PREINSTALL success path is missing SetOutPath "$INSTDIR".'
+}
 # A helper-owned transcript survives independently of the lifecycle transcript.
 # PowerShell exceptions remain nonzero and NSIS retains its existing Abort path.
 $registration = Get-Content -LiteralPath $registrationPath -Raw

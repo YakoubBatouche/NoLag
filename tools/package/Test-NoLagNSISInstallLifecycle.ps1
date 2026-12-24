@@ -662,7 +662,6 @@ function Invoke-NoLagServiceIpcRequest {
     try {
         $pipe = [System.IO.Pipes.NamedPipeClientStream]::new('.', 'NoLag.Control.v1', [System.IO.Pipes.PipeDirection]::InOut)
         $pipe.Connect(8000)
-        $pipe.ReadTimeout = 8000
         $encoding = [System.Text.UTF8Encoding]::new($false)
         $writer = [System.IO.StreamWriter]::new($pipe, $encoding, 1024, $true)
         $reader = [System.IO.StreamReader]::new($pipe, $encoding, $false, 1024, $true)
@@ -673,7 +672,13 @@ function Invoke-NoLagServiceIpcRequest {
             command = @{ type = $CommandType }
         }
         $writer.WriteLine(($request | ConvertTo-Json -Depth 5 -Compress))
-        $responseLine = $reader.ReadLine()
+        # NamedPipeClientStream does not support ReadTimeout. Bound the response
+        # with Task.Wait instead, then unwrap the result without changing IPC.
+        $readTask = $reader.ReadLineAsync()
+        if (-not $readTask.Wait(8000)) {
+            throw "Timed out waiting for NoLag service IPC response for '$CommandType'."
+        }
+        $responseLine = $readTask.GetAwaiter().GetResult()
         if ([string]::IsNullOrWhiteSpace($responseLine)) {
             throw "NoLag service returned an empty IPC response for '$CommandType'."
         }

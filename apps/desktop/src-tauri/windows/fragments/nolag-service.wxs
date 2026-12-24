@@ -115,12 +115,12 @@
 
     <InstallUISequence>
       <AppSearch After="FindRelatedProducts" />
-      <Custom Action="NoLagRestoreInstallDir" Before="CostFinalize">WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR</Custom>
+      <Custom Action="NoLagRestoreInstallDir" After="AppSearch">WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR</Custom>
     </InstallUISequence>
 
     <InstallExecuteSequence>
       <AppSearch After="FindRelatedProducts" />
-      <Custom Action="NoLagRestoreInstallDir" Before="CostFinalize">WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR</Custom>
+      <Custom Action="NoLagRestoreInstallDir" After="AppSearch">WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR</Custom>
       <Custom Action="NoLagRollbackStart" Before="NoLagReleaseDriver">Installed OR WIX_UPGRADE_DETECTED</Custom>
       <Custom Action="NoLagReleaseDriver" Before="RemoveExistingProducts">Installed OR WIX_UPGRADE_DETECTED</Custom>
       <Custom Action="NoLagPurge" After="RemoveRegistryValues">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>

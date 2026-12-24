@@ -172,7 +172,7 @@ function Test-BuiltMsiTables {
     }
 
     $sequence = @{}
-    foreach ($actionName in @('NoLagRestoreInstallDir','NoLagRollbackStart','NoLagReleaseDriver','NoLagPurge','RemoveExistingProducts','RemoveRegistryValues','CostFinalize')) {
+    foreach ($actionName in @('AppSearch','NoLagRestoreInstallDir','NoLagRollbackStart','NoLagReleaseDriver','NoLagPurge','RemoveExistingProducts','RemoveRegistryValues','CostFinalize')) {
         $query = "SELECT $q" + "Action" + "$q, $q" + "Condition" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallExecuteSequence" + "$q WHERE $q" + "Action" + "$q='" + $actionName + "'"
         $rows = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $query -Columns @('Action','Condition','Sequence') -IntegerColumns @(3))
         if ($rows.Count -ne 1) {

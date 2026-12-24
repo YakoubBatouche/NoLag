@@ -1,4 +1,5 @@
 name: Build Windows test installer
+# A change to this workflow intentionally triggers the full Windows MSI lifecycle gate on main.
 
 on:
   push:

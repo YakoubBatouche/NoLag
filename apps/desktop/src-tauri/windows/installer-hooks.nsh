@@ -1,5 +1,6 @@
 !define NO_LAG_HOOK_DIR "${__FILEDIR__}"
 Var NoLagPowerShell
+Var NoLagRegistryCheck
 Var NoLagDiagnosticHandle
 
 ; Keep diagnostics side-effect-free: do not push/pop the NSIS stack or borrow
@@ -146,6 +147,19 @@ Var NoLagDiagnosticHandle
     MessageBox MB_ICONSTOP "NoLag could not safely stop/remove its Windows service (exit code $0). Files have been left in place. Detailed diagnostics: $TEMP\NoLagServiceRemoval.log" /SD IDOK
     Abort
   service_removed:
+  ; Delete protected service configuration with native NSIS registry commands.
+  ; This deliberately avoids PowerShell registry providers and their WOW64
+  ; redirection differences. The installer is x64, so select the 64-bit view.
+  SetRegView 64
+  DeleteRegKey HKLM "SOFTWARE\NoLag"
+  ClearErrors
+  ReadRegStr $NoLagRegistryCheck HKLM "SOFTWARE\NoLag" "InstallerUserSid"
+  IfErrors nolag_registry_removed
+    DetailPrint "Protected NoLag registry key still exists after NSIS cleanup."
+    MessageBox MB_ICONSTOP "NoLag stopped its service, but Windows did not remove the protected configuration key. The application files have been left in place. Please contact support before reinstalling." /SD IDOK
+    Abort
+  nolag_registry_removed:
+  DetailPrint "Protected 64-bit HKLM\SOFTWARE\NoLag configuration removed and verified."
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

@@ -6,7 +6,7 @@
 //! waits for selected-game flow metadata, then starts WinDivert NETWORK capture.
 
 use nolag_proto::RouteMode;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use thiserror::Error;
 use zeroize::Zeroize;
@@ -20,6 +20,7 @@ pub struct ProvisionedConnection {
     relay_addr: SocketAddr,
     session_id: u64,
     psk: [u8; 32],
+    allowed_udp_destinations: BTreeSet<SocketAddr>,
     local_binds: Vec<SocketAddr>,
     routing_mode: RouteMode,
     manual_path_id: Option<u8>,
@@ -45,12 +46,19 @@ impl ProvisionedConnection {
             return Err(ConnectionError::InvalidProvision("local interface count exceeds the signed relay path limit"));
         }
 
+        let allowed_udp_destinations = signed.claims.allowed_udp_destinations.iter()
+            .copied().collect::<BTreeSet<_>>();
+        if allowed_udp_destinations.len() != signed.claims.allowed_udp_destinations.len() {
+            return Err(ConnectionError::InvalidProvision("signed UDP destination allowlist contains duplicates"));
+        }
+
         let provision = Self {
             game_id: signed.claims.game_id.clone(),
             region_id: signed.claims.region_id.clone(),
             relay_addr: signed.claims.relay_addr,
             session_id: signed.claims.session_id,
             psk: *signed.psk(),
+            allowed_udp_destinations,
             local_binds,
             routing_mode,
             manual_path_id,
@@ -149,6 +157,7 @@ mod tests {
             relay_addr: "203.0.113.10:4434".parse().unwrap(),
             session_id: 42,
             psk: [0x4a; 32],
+            allowed_udp_destinations: BTreeSet::new(),
             local_binds: vec!["192.0.2.10:0".parse().unwrap()],
             routing_mode: RouteMode::SingleBest,
             manual_path_id: None,
@@ -373,6 +382,11 @@ pub mod windows {
         game_flow_timeout: Duration,
     ) -> Result<ActiveConnection, ConnectionError> {
         provision.validate()?;
+        if provision.allowed_udp_destinations.is_empty() {
+            return Err(ConnectionError::Registry(
+                "the signed session contains no exact UDP destination allowlist".to_owned(),
+            ));
+        }
         if !observer.is_active() {
             return Err(ConnectionError::Registry(
                 "the WinDivert FLOW observer is not running".to_owned(),
@@ -428,7 +442,7 @@ pub mod windows {
                 let filter = registry
                     .lock()
                     .map_err(|_| ConnectionError::Registry("packet-flow registry lock is poisoned".to_owned()))?
-                    .network_filter()
+                    .network_filter_for_destinations(&provision.allowed_udp_destinations)
                     .map_err(|error| ConnectionError::Registry(error.to_string()))?;
                 if filter != "false" {
                     break Ok::<(), ConnectionError>(());
@@ -444,6 +458,7 @@ pub mod windows {
             .start_network_bridge(
                 routes.clone(),
                 Handle::current(),
+                &provision.allowed_udp_destinations,
             )
             .map_err(|error| ConnectionError::Bridge(error.to_string()))?;
 

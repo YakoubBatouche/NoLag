@@ -4,6 +4,13 @@ on:
   push:
     branches: [main, feature/route-measurements]
     tags: ["v*"]
+    # Relay publication is expensive; UI/installer-only commits must not rebuild it.
+    paths:
+      - ".github/workflows/relay-publish.yml"
+      - "deploy/relay/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
   workflow_dispatch:
 
 permissions:

@@ -121,9 +121,9 @@ function Stop-OwnedWinDivertDriver {
         }
         Write-RemovalLog 'WinDivert kernel driver has stopped; its file handle can now be released.'
     } elseif ($state -eq 'STOPPED') {
-        Write-RemovalLog 'This install's WinDivert kernel driver is already STOPPED.'
+        Write-RemovalLog "This install's WinDivert kernel driver is already STOPPED."
     } elseif ($queryExitCode -eq 1072) {
-        Write-RemovalLog 'This install's WinDivert driver service is already marked for deletion.'
+        Write-RemovalLog "This install's WinDivert driver service is already marked for deletion."
     } else {
         throw "WinDivert driver state '$state' is not safe for uninstall."
     }

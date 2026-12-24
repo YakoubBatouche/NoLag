@@ -82,10 +82,10 @@ if (@($componentGuids | Select-Object -Unique).Count -ne $componentGuids.Count) 
 }
 
 $registryKey = $document.SelectSingleNode('//w:RegistryKey[@Key="SOFTWARE\NoLag"]', $namespace)
+$installSource = $document.SelectSingleNode('//w:RegistryValue[@Name="InstallSource" and @Value="WindowsInstaller"]', $namespace)
 $removeRegistryKey = $document.SelectSingleNode('//w:RemoveRegistryKey[@Key="SOFTWARE\NoLag"]', $namespace)
-if ($null -eq $registryKey -or $null -eq $removeRegistryKey -or
-    $removeRegistryKey.GetAttribute('Action') -ne 'removeOnUninstall') {
-    throw 'MSI must create the shared NoLag settings key and remove it during uninstall.'
+if ($null -eq $registryKey -or $null -eq $installSource -or $null -ne $removeRegistryKey) {
+    throw 'MSI must own only its InstallSource marker and preserve coordinator/session settings on upgrade or uninstall.'
 }
 
 $requiredFiles = @(

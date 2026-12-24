@@ -117,7 +117,7 @@ function Stop-OwnedWinDivertDriver {
         } while ([DateTime]::UtcNow -lt $deadline)
 
         if ($queryExitCode -eq 0 -and $state -ne 'STOPPED') {
-            throw 'This install's WinDivert kernel driver did not reach STOPPED. NoLag files have been left in place.'
+            throw "This install's WinDivert kernel driver did not reach STOPPED. NoLag files have been left in place."
         }
         Write-RemovalLog 'WinDivert kernel driver has stopped; its file handle can now be released.'
     } elseif ($state -eq 'STOPPED') {

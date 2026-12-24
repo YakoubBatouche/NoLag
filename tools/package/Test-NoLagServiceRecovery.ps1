@@ -115,4 +115,57 @@ if ($serviceSource.Contains('InstallerUserSid')) {
     throw 'The service must not depend on the legacy installer-created SID registry value.'
 }
 
-Write-Host 'NoLag MSI architecture checks passed: stable WiX components, native service lifecycle, standard registry cleanup, and local-only IPC.'
+$binary = $document.SelectSingleNode('//w:Binary[@Id="NoLagHelper"]', $namespace)
+$release = $document.SelectSingleNode('//w:CustomAction[@Id="NoLagReleaseDriver"]', $namespace)
+$rollback = $document.SelectSingleNode('//w:CustomAction[@Id="NoLagRollbackStart"]', $namespace)
+$purge = $document.SelectSingleNode('//w:CustomAction[@Id="NoLagPurge"]', $namespace)
+$releaseSequence = $document.SelectSingleNode('//w:InstallExecuteSequence/w:Custom[@Action="NoLagReleaseDriver"]', $namespace)
+$rollbackSequence = $document.SelectSingleNode('//w:InstallExecuteSequence/w:Custom[@Action="NoLagRollbackStart"]', $namespace)
+$purgeSequence = $document.SelectSingleNode('//w:InstallExecuteSequence/w:Custom[@Action="NoLagPurge"]', $namespace)
+if ($null -eq $binary -or $binary.GetAttribute('SourceFile') -ne '../../../../../windows/package-resources/nolag-service.exe') {
+    throw 'The MSI must embed the exact service executable as the NoLagHelper binary.'
+}
+if ($null -eq $release -or $release.GetAttribute('BinaryKey') -ne 'NoLagHelper' -or
+    $release.GetAttribute('ExeCommand') -ne '--release-driver "[INSTALLDIR]."' -or
+    $release.GetAttribute('Execute') -ne 'deferred' -or $release.GetAttribute('Impersonate') -ne 'no' -or
+    $release.GetAttribute('Return') -ne 'check') {
+    throw 'The driver-release custom action must execute deferred as SYSTEM and fail the MSI if release fails.'
+}
+if ($null -eq $rollback -or $rollback.GetAttribute('BinaryKey') -ne 'NoLagHelper' -or
+    $rollback.GetAttribute('ExeCommand') -ne '--start-service' -or
+    $rollback.GetAttribute('Execute') -ne 'rollback' -or $rollback.GetAttribute('Impersonate') -ne 'no') {
+    throw 'The MSI rollback action must restart the previous NoLag service as SYSTEM.'
+}
+if ($null -eq $purge -or $purge.GetAttribute('BinaryKey') -ne 'NoLagHelper' -or
+    $purge.GetAttribute('ExeCommand') -ne '--purge-config' -or
+    $purge.GetAttribute('Execute') -ne 'deferred' -or $purge.GetAttribute('Impersonate') -ne 'no' -or
+    $purge.GetAttribute('Return') -ne 'check') {
+    throw 'The machine configuration purge must be a checked deferred SYSTEM custom action.'
+}
+if ($null -eq $releaseSequence -or $releaseSequence.GetAttribute('Before') -ne 'RemoveExistingProducts' -or
+    $releaseSequence.InnerText.Trim() -ne 'Installed OR WIX_UPGRADE_DETECTED') {
+    throw 'The driver release action must run before RemoveExistingProducts for repair and major upgrade.'
+}
+if ($null -eq $rollbackSequence -or $rollbackSequence.GetAttribute('Before') -ne 'NoLagReleaseDriver' -or
+    $rollbackSequence.InnerText.Trim() -ne 'Installed OR WIX_UPGRADE_DETECTED') {
+    throw 'The rollback service-start action must be scheduled before the driver release action.'
+}
+if ($null -eq $purgeSequence -or $purgeSequence.GetAttribute('After') -ne 'RemoveRegistryValues' -or
+    $purgeSequence.InnerText.Trim() -ne 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE') {
+    throw 'Machine configuration must be purged only after a full uninstall, never during major upgrade.'
+}
+
+$mainSourcePath = Join-Path $repoRoot 'crates\nolag-service\src\main.rs'
+$mainSource = Get-Content -LiteralPath $mainSourcePath -Raw
+foreach ($helperMode in @('--release-driver', '--start-service', '--purge-config')) {
+    if (-not $mainSource.Contains($helperMode)) {
+        throw "The service executable is missing its MSI helper mode: $helperMode"
+    }
+}
+foreach ($helperFunction in @('release_driver', 'start_service_for_rollback', 'purge_machine_config')) {
+    if (-not $serviceSource.Contains($helperFunction)) {
+        throw "The Windows service module is missing the MSI helper implementation: $helperFunction"
+    }
+}
+
+Write-Host 'NoLag MSI architecture checks passed: stable WiX components, safe driver release, rollback recovery, uninstall config purge, native service lifecycle, and local-only IPC.'

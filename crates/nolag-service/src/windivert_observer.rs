@@ -20,7 +20,9 @@ use libloading::os::windows::{
     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
     LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
+use std::collections::BTreeSet;
 use std::ffi::{c_char, c_void, CString};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -348,6 +350,7 @@ impl WinDivertFlowObserver {
         &self,
         routes: WorkerRoutes,
         runtime: Handle,
+        allowed_destinations: &BTreeSet<SocketAddr>,
     ) -> Result<WinDivertNetworkBridge, FlowObserverError> {
         if !self.is_active() {
             return Err(FlowObserverError::ObserverUnavailable);
@@ -355,7 +358,7 @@ impl WinDivertFlowObserver {
         let filter = self.tracker
             .lock()
             .map_err(|_| FlowObserverError::NetworkRegistry("packet-flow registry lock is poisoned".to_owned()))?
-            .network_filter()
+            .network_filter_for_destinations(allowed_destinations)
             .map_err(|error| FlowObserverError::NetworkRegistry(error.to_string()))?;
         if filter == "false" {
             return Err(FlowObserverError::NoActiveNetworkFlows);

@@ -423,7 +423,7 @@ Function .onInit
       ${If} ${Silent}
         !insertmacro WriteErrorToConsole "$(silentDowngrades)"
       ${Else}
-        MessageBox MB_ICONSTOP "$(silentDowngrades)"
+        MessageBox MB_ICONSTOP "$(silentDowngrades)" /SD IDOK
       ${EndIf}
       Abort
     ${EndIf}

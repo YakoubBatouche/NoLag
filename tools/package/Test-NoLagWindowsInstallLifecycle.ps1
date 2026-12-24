@@ -180,7 +180,8 @@ function Test-BuiltMsiTables {
         }
         $sequence[$actionName] = $rows[0]
     }
-    if ($sequence['NoLagRestoreInstallDir'].Sequence -ge $sequence['CostFinalize'].Sequence -or
+    if ($sequence['NoLagRestoreInstallDir'].Sequence -le $sequence['AppSearch'].Sequence -or
+        $sequence['NoLagRestoreInstallDir'].Sequence -ge $sequence['CostFinalize'].Sequence -or
         $sequence['NoLagRollbackStart'].Sequence -ge $sequence['NoLagReleaseDriver'].Sequence -or
         $sequence['NoLagReleaseDriver'].Sequence -ge $sequence['RemoveExistingProducts'].Sequence -or
         $sequence['NoLagPurge'].Sequence -le $sequence['RemoveRegistryValues'].Sequence) {
@@ -207,6 +208,7 @@ function Test-BuiltMsiTables {
     $uiCostFinalizeQuery = "SELECT $q" + "Action" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallUISequence" + "$q WHERE $q" + "Action" + "$q='CostFinalize'"
     $uiCostFinalizeRows = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $uiCostFinalizeQuery -Columns @('Action','Sequence') -IntegerColumns @(2))
     if ($uiRestoreRows.Count -ne 1 -or $uiCostFinalizeRows.Count -ne 1 -or
+        $uiRestoreRows[0].Sequence -le $uiAppSearch[0].Sequence -or
         $uiRestoreRows[0].Sequence -ge $uiCostFinalizeRows[0].Sequence -or
         $uiRestoreRows[0].Condition -ne 'WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR') {
         throw 'The built MSI UI sequence does not restore the previous installation directory before costing.'

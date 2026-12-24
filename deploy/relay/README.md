@@ -2,7 +2,7 @@
 
 The relay is deliberately fail-closed. It supports either (a) an explicit operator-verified static destination/port allowlist, or (b) strict `sessionDestinationsOnly` mode, where only exact public UDP endpoints carried in signed v2 session provisions are permitted. The checked-in example selects session-only mode and cannot forward traffic until a valid v2 provision is issued.
 
-For a free-first Oracle Cloud Ubuntu 24.04 VM setup (including ARM64), see [the OCI deployment guide](../oci/README.md).
+ **Selected hosting target: Oracle Cloud Infrastructure (OCI).** Follow [the Oracle Cloud Ubuntu 24.04 VM deployment guide](../oci/README.md). The Windows client and signed session protocol are provider-neutral: the relay address comes from the signed session provision, so no AWS endpoint or AWS account is required.
 
 ## What CI publishes
 
@@ -12,33 +12,22 @@ The `.github/workflows/relay-publish.yml` workflow builds and publishes a multi-
 - `ghcr.io/yakoubbatouche/nolag-relay:sha-<commit>` for every published build, including pushes to `feature/route-measurements`;
 - `ghcr.io/yakoubbatouche/nolag-relay:vX.Y.Z` for version tags beginning with `v`.
 
-Each published image includes BuildKit provenance and an SBOM. CI verifies that the immutable commit tag's manifest includes both architectures. The immutable `sha-` tag is preferred for controlled rollouts. GitHub Container Registry packages stay private. The AWS CloudShell helper uses a temporary GitHub token entered through a hidden prompt to copy the exact `linux/amd64` build into a private, tag-immutable Amazon ECR repository. The EC2 instance receives only repository-scoped ECR pull permissions through its existing instance-profile role. The token is not written to the repository, EC2 instance, or deployment state. **Do not make the GHCR package public.** The user-side token needs only the `read:packages` scope and should be revoked after the image has been copied if it was created only for this transfer.
+Each published image includes BuildKit provenance and an SBOM. CI verifies that the immutable commit tag's manifest includes both architectures. The immutable `sha-` tag is preferred for controlled rollouts. The OCI VM pulls the multi-architecture image directly from GitHub Container Registry; there is no ECR mirror, AWS role, CloudShell transfer or AWS account dependency. The GHCR package may remain private (authenticate on the VM with a token limited to `read:packages`) or be made public after reviewing the package visibility settings. Never place a registry token in this repository, in chat or in shell history.
 
-## Existing AWS test instance (private ECR)
+## Oracle Cloud VM (selected hosting target)
 
-For the already-running Amazon Linux 2023 EC2 test instance in `eu-north-1`, use the staged CloudShell helper. It does not create, stop, resize, reboot or replace the instance. Run these stages separately from AWS CloudShell after the merge commit's private GHCR publish workflow has succeeded:
+Use [the OCI deployment guide](../oci/README.md) as the supported deployment path. You create the OCI account and VM yourself; this repository does not provision cloud resources. The guide covers the Ubuntu 24.04 image, Arm64/AMD64 options, Docker bootstrap, GHCR authentication, secrets, relay policy and health checks.
 
-```bash
-curl --fail --location --silent --show-error \
-  https://raw.githubusercontent.com/YakoubBatouche/NoLag/main/deploy/relay/aws-cloudshell-setup.sh \
-  --output ~/aws-cloudshell-setup.sh
-chmod 0700 ~/aws-cloudshell-setup.sh
-bash ~/aws-cloudshell-setup.sh preflight
-bash ~/aws-cloudshell-setup.sh publish-ecr
-bash ~/aws-cloudshell-setup.sh backup
-bash ~/aws-cloudshell-setup.sh open-ports
-bash ~/aws-cloudshell-setup.sh deploy
-```
+For the NoLag deployment, the OCI network security rules must allow:
+- TCP 22 from your own trusted public IP only (SSH);
+- TCP 80 and TCP 443 for the HTTPS coordinator and certificate provisioning;
+- UDP 4434 for the encrypted relay tunnel.
 
-The `publish-ecr` stage creates a private immutable ECR repository with scan-on-push enabled, then asks for a classic GitHub personal access token through a hidden prompt. The token needs only `read:packages` so CloudShell can copy the exact immutable AMD64 image from the private GHCR package into ECR. Never paste the token into a command, chat or source file; revoke it after the copy if it was created only for this transfer. The helper uses a temporary Docker configuration and removes it on success or failure.
+Keep TCP 8088 (health/metrics) and TCP 8090/8091 (admin/coordinator internals) private and loopback-only. Port 4435 is optional and should be opened only temporarily from your testing IP when using the standalone diagnostic probe.
 
-The `backup` stage creates and waits for one crash-consistent EBS snapshot per attached volume; snapshot storage is billable. The `open-ports` stage asks before adding only TCP 80, TCP 443 and UDP 4434 to the instance's security group. The `deploy` stage asks before adding one inline IAM policy to the existing EC2 role: ECR token access plus read-only pull permissions scoped to the NoLag ECR repository. SSM permissions and unrelated security-group rules are not edited. Each stage verifies prerequisites and fails closed if the account, instance, snapshot, ECR image, IAM role or service state does not match expectations.
+On the VM, follow the OCI guide to run `deploy/oci/bootstrap.sh`, configure `/etc/nolag/relay.env` and `/etc/nolag/relay-policy.json`, then run `/opt/nolag/relay/deploy.sh`. The image is pulled directly from GHCR for the VM's architecture; AWS ECR is not part of this setup.
 
-The CloudShell caller must be allowed to inspect the EC2 instance, volumes, network interfaces and security groups; create and describe EBS snapshots; create, scan, inspect resource policies, authenticate to, and push images to the private ECR repository; authorize the three ingress rules; send and inspect SSM commands; and list/read/add the single inline policy on the existing instance role (`iam:ListRolePolicies`, `iam:GetRolePolicy`, `iam:PutRolePolicy`). The EC2 instance role must retain its existing Systems Manager permissions. The helper does not attach or replace an IAM role.
-
-The deployed coordinator uses a one-time pairing code that expires after 12 hours. Keep the code private. Pair the NoLag Windows app using the printed HTTPS URL and code; do not paste the code into chat. Deployment output includes the public UDP relay endpoint, but a successful health check does not prove League forwarding or lower in-game ping.
-
-`open-ports` exposes the relay only on UDP 4434 and the HTTPS coordinator on TCP 80/443. Health (8088) and admin (8090/8091) endpoints remain loopback-only. The single test relay is in Stockholm; it is not a multi-region production network.
+The legacy `deploy/relay/aws-cloudshell-setup.sh` helper is retained only for historical reference. Do not use it for the selected OCI deployment.
 
 ## Required game policy (do not guess)
 

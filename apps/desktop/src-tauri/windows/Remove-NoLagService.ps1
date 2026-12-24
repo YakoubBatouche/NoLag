@@ -84,7 +84,14 @@ function Stop-OwnedWinDivertDriver {
         Write-RemovalLog 'WinDivert service disappeared after disabling; no stop/delete is required.'
         return
     }
-    if ($queryExitCode -notin @(0, 1072)) {
+    if ($queryExitCode -eq 1072) {
+        # ERROR_SERVICE_MARKED_FOR_DELETE does not include a query-state body.
+        # Do not bind an empty response to Get-ScmServiceState or retry a
+        # stop/open operation against a service Windows has already deleted.
+        Write-RemovalLog 'WinDivert service is already marked for deletion. Windows will complete removal when its final service handle closes.'
+        return
+    }
+    if ($queryExitCode -ne 0) {
         throw "Could not query this install's WinDivert service (sc.exe exit code $queryExitCode)."
     }
 

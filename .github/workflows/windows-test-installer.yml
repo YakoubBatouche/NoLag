@@ -149,8 +149,25 @@ jobs:
           finally {
             $appProcess.Refresh()
             if (-not $appProcess.HasExited) {
-              Stop-Process -Id $appProcess.Id -Force
+              $closed = $false
+              try { $closed = $appProcess.CloseMainWindow() } catch { }
+              if ($closed) {
+                [void]$appProcess.WaitForExit(20000)
+              } else {
+                [void]$appProcess.WaitForExit(5000)
+              }
+              $appProcess.Refresh()
+              if (-not $appProcess.HasExited) {
+                $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+                if (Test-Path -LiteralPath $taskkill -PathType Leaf) {
+                  & $taskkill /PID $appProcess.Id /T /F 2>&1 | ForEach-Object { Write-Host $_ }
+                } else {
+                  Stop-Process -Id $appProcess.Id -Force -ErrorAction SilentlyContinue
+                }
+                [void]$appProcess.WaitForExit(10000)
+              }
             }
+            $appProcess.Dispose()
           }
 
           $installers = @(Get-ChildItem -LiteralPath $outputDirectory -Filter '*.msi' -File)
@@ -173,6 +190,7 @@ jobs:
             'This is a test build. League/Vanguard compatibility and lower in-game latency are not certified.'
           )
           $info | Set-Content -LiteralPath (Join-Path $outputDirectory 'BUILD-INFO.txt') -Encoding utf8
+          "$hash  $($installers[0].Name)" | Set-Content -LiteralPath (Join-Path $outputDirectory 'SHA256SUMS.txt') -Encoding ascii
 
       - name: Run real MSI install, repair, uninstall, and clean reinstall lifecycle
         shell: pwsh

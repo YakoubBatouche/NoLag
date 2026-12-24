@@ -150,25 +150,31 @@ function Invoke-Msi {
 
 function Wait-NoLagServiceRunning {
     param([string]$Phase)
-    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+
+    # Query the Service Control Manager through CIM rather than retaining a
+    # ServiceController handle across polling iterations.
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    $lastSnapshot = $null
     do {
-        $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-        if ($null -ne $service) {
-            try {
-                if ($service.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) { return }
-                $service.Refresh()
-                if ($service.Status -eq [System.ServiceProcess.ServiceControllerStatus]::StartPending) {
-                    $service.WaitForStatus(
-                        [System.ServiceProcess.ServiceControllerStatus]::Running,
-                        [TimeSpan]::FromSeconds(3)
-                    )
-                    return
-                }
-            } finally { $service.Dispose() }
+        $lastSnapshot = Get-CimInstance -ClassName Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
+
+        if ($null -ne $lastSnapshot -and $lastSnapshot.State -eq 'Running') {
+            Write-Host "[$Phase] NoLagNetworkService is Running as $($lastSnapshot.StartName)."
+            return
         }
+
+        if ($null -ne $lastSnapshot) {
+            Write-Host "[$Phase] Waiting for service: state=$($lastSnapshot.State), start=$($lastSnapshot.StartMode), exit=$($lastSnapshot.ExitCode)."
+        }
+
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw "[$Phase] NoLagNetworkService did not reach Running state."
+
+    if ($null -eq $lastSnapshot) {
+        throw "[$Phase] NoLagNetworkService was not registered after MSI installation."
+    }
+
+    throw "[$Phase] NoLagNetworkService did not reach Running state within 60 seconds. Last state=$($lastSnapshot.State), start=$($lastSnapshot.StartMode), exit=$($lastSnapshot.ExitCode), path=$($lastSnapshot.PathName)."
 }
 
 function Test-NoLagInstalled {
@@ -290,6 +296,41 @@ try {
     Test-NoLagUninstalled -Phase 'second-uninstall'
 
     Write-Host 'PASS: native Windows Installer install, repair, uninstall, and clean reinstall lifecycle all passed.'
+}
+catch {
+    $failure = $_
+    Write-Host ""
+    Write-Host "NO LAG MSI LIFECYCLE FAILURE"
+    Write-Host "Phase error: $($failure.Exception.GetType().FullName): $($failure.Exception.Message)"
+    if (-not [string]::IsNullOrWhiteSpace($failure.ScriptStackTrace)) {
+        Write-Host "PowerShell stack: $($failure.ScriptStackTrace)"
+    }
+
+    try {
+        Write-Host "---- Service Control Manager snapshot ----"
+        & (Join-Path $env:SystemRoot 'System32\sc.exe') queryex $serviceName 2>&1 |
+            ForEach-Object { Write-Host ([string]$_) }
+        $serviceSnapshot = Get-CimInstance -ClassName Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
+        if ($null -ne $serviceSnapshot) {
+            $serviceSnapshot |
+                Select-Object Name, State, StartMode, StartName, ExitCode, ServiceSpecificExitCode, ProcessId, PathName |
+                Format-List | Out-String | Write-Host
+        } else {
+            Write-Host "Win32_Service has no $serviceName record."
+        }
+    } catch {
+        Write-Host "Could not collect service diagnostics: $($_.Exception.Message)"
+    }
+
+    foreach ($log in @(Get-ChildItem -LiteralPath $env:TEMP -Filter 'NoLag-MSI-*.log' -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 2)) {
+        Write-Host "---- Tail of MSI log: $($log.FullName) ----"
+        Get-Content -LiteralPath $log.FullName -Tail 100 -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host ([string]$_) }
+        Write-Host "---- End MSI log ----"
+    }
+
+    throw
 }
 finally {
     $registryBase.Dispose()

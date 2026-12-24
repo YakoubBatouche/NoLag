@@ -139,26 +139,17 @@ try {
         (New-Object System.Text.UTF8Encoding($false))
     )
 
-    $cliOutput = & cargo tauri --version 2>&1
-    $cliExitCode = $LASTEXITCODE
-    $cliVersion = ($cliOutput -join ' ').Trim()
-    if ($cliExitCode -ne 0 -or $cliVersion -notmatch '(?<!\d)2\.13\.1(?!\d)') {
-        Write-Host 'Installing pinned Tauri CLI 2.13.1 for the NSIS smoke test...'
-        & cargo install tauri-cli --version 2.13.1 --locked --force
-        if ($LASTEXITCODE -ne 0) { throw 'Could not install pinned Tauri CLI 2.13.1.' }
-
-        $cliOutput = & cargo tauri --version 2>&1
+    $desktopRoot = Join-Path $repoRoot 'apps\desktop'
+    Push-Location $desktopRoot
+    try {
+        $cliOutput = & pnpm exec tauri --version 2>&1
         $cliExitCode = $LASTEXITCODE
         $cliVersion = ($cliOutput -join ' ').Trim()
         if ($cliExitCode -ne 0 -or $cliVersion -notmatch '(?<!\d)2\.13\.1(?!\d)') {
-            throw "Unexpected Tauri CLI after installation: $cliVersion"
+            throw "The pinned @tauri-apps/cli 2.13.1 executable is unavailable or mismatched: $cliVersion"
         }
-    }
-    Write-Host "Building test-only NSIS package with $cliVersion."
-
-    Push-Location $tauriRoot
-    try {
-        & cargo tauri build --target $target --bundles nsis
+        Write-Host "Building test-only NSIS package with prebuilt CLI $cliVersion."
+        & pnpm exec tauri build --target $target --bundles nsis
         if ($LASTEXITCODE -ne 0) { throw 'Tauri NSIS bundling failed.' }
     }
     finally { Pop-Location }

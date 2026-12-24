@@ -85,10 +85,13 @@ foreach ($helper in @(@{ Name = 'upgrade'; Text = $upgradeText }, @{ Name = 'reg
         throw "The NoLag $($helper.Name) helper must resolve required PowerShell utility commands."
     }
 }
-foreach ($required in @("start=' 'disabled'", '1072', 'marked for deletion', '[Microsoft.Win32.RegistryView]::Registry64', "DeleteSubKeyTree('SOFTWARE\NoLag', `$false)")) {
+foreach ($required in @("start=' 'disabled'", '1072', 'marked for deletion')) {
     if (-not $removeText.Contains($required)) {
-        throw "Uninstall recovery safeguard missing: $required"
+        throw "Service-removal safeguard missing: $required"
     }
+}
+if ($removeText.Contains('OpenBaseKey') -or $removeText.Contains('DeleteSubKeyTree') -or $removeText.Contains('SOFTWARE\NoLag')) {
+    throw 'The PowerShell uninstaller must not manage NoLag registry configuration; native NSIS owns this cleanup.'
 }
 
 $configPath = Join-Path $tauriRoot 'tauri.conf.json'
@@ -194,56 +197,24 @@ finally {
     $hklm.Dispose()
 }
 
-# Exercise the exact uninstall operation against a protected key in the 64-bit
-# registry view. This catches view-redirection and DACL regressions before the
-# much slower NSIS install lifecycle is launched.
-$deleteSmokePath = 'SOFTWARE\NoLagInstallerDeleteSmoke\' + [guid]::NewGuid().ToString('N')
-$registryBase = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
-    [Microsoft.Win32.RegistryHive]::LocalMachine,
-    [Microsoft.Win32.RegistryView]::Registry64
-)
-try {
-    $deleteKey = $registryBase.CreateSubKey($deleteSmokePath)
-    if ($null -eq $deleteKey) { throw 'Could not create disposable uninstall registry key.' }
-    $deleteKey.Dispose()
-
-    $deleteKey = $registryBase.OpenSubKey(
-        $deleteSmokePath,
-        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
-        [System.Security.AccessControl.RegistryRights]::FullControl
-    )
-    if ($null -eq $deleteKey) { throw 'Could not reopen disposable uninstall registry key.' }
-    $deleteSecurity = New-Object System.Security.AccessControl.RegistrySecurity
-    $deleteSecurity.SetAccessRuleProtection($true, $false)
-    $adminSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
-    $systemSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
-    $deleteSecurity.SetOwner($adminSid)
-    foreach ($sid in @($adminSid, $systemSid)) {
-        $rule = [System.Security.AccessControl.RegistryAccessRule]::new(
-            $sid,
-            [System.Security.AccessControl.RegistryRights]::FullControl,
-            [System.Security.AccessControl.AccessControlType]::Allow
-        )
-        [void]$deleteSecurity.AddAccessRule($rule)
+# Registry cleanup is intentionally native NSIS, not PowerShell. Assert the
+# uninstaller sets the 64-bit registry view, deletes the protected key, and
+# reads it back to verify removal. The full lifecycle later executes these
+# exact instructions using the generated NSIS uninstaller.
+$hookText = Get-Content -LiteralPath $hookScript -Raw
+foreach ($required in @(
+    'SetRegView 64',
+    'DeleteRegKey HKLM "SOFTWARE\NoLag"',
+    'ReadRegStr $NoLagRegistryCheck HKLM "SOFTWARE\NoLag" "InstallerUserSid"',
+    'IfErrors nolag_registry_removed',
+    '$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe'
+)) {
+    if (-not $hookText.Contains($required)) {
+        throw "Native NSIS uninstall safeguard missing: $required"
     }
-    $deleteKey.SetAccessControl($deleteSecurity)
-    $deleteKey.SetValue('DeleteSmoke', 'protected', [Microsoft.Win32.RegistryValueKind]::String)
-    $deleteKey.Flush()
-    $deleteKey.Dispose()
-    $deleteKey = $null
-
-    $registryBase.DeleteSubKeyTree($deleteSmokePath, $false)
-    $remaining = $registryBase.OpenSubKey($deleteSmokePath, $false)
-    if ($null -ne $remaining) {
-        $remaining.Dispose()
-        throw 'The uninstall-style 64-bit registry cleanup left the protected key behind.'
-    }
-    Write-Host 'NoLag protected 64-bit registry deletion smoke test passed.'
 }
-finally {
-    if ($null -ne $deleteKey) { $deleteKey.Dispose() }
-    $registryBase.DeleteSubKeyTree($deleteSmokePath, $false)
-    $registryBase.Dispose()
+if (-not $hookText.Contains('Var NoLagRegistryCheck')) {
+    throw 'Native NSIS registry verification variable is missing.'
 }
 
 $testRoot = Join-Path $env:RUNNER_TEMP ('nolag-recovery-test-' + [guid]::NewGuid().ToString('N'))

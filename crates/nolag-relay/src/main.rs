@@ -47,6 +47,10 @@ struct Args {
     #[arg(long, env = "NOLAG_COORDINATOR_RELAY_ADDRESS")]
     coordinator_relay_address: Option<SocketAddr>,
 
+    /// Canonical lowercase region slug advertised to the Windows client.
+    #[arg(long, env = "NOLAG_COORDINATOR_REGION_ID")]
+    coordinator_region_id: Option<String>,
+
     #[arg(long, env = "NOLAG_COORDINATOR_PAIRING_CODE")]
     coordinator_pairing_code: Option<String>,
 
@@ -118,6 +122,7 @@ fn build_coordinator_config(
     let supplied = [
         args.coordinator_bind.is_some(),
         args.coordinator_relay_address.is_some(),
+        args.coordinator_region_id.is_some(),
         args.coordinator_pairing_code.is_some(),
         args.coordinator_pairing_expires_unix.is_some(),
         args.coordinator_signing_key_file.is_some(),
@@ -127,7 +132,7 @@ fn build_coordinator_config(
         return Ok(None);
     }
     anyhow::ensure!(supplied.iter().all(|present| *present),
-        "coordinator requires NOLAG_COORDINATOR_BIND, NOLAG_COORDINATOR_RELAY_ADDRESS, NOLAG_COORDINATOR_PAIRING_CODE, NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX, NOLAG_COORDINATOR_SIGNING_KEY_FILE, and NOLAG_COORDINATOR_STATE_FILE");
+        "coordinator requires NOLAG_COORDINATOR_BIND, NOLAG_COORDINATOR_RELAY_ADDRESS, NOLAG_COORDINATOR_REGION_ID, NOLAG_COORDINATOR_PAIRING_CODE, NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX, NOLAG_COORDINATOR_SIGNING_KEY_FILE, and NOLAG_COORDINATOR_STATE_FILE");
     let bind = args.coordinator_bind.expect("presence validated");
     anyhow::ensure!(bind.ip().is_loopback(),
         "NOLAG_COORDINATOR_BIND must be loopback-only; use the HTTPS reverse proxy for public access");
@@ -137,6 +142,9 @@ fn build_coordinator_config(
     let relay_address = args.coordinator_relay_address.expect("presence validated");
     anyhow::ensure!(relay_address.port() != 0 && coordinator_public_unicast(relay_address.ip()),
         "NOLAG_COORDINATOR_RELAY_ADDRESS must be a public unicast relay IP:port");
+    let region_id = args.coordinator_region_id.take().expect("presence validated");
+    anyhow::ensure!(valid_region_id(&region_id),
+        "NOLAG_COORDINATOR_REGION_ID must be a lowercase 1-64 character slug using letters, digits and single hyphens");
     let pairing_code = zeroize::Zeroizing::new(
         args.coordinator_pairing_code.take().expect("presence validated")
     );
@@ -165,11 +173,22 @@ fn build_coordinator_config(
     Ok(Some(RelayCoordinatorConfig {
         bind,
         relay_address,
+        region_id,
         pairing_code,
         pairing_expires_unix,
         signing_key,
         state_file,
     }))
+}
+
+fn valid_region_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && !value.contains("--")
 }
 
 fn validate_pairing_expiry(now_unix: u64, expires_unix: u64) -> anyhow::Result<()> {
@@ -242,6 +261,19 @@ mod tests {
         let decoded = parse_session_secrets(raw).unwrap();
         assert_eq!(decoded.get(&42), Some(&[0xaa; 32]));
         assert!(parse_session_secrets(r#"{"42":"abcd"}"#).is_err());
+    }
+
+    #[test]
+    fn coordinator_region_id_is_a_canonical_slug() {
+        assert!(valid_region_id("frankfurt"));
+        assert!(valid_region_id("oci-eu-frankfurt-1"));
+        assert!(valid_region_id("paris2"));
+        assert!(!valid_region_id(""));
+        assert!(!valid_region_id("Frankfurt"));
+        assert!(!valid_region_id("-frankfurt"));
+        assert!(!valid_region_id("frankfurt-"));
+        assert!(!valid_region_id("frankfurt--1"));
+        assert!(!valid_region_id("frankfurt eu"));
     }
 
     #[test]

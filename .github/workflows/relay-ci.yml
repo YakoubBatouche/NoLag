@@ -1,0 +1,69 @@
+name: Relay CI
+
+on:
+  push:
+    branches: [main, feature/route-measurements]
+    paths:
+      - ".github/workflows/relay-ci.yml"
+      - ".github/workflows/relay-publish.yml"
+      - "deploy/relay/**"
+      - "deploy/oci/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/relay-ci.yml"
+      - ".github/workflows/relay-publish.yml"
+      - "deploy/relay/**"
+      - "deploy/oci/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  relay-container:
+    name: Relay image and deployment validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pull requests test both architectures here. On pushes, the dedicated
+      # publish workflow performs the multi-architecture build and manifest check.
+      - name: Enable ARM64 emulation
+        if: github.event_name == 'pull_request'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        if: github.event_name == 'pull_request'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the AMD64 production relay image
+        if: github.event_name == 'pull_request'
+        run: docker build --pull --file deploy/relay/Dockerfile --tag nolag-relay:ci .
+
+      - name: Build the ARM64 relay image
+        if: github.event_name == 'pull_request'
+        run: docker buildx build --platform linux/arm64 --file deploy/relay/Dockerfile --tag nolag-relay:arm64-ci --load .
+
+      - name: Validate Compose configuration and deployment scripts
+        env:
+          NOLAG_RELAY_ENV_FILE: ${{ github.workspace }}/deploy/relay/.env.example
+          NOLAG_RELAY_IMAGE_TAG: sha-0000000000000000000000000000000000000000
+          NOLAG_COORDINATOR_DOMAIN: test.invalid
+        run: |
+          bash -n deploy/relay/deploy.sh
+          bash -n deploy/relay/aws-cloudshell-setup.sh
+          bash -n deploy/oci/bootstrap.sh
+          docker compose --env-file deploy/relay/.env.example --file deploy/relay/compose.yaml config --quiet
+          docker run --rm --network none --user 1000:1000 --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m --env NOLAG_COORDINATOR_DOMAIN=test.invalid --volume "${{ github.workspace }}/deploy/relay/Caddyfile:/etc/caddy/Caddyfile:ro" --entrypoint caddy caddy:2.11.9-alpine validate --config /etc/caddy/Caddyfile --adapter caddyfile

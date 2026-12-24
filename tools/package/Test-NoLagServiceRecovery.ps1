@@ -37,7 +37,7 @@ foreach ($required in @("start=' 'disabled'", 'restart Windows once', 'nolag-ser
 }
 
 $registerText = Get-Content -LiteralPath $registerScript -Raw
-foreach ($required in @('function Get-Sha256Hex', '[System.Security.Cryptography.SHA256]::Create()', 'Import-Module Microsoft.PowerShell.Security', 'Get-AuthenticodeSignature')) {
+foreach ($required in @('function Get-Sha256Hex', '[System.Security.Cryptography.SHA256]::Create()', 'Import-Module Microsoft.PowerShell.Utility', 'Import-Module Microsoft.PowerShell.Security', 'ConvertFrom-Json', 'Get-AuthenticodeSignature')) {
     if (-not $registerText.Contains($required)) {
         throw "Windows service registration is missing its portable integrity check: $required"
     }
@@ -54,7 +54,11 @@ if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
 }
 $moduleProbe = @'
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+if ($null -eq (Get-Command ConvertFrom-Json -ErrorAction SilentlyContinue)) {
+    throw 'ConvertFrom-Json is not available in Windows PowerShell.'
+}
 if ($null -eq (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
     throw 'Get-AuthenticodeSignature is not available in Windows PowerShell.'
 }

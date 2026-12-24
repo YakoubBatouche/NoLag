@@ -186,8 +186,44 @@ pub fn start_service_for_rollback() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-pub fn purge_machine_config() -> Result<(), Box<dyn std::error::Error>> {
+pub fn purge_machine_config(install_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    // WinDivert may leave its SCM registration behind after the kernel driver
+    // is stopped. Remove it only when the service ImagePath resolves to this
+    // exact NoLag installation; another product may use the same service name.
+    let install_root = install_dir.canonicalize()?;
+    let expected_driver = install_root.join("drivers").join("WinDivert64.sys").canonicalize()?;
     let system = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let driver_key = match system.open_subkey_with_flags(
+        r"SYSTEM\CurrentControlSet\Services\WinDivert",
+        KEY_READ,
+    ) {
+        Ok(key) => Some(key),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(driver_key) = driver_key {
+        let image: String = driver_key.get_value("ImagePath")?;
+        drop(driver_key);
+        if let Some(actual_driver) = normalized_driver_image_path(&image) {
+            if actual_driver.as_os_str().to_string_lossy().eq_ignore_ascii_case(&expected_driver.as_os_str().to_string_lossy()) {
+                stop_and_wait("WinDivert")?;
+                let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+                match manager.open_service(
+                    "WinDivert",
+                    ServiceAccess::QUERY_STATUS | ServiceAccess::DELETE,
+                ) {
+                    Ok(service) => service.delete()?,
+                    Err(error) if is_service_not_found(&error) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            } else {
+                eprintln!("WinDivert ImagePath belongs to another product; preserving that service registration.");
+            }
+        } else {
+            eprintln!("WinDivert ImagePath could not be resolved safely; preserving that service registration.");
+        }
+    }
+
     match system.delete_subkey_all(REGISTRY_KEY) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

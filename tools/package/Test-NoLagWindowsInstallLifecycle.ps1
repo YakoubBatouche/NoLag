@@ -320,11 +320,18 @@ function Test-NoLagUninstalled {
     if (Test-Path -LiteralPath $script:InstallRoot) {
         throw "[$Phase] MSI left the installation directory behind: $script:InstallRoot"
     }
-    $driverServiceKey = $script:RegistryBase.OpenSubKey('SYSTEM\\CurrentControlSet\\Services\\WinDivert', $false)
+    $driverServiceKey = $script:RegistryBase.OpenSubKey('SYSTEM\CurrentControlSet\Services\WinDivert', $false)
     if ($null -ne $driverServiceKey) {
         try {
             $driverImage = [string]$driverServiceKey.GetValue('ImagePath')
-            $driverImage = $driverImage.Trim().Trim('"').Replace('\\??\\', '').Replace('\\\\?\\', '')
+            $driverImage = $driverImage.Trim().Trim('"')
+            $ntPrefix = [string][char]92 + '??' + [char]92
+            $extendedPrefix = [string][char]92 + [char]92 + '?' + [char]92
+            if ($driverImage.StartsWith($ntPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $driverImage = $driverImage.Substring($ntPrefix.Length)
+            } elseif ($driverImage.StartsWith($extendedPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $driverImage = $driverImage.Substring($extendedPrefix.Length)
+            }
             if ($driverImage -and [System.IO.Path]::GetFullPath($driverImage).StartsWith(
                 $script:InstallRoot.TrimEnd('\') + '\',
                 [System.StringComparison]::OrdinalIgnoreCase

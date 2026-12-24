@@ -123,7 +123,8 @@ $restoreUi = $document.SelectSingleNode('//w:InstallUISequence/w:Custom[@Action=
 if ($null -eq $previousInstallLocation -or $previousInstallLocation.GetAttribute('Root') -ne 'HKLM' -or
     $previousInstallLocation.GetAttribute('Key') -ne 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\[WIX_UPGRADE_DETECTED]' -or
     $previousInstallLocation.GetAttribute('Name') -ne 'InstallLocation' -or
-    $previousInstallLocation.GetAttribute('Type') -ne 'raw') {
+    $previousInstallLocation.GetAttribute('Type') -ne 'raw' -or
+    $previousInstallLocation.GetAttribute('Win64') -ne 'yes') {
     throw 'The MSI must discover the existing product InstallLocation from its detected upgrade ProductCode.'
 }
 if ($null -eq $restoreInstallDir -or $restoreInstallDir.GetAttribute('Property') -ne 'INSTALLDIR' -or

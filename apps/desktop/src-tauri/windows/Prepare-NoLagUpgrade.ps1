@@ -100,6 +100,21 @@ if ($remainingProcesses.Count -gt 0) {
     throw 'A NoLag service process is still exiting. The NoLag service has been disabled; restart Windows once, then retry setup.'
 }
 
+function Get-Sha256Hex {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $algorithm = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $bytes = $algorithm.ComputeHash($stream)
+        return ([System.BitConverter]::ToString($bytes)).Replace('-', '').ToLowerInvariant()
+    }
+    finally {
+        $stream.Dispose()
+        $algorithm.Dispose()
+    }
+}
+
 function Protect-LockedPinnedFile {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -134,7 +149,7 @@ function Protect-LockedPinnedFile {
         return
     }
 
-    $actualHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actualHash = Get-Sha256Hex -Path $Path
     if ($actualHash -ne $ExpectedHash) {
         throw "$([System.IO.Path]::GetFileName($Path)) is still locked and does not match the pinned WinDivert package. The NoLag service is disabled to prevent it reloading at startup. Restart Windows once, then retry setup."
     }

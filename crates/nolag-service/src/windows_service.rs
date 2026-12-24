@@ -21,7 +21,7 @@ use windows_service::service_dispatcher;
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, LocalFree, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Registry::RegFlushKey;
-use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, SYNCHRONIZE};
+use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -45,6 +45,8 @@ const MAX_PIPE_INSTANCES: usize = MAX_CONNECTIONS + 1;
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(30);
+// Win32 SYNCHRONIZE access right; windows-sys exposes this in a different module across releases.
+const PROCESS_SYNCHRONIZE: u32 = 0x0010_0000;
 const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 fn is_service_not_found(error: &windows_service::Error) -> bool {
@@ -52,7 +54,7 @@ fn is_service_not_found(error: &windows_service::Error) -> bool {
 }
 
 fn wait_for_process_exit(pid: u32, deadline: Instant) -> Result<(), Box<dyn std::error::Error>> {
-    let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     if handle.is_null() {
         let code = unsafe { GetLastError() };
         // ERROR_INVALID_PARAMETER means the PID no longer exists.
@@ -177,7 +179,10 @@ pub fn start_service_for_rollback() -> Result<(), Box<dyn std::error::Error>> {
         let status = service.query_status()?;
         match status.current_state {
             ServiceState::Running => return Ok(()),
-            ServiceState::Stopped => service.start(&[])?,
+            ServiceState::Stopped => {
+                let no_arguments: [&OsStr; 0] = [];
+                service.start(&no_arguments)?;
+            }
             _ => {}
         }
         if Instant::now() >= deadline {

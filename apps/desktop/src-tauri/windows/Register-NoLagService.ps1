@@ -40,8 +40,12 @@ $key = $null
 $createdService = $false
 try {
         Write-RegistrationLog "PowerShell version: $($PSVersionTable.PSVersion); edition: $($PSVersionTable.PSEdition)."
-    Write-RegistrationLog 'Loading the Windows Authenticode verification module.'
+    Write-RegistrationLog 'Loading required Windows PowerShell modules.'
+    Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
     Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+    if ($null -eq (Get-Command ConvertFrom-Json -ErrorAction SilentlyContinue)) {
+        throw 'The Windows PowerShell JSON manifest parser is unavailable.'
+    }
     if ($null -eq (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
         throw 'The Windows PowerShell Authenticode verification cmdlet is unavailable.'
     }

@@ -1,4 +1,4 @@
-"""Offline tests for relay deployment preflight. Never call Docker or AWS."""
+"""Offline tests for relay deployment preflight. Never call Docker or cloud APIs."""
 import json
 from pathlib import Path
 import secrets

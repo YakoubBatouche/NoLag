@@ -18,7 +18,13 @@ function Write-RegistrationLog {
     catch { Write-Warning "Could not write NoLag service-registration log: $($_.Exception.Message)" }
     Write-Host $Message
 }
-$installPath = (Resolve-Path -LiteralPath $InstallRoot).Path
+
+$installPath = $null
+$hklm = $null
+$key = $null
+$createdService = $false
+try {
+    $installPath = (Resolve-Path -LiteralPath $InstallRoot).Path
 $serviceExe = Join-Path $installPath 'nolag-service.exe'
 $dllPath = Join-Path $installPath 'drivers\WinDivert.dll'
 $sysPath = Join-Path $installPath 'drivers\WinDivert64.sys'
@@ -27,23 +33,30 @@ $expectedDllSha256 = 'c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8
 $expectedSysSha256 = '8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2'
 $expectedSignerThumbprint = '043589F75FCE2795E7F2CC3E526D46784D5DDAB3'
 
-Write-RegistrationLog "Starting NoLag service registration. InstallRoot=$installPath"
+    Write-RegistrationLog "Starting NoLag service registration. InstallRoot=$installPath"
 foreach ($path in @($serviceExe, $dllPath, $sysPath, $manifestPath)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required NoLag release file is missing: $path" }
 }
 Write-RegistrationLog 'Required service and driver files are present.'
-$dllHash = (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
-$sysHash = (Get-FileHash -LiteralPath $sysPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-RegistrationLog 'Checking WinDivert DLL SHA-256.'
+    $dllHash = (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-RegistrationLog 'WinDivert DLL SHA-256 calculated.'
+    Write-RegistrationLog 'Checking WinDivert kernel driver SHA-256.'
+    $sysHash = (Get-FileHash -LiteralPath $sysPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-RegistrationLog 'WinDivert kernel driver SHA-256 calculated.'
 if ($dllHash -ne $expectedDllSha256) { throw "WinDivert DLL hash mismatch: $dllHash" }
 if ($sysHash -ne $expectedSysSha256) { throw "WinDivert kernel driver hash mismatch: $sysHash" }
-$signature = Get-AuthenticodeSignature -FilePath $sysPath
+    Write-RegistrationLog 'Checking WinDivert kernel driver Authenticode signature.'
+    $signature = Get-AuthenticodeSignature -FilePath $sysPath
+    Write-RegistrationLog "WinDivert Authenticode status: $($signature.Status)."
 if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
     throw "WinDivert kernel driver signature is invalid: $($signature.Status) $($signature.StatusMessage)"
 }
 if ($null -eq $signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $expectedSignerThumbprint) {
     throw 'WinDivert kernel driver signer thumbprint is not the pinned release signer.'
 }
-$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -ErrorAction Stop
+    Write-RegistrationLog 'Reading and validating the WinDivert staging manifest.'
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -ErrorAction Stop
 if ($manifest.product -ne 'WinDivert' -or $manifest.version -ne '2.2.2-A' -or
     $manifest.architecture -ne 'x64' -or $manifest.dllSha256 -ne $expectedDllSha256 -or
     $manifest.driverSha256 -ne $expectedSysSha256) {
@@ -51,15 +64,16 @@ if ($manifest.product -ne 'WinDivert' -or $manifest.version -ne '2.2.2-A' -or
 }
 Write-RegistrationLog 'WinDivert hashes, Authenticode signature, and staging manifest passed.'
 
-$currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    Write-RegistrationLog 'Reading the elevated installer user SID.'
+    $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 if ($null -eq $currentSid) { throw 'Could not determine the installer user SID. Elevate as the same Windows user who will run NoLag.' }
 $sidValue = $currentSid.Value
 if ($sidValue -notmatch '^S-1-\d+(-\d+)+$') { throw 'The elevated installer user SID is malformed.' }
 
-$hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    Write-RegistrationLog 'Opening the 64-bit HKLM registry view.'
+    $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
 $key = $null
 $createdService = $false
-try {
     Write-RegistrationLog 'Creating protected HKLM service configuration.'
     $createdKey = $hklm.CreateSubKey('SOFTWARE\NoLag')
     if ($null -eq $createdKey) { throw 'Could not create HKLM\SOFTWARE\NoLag.' }
@@ -132,9 +146,10 @@ try {
     Write-Host 'A signed session and configured relay are still required before Connect can redirect game traffic.'
 }
 catch {
-    Write-RegistrationLog "FAILED: $($_.Exception.GetType().FullName): $($_.Exception.Message)"
-    if ($_.ScriptStackTrace) { Write-RegistrationLog "PowerShell stack: $($_.ScriptStackTrace)" }
-    if ($_.Exception.InnerException) { Write-RegistrationLog "Inner exception: $($_.Exception.InnerException.Message)" }
+    $registrationError = $_
+    Write-RegistrationLog "FAILED: $($registrationError.Exception.GetType().FullName): $($registrationError.Exception.Message)"
+    if ($registrationError.ScriptStackTrace) { Write-RegistrationLog "PowerShell stack: $($registrationError.ScriptStackTrace)" }
+    if ($registrationError.Exception.InnerException) { Write-RegistrationLog "Inner exception: $($registrationError.Exception.InnerException.Message)" }
     if ($createdService) {
         Write-RegistrationLog 'Rolling back the newly created service after registration failure.'
         $stopOutput = & "$env:SystemRoot\System32\sc.exe" stop $serviceName 2>&1
@@ -146,9 +161,9 @@ catch {
         $deleteOutput | ForEach-Object { Write-RegistrationLog ([string]$_) }
         Write-RegistrationLog "Service delete rollback exit code: $deleteCode"
     }
-    throw
+    throw $registrationError
 }
 finally {
     if ($null -ne $key) { $key.Dispose() }
-    $hklm.Dispose()
+    if ($null -ne $hklm) { $hklm.Dispose() }
 }

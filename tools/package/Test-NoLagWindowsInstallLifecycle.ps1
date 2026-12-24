@@ -679,7 +679,7 @@ function Assert-NoLagMsiServiceActionOrder {
 function Invoke-Msi {
     param(
         [Parameter(Mandatory = $true)]
-        [ValidateSet('Install', 'Repair', 'Uninstall')]
+        [ValidateSet('Install', 'Repair', 'ForceRepair', 'Uninstall')]
         [string]$Operation,
 
         [Parameter(Mandatory = $true)]
@@ -690,7 +690,7 @@ function Invoke-Msi {
     )
 
     $safePhase = $Phase -replace '[^A-Za-z0-9-]', '-'
-    $logPath = Join-Path $env:TEMP "NoLag-MSI-$safePhase.log"
+    $logPath = Join-Path $script:DiagnosticsDirectory "NoLag-MSI-$safePhase.log"
     if (Test-Path -LiteralPath $logPath) {
         Remove-Item -LiteralPath $logPath -Force
     }
@@ -698,42 +698,79 @@ function Invoke-Msi {
 
     switch ($Operation) {
         'Install' {
-            $arguments = '/i "' + $script:InstallerPath + '" /qn /norestart INSTALLDIR="' + $script:InstallRoot + '" /l*v ' + $quotedLog
+            $arguments = '/i "' + $script:InstallerPath + '" /qn /norestart INSTALLDIR="' + $script:InstallRoot + '" /l*vx! ' + $quotedLog
         }
         'Repair' {
-            $arguments = '/i "' + $script:InstallerPath + '" /qn /norestart REINSTALL=ALL REINSTALLMODE=amus INSTALLDIR="' + $script:InstallRoot + '" /l*v ' + $quotedLog
+            # Normal resiliency repair: reinstall missing/older files, not every
+            # unchanged binary. The caller deliberately removes a non-service
+            # package resource so this is a real repair, not a no-op.
+            $arguments = '/i "' + $script:InstallerPath + '" /qn /norestart REINSTALL=ALL REINSTALLMODE=omus INSTALLDIR="' + $script:InstallRoot + '" /l*vx! ' + $quotedLog
+        }
+        'ForceRepair' {
+            # Keep a separate forced-replacement test to prove that the service
+            # executable and its dependencies can be replaced after StopServices.
+            $arguments = '/i "' + $script:InstallerPath + '" /qn /norestart REINSTALL=ALL REINSTALLMODE=amus INSTALLDIR="' + $script:InstallRoot + '" /l*vx! ' + $quotedLog
         }
         'Uninstall' {
-            $arguments = '/x ' + $script:ProductCode + ' /qn /norestart /l*v ' + $quotedLog
+            $arguments = '/x ' + $script:ProductCode + ' /qn /norestart /l*vx! ' + $quotedLog
         }
     }
 
+    $before = Save-NoLagInstallerSnapshot -Phase "$safePhase-before"
+    $trace = New-Object System.Collections.Generic.List[object]
     Write-Host "[$Phase] msiexec.exe $arguments"
     $process = Start-Process -FilePath $script:MsiExec -ArgumentList $arguments -PassThru
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $nextSampleMs = 0
+    $timedOut = $false
     try {
-        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
-            try {
-                $process.Kill()
-            } catch {
+        while (-not $process.WaitForExit(250)) {
+            if ($stopwatch.ElapsedMilliseconds -ge $nextSampleMs) {
+                $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$script:ServiceName'" -ErrorAction SilentlyContinue
+                $files = @(Get-NoLagInstallerFiles)
+                $trace.Add([pscustomobject]@{
+                    CapturedAtUtc = [DateTime]::UtcNow.ToString('o')
+                    ElapsedMilliseconds = $stopwatch.ElapsedMilliseconds
+                    ServiceState = if ($null -ne $service) { $service.State } else { 'NotRegistered' }
+                    ServiceProcessId = if ($null -ne $service) { [int]$service.ProcessId } else { 0 }
+                    NoLagProcessTree = @(Get-NoLagProcessSnapshot)
+                    RestartManagerLocks = @(Get-NoLagRestartManagerLocks -FilePaths $files)
+                    PendingFileRenameOperations = @(Get-NoLagRebootState).PendingFileRenameOperations
+                })
+                $nextSampleMs += 500
             }
-            throw "[$Phase] Windows Installer exceeded $TimeoutSeconds seconds."
+            if ($stopwatch.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                $timedOut = $true
+                try { $process.Kill() } catch { }
+                break
+            }
         }
 
         $process.Refresh()
+        $after = Save-NoLagInstallerSnapshot -Phase "$safePhase-after"
+        Save-NoLagRebootDifference -Phase $safePhase -Before $before.RebootState -After $after.RebootState
+        $tracePath = Join-Path $script:DiagnosticsDirectory "$safePhase-during-msiexec.json"
+        $trace | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $tracePath -Encoding UTF8
+        Write-Host "[$Phase] In-transaction process/Restart Manager samples saved: $tracePath"
+        Write-NoLagMsiLogAnalysis -LogPath $logPath
+
+        if ($timedOut) {
+            throw "[$Phase] Windows Installer exceeded $TimeoutSeconds seconds. Complete MSI log and lock samples are retained."
+        }
         if ($process.ExitCode -notin @(0, 3010)) {
-            if (Test-Path -LiteralPath $logPath) {
-                Write-Host "---- MSI log: $logPath ----"
-                Get-Content -LiteralPath $logPath -Tail 120 | ForEach-Object { Write-Host ([string]$_) }
-                Write-Host '---- End MSI log ----'
-            }
-            throw "[$Phase] msiexec returned exit code $($process.ExitCode)."
+            throw "[$Phase] msiexec returned exit code $($process.ExitCode). Complete MSI log retained at $logPath."
         }
         if ($process.ExitCode -eq 3010) {
-            throw "[$Phase] Windows Installer requires a reboot; the unattended lifecycle test cannot continue."
+            throw "[$Phase] Windows Installer returned 3010 and requires a reboot. This is a failure, not a pass; complete logs and reboot/lock diagnostics were retained."
         }
-        Write-Host "[$Phase] Windows Installer completed successfully."
+
+        if ($Operation -in @('Repair', 'ForceRepair')) {
+            Assert-NoLagMsiServiceActionOrder -LogPath $logPath
+        }
+        Write-Host "[$Phase] Windows Installer completed successfully (exit code 0)."
     }
     finally {
+        $stopwatch.Stop()
         $process.Dispose()
     }
 }

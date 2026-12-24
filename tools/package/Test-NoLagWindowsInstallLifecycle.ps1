@@ -36,7 +36,8 @@ function Get-MsiProductCode {
     try {
         $installerCom = New-Object -ComObject WindowsInstaller.Installer
         $database = $installerCom.OpenDatabase($script:installer, 0)
-        $view = $database.OpenView("SELECT \`Value\` FROM \`Property\` WHERE \`Property\`='ProductCode'")
+        $query = 'SELECT `Value` FROM `Property` WHERE `Property`=''ProductCode'''
+        $view = $database.OpenView($query)
         $view.Execute()
         $record = $view.Fetch()
         if ($null -eq $record) { throw 'MSI Property table does not contain ProductCode.' }

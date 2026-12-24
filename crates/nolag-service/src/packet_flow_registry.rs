@@ -5,7 +5,7 @@ use crate::packet_codec::ParsedUdpDatagram;
 use crate::windivert_flow::{DecodedFlowEvent, FlowEventKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 /// Keep ended destinations visible in Diagnostics for ten minutes. This cache is
@@ -321,9 +321,32 @@ impl PacketFlowRegistry {
     }
 
     pub fn network_filter(&self) -> Result<String, PacketFlowRegistryError> {
+        self.network_filter_with_allowlist(None)
+    }
+
+    /// Build an exact-flow filter containing only endpoints present in the signed
+    /// session allowlist. Empty allowlists and unmatched flows fail closed.
+    pub fn network_filter_for_destinations(
+        &self,
+        allowed_destinations: &BTreeSet<SocketAddr>,
+    ) -> Result<String, PacketFlowRegistryError> {
+        if allowed_destinations.is_empty() {
+            return Ok("false".to_owned());
+        }
+        self.network_filter_with_allowlist(Some(allowed_destinations))
+    }
+
+    fn network_filter_with_allowlist(
+        &self,
+        allowed_destinations: Option<&BTreeSet<SocketAddr>>,
+    ) -> Result<String, PacketFlowRegistryError> {
         let Some(selected) = self.selected_game_id.as_deref() else { return Ok("false".to_owned()); };
         let mut tuples: Vec<UdpFlowTuple> = Vec::new();
-        for flow in self.flows.values().filter(|flow| flow.game_id == selected) {
+        for flow in self.flows.values().filter(|flow| {
+            flow.game_id == selected && allowed_destinations.map_or(true, |allowed| {
+                allowed.contains(&SocketAddr::new(flow.tuple.remote_address, flow.tuple.remote_port))
+            })
+        }) {
             if tuples.iter().any(|tuple| *tuple == flow.tuple) {
                 return Err(PacketFlowRegistryError::AmbiguousTuple);
             }
@@ -435,6 +458,40 @@ mod tests {
         assert!(!registry.apply_flow_event(&event(FlowEventKind::Established, 99, 1, tuple()), now).unwrap());
         assert!(registry.select_game("league-of-legends").is_err());
         assert_eq!(registry.network_filter().unwrap(), "false");
+    }
+
+    #[test]
+    fn signed_destination_allowlist_limits_network_filter_to_exact_ip_and_port() {
+        let now = Instant::now();
+        let mut registry = PacketFlowRegistry::default();
+        registry.set_process_snapshot(vec![identity(10, "league-of-legends")]);
+        registry.select_game("league-of-legends").unwrap();
+
+        let allowed_flow = tuple();
+        let mut unlisted_flow = tuple();
+        unlisted_flow.remote_port = allowed_flow.remote_port + 1;
+        registry.apply_flow_event(
+            &event(FlowEventKind::Established, 10, 100, allowed_flow.clone()),
+            now,
+        ).unwrap();
+        registry.apply_flow_event(
+            &event(FlowEventKind::Established, 10, 101, unlisted_flow.clone()),
+            now,
+        ).unwrap();
+
+        let allowed = BTreeSet::from([
+            SocketAddr::new(allowed_flow.remote_address, allowed_flow.remote_port),
+        ]);
+        let filter = registry.network_filter_for_destinations(&allowed).unwrap();
+        assert!(filter.contains(&allowed_flow.remote_address.to_string()));
+        assert!(filter.contains(&format!("udp.DstPort == {}", allowed_flow.remote_port)));
+        assert!(!filter.contains(&format!("udp.DstPort == {}", unlisted_flow.remote_port)));
+
+        let other_endpoint = BTreeSet::from([
+            SocketAddr::from(([8, 8, 8, 8], 53)),
+        ]);
+        assert_eq!(registry.network_filter_for_destinations(&other_endpoint).unwrap(), "false");
+        assert_eq!(registry.network_filter_for_destinations(&BTreeSet::new()).unwrap(), "false");
     }
 
     #[test]

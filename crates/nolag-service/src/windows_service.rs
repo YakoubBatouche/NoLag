@@ -111,7 +111,8 @@ fn stop_and_wait(name: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if let Some(pid) = last_process_id {
-        wait_for_process_exit(pid, deadline)?;
+        // Give process teardown its own full grace period after SCM reports Stopped.
+        wait_for_process_exit(pid, Instant::now() + SERVICE_STOP_TIMEOUT)?;
     }
     Ok(())
 }

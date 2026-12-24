@@ -91,29 +91,27 @@ Copy-Item -LiteralPath (Join-Path $thirdParty 'WinDivert-LICENSE.txt') -Destinat
 Copy-Item -LiteralPath (Join-Path $thirdParty 'WinDivert-2.2.2-Source.zip') -Destination (Join-Path $resources 'third_party\WinDivert-2.2.2-Source.zip')
 Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $resources 'windivert-manifest.json')
 
-$tauriCliOutput = & cargo tauri --version 2>&1
-$tauriCliExitCode = $LASTEXITCODE
-$tauriCliVersion = ($tauriCliOutput -join ' ').Trim()
-if ($tauriCliExitCode -ne 0 -or $tauriCliVersion -notmatch '(?<!\d)2\.13\.1(?!\d)') {
-    Write-Host 'Installing the pinned Tauri CLI 2.13.1...'
-    & cargo install tauri-cli --version 2.13.1 --locked --force
-    if ($LASTEXITCODE -ne 0) { throw 'Could not install Tauri CLI 2.13.1.' }
-
-    $tauriCliOutput = & cargo tauri --version 2>&1
+$desktopRoot = Join-Path $repoRoot 'apps\desktop'
+Push-Location $desktopRoot
+try {
+    # Use Tauri's official Node wrapper and its prebuilt Windows binary instead
+    # of compiling tauri-cli from Rust source on every hosted build.
+    $tauriCliOutput = & pnpm exec tauri --version 2>&1
     $tauriCliExitCode = $LASTEXITCODE
     $tauriCliVersion = ($tauriCliOutput -join ' ').Trim()
     if ($tauriCliExitCode -ne 0 -or $tauriCliVersion -notmatch '(?<!\d)2\.13\.1(?!\d)') {
-        throw "The installed Tauri CLI is not the pinned 2.13.1 release: $tauriCliVersion"
+        throw "The pinned @tauri-apps/cli 2.13.1 executable is unavailable or mismatched: $tauriCliVersion"
     }
+    Write-Host "Using prebuilt pinned Tauri CLI: $tauriCliVersion"
 }
-Write-Host "Using pinned Tauri CLI: $tauriCliVersion"
+finally { Pop-Location }
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { $OutputDirectory = Join-Path $repoRoot 'dist\windows' }
 if (-not [System.IO.Path]::IsPathRooted($OutputDirectory)) { $OutputDirectory = Join-Path $repoRoot $OutputDirectory }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
-Push-Location $tauriRoot
+Push-Location $desktopRoot
 try {
-    & cargo tauri build --target $target --bundles nsis
+    & pnpm exec tauri build --target $target --bundles nsis
     if ($LASTEXITCODE -ne 0) { throw 'Tauri NSIS packaging failed.' }
 }
 finally { Pop-Location }

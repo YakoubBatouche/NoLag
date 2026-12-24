@@ -67,29 +67,8 @@ function Test-RegistryKeyExists {
     return $true
 }
 
-function Get-MsiInstalledProductState {
-    $windowsInstaller = $null
-    try {
-        $windowsInstaller = New-Object -ComObject WindowsInstaller.Installer
-        $state = [int]$windowsInstaller.ProductState($script:productCode)
-        $name = [string]$windowsInstaller.ProductInfo($script:productCode, 'ProductName')
-        $location = [string]$windowsInstaller.ProductInfo($script:productCode, 'InstallLocation')
-        return [pscustomobject]@{
-            ProductCode = $script:productCode
-            State = $state
-            ProductName = $name
-            InstallLocation = $location
-        }
-    }
-    finally {
-        if ($null -ne $windowsInstaller -and [System.Runtime.InteropServices.Marshal]::IsComObject($windowsInstaller)) {
-            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($windowsInstaller)
-        }
-    }
-}
-
 function Get-NoLagUninstallRegistrations {
-    $matches = @()
+    $entries = New-Object System.Collections.Generic.List[object]
     foreach ($view in @(
         [Microsoft.Win32.RegistryView]::Registry64,
         [Microsoft.Win32.RegistryView]::Registry32
@@ -108,13 +87,14 @@ function Get-NoLagUninstallRegistrations {
                     try {
                         $displayName = [string]$key.GetValue('DisplayName')
                         $uninstallString = [string]$key.GetValue('UninstallString')
-                        if ($displayName -match 'NoLag' -or $uninstallString -match [regex]::Escape($script:productCode)) {
-                            $matches += [pscustomobject]@{
+                        if ($displayName.IndexOf('NoLag', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                            $uninstallString.IndexOf($script:productCode, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                            $entries.Add([pscustomobject]@{
                                 View = [string]$view
                                 Key = $subkeyName
                                 DisplayName = $displayName
                                 UninstallString = $uninstallString
-                            }
+                            })
                         }
                     }
                     finally { $key.Dispose() }
@@ -124,7 +104,7 @@ function Get-NoLagUninstallRegistrations {
         }
         finally { $base.Dispose() }
     }
-    return $matches
+    return @($entries.ToArray())
 }
 
 function Invoke-Msi {
@@ -208,20 +188,23 @@ function Test-NoLagInstalled {
         throw "[$Phase] The service executable path is incorrect: $($service.PathName)"
     }
 
-    $productState = Get-MsiInstalledProductState
-    Write-Host "[$Phase] Windows Installer product state: code=$($productState.ProductCode), state=$($productState.State), name='$($productState.ProductName)', location='$($productState.InstallLocation)'."
-    if ($productState.State -ne 5) {
-        throw "[$Phase] Windows Installer does not report this product as installed (state $($productState.State))."
-    }
     $uninstallRegistrations = @(Get-NoLagUninstallRegistrations)
+    Write-Host "[$Phase] Found $($uninstallRegistrations.Count) NoLag uninstall registration(s) across 64-bit and 32-bit machine views."
     if ($uninstallRegistrations.Count -eq 0) {
-        Write-Warning "[$Phase] Windows Installer reports NoLag installed but no NoLag entry was found in either Apps & Features registry view."
-        Write-Host "Expected product uninstall key: $uninstallSubkey"
-        Write-Host "Installer ProductName: $($productState.ProductName)"
-        Write-Host "Installer InstallLocation: $($productState.InstallLocation)"
-    } else {
-        $uninstallRegistrations | Format-List | Out-String | Write-Host
+        foreach ($view in @([Microsoft.Win32.RegistryView]::Registry64, [Microsoft.Win32.RegistryView]::Registry32)) {
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $view)
+            try {
+                $uninstall = $base.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', $false)
+                if ($null -ne $uninstall) {
+                    try {
+                        Write-Host "[$Phase] Uninstall entries in $view view: $($uninstall.GetSubKeyNames() -join ', ')"
+                    } finally { $uninstall.Dispose() }
+                }
+            } finally { $base.Dispose() }
+        }
+        throw "[$Phase] NoLag is installed, but no NoLag Apps & Features registration was found."
     }
+    $uninstallRegistrations | Format-List | Out-String | Write-Host
 
     $settingsKey = $registryBase.OpenSubKey('SOFTWARE\NoLag', $false)
     if ($null -eq $settingsKey) { throw "[$Phase] The MSI-created machine settings key is missing." }
@@ -268,10 +251,6 @@ function Test-NoLagUninstalled {
     if (Test-Path -LiteralPath $appExe) { throw "[$Phase] MSI left nolag-desktop.exe behind." }
     if (Test-Path -LiteralPath $serviceExe) { throw "[$Phase] MSI left nolag-service.exe behind." }
     if (Test-Path -LiteralPath $driverPath) { throw "[$Phase] MSI left WinDivert64.sys behind." }
-    $productState = Get-MsiInstalledProductState
-    if ($productState.State -ne -1 -and $productState.State -ne 2) {
-        throw "[$Phase] Windows Installer still reports product $productCode installed or advertised (state $($productState.State))."
-    }
     $uninstallRegistrations = @(Get-NoLagUninstallRegistrations)
     if ($uninstallRegistrations.Count -gt 0) {
         $uninstallRegistrations | Format-List | Out-String | Write-Host

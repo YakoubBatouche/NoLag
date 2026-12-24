@@ -11,6 +11,7 @@ $root = (Resolve-Path -LiteralPath $LegacySourceRoot).Path
 $configPath = Join-Path $root 'apps\desktop\src-tauri\tauri.conf.json'
 $hooksPath = Join-Path $root 'apps\desktop\src-tauri\windows\installer-hooks.nsh'
 $registrationPath = Join-Path $root 'apps\desktop\src-tauri\windows\Register-NoLagService.ps1'
+$preflightPath = Join-Path $root 'apps\desktop\src-tauri\windows\Prepare-NoLagUpgrade.ps1'
 
 $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -ErrorAction Stop
 if ([string]$config.version -ne '0.1.0') {
@@ -86,6 +87,44 @@ $registration = $registration.Replace(
 $registration = $registration.TrimEnd() + $newline + $newline + 'exit 0' + $newline
 Set-Content -LiteralPath $registrationPath -Value $registration -Encoding UTF8
 
+# The old installer can stop in PREINSTALL before it ever reaches service
+# registration. Give that helper its own transcript and explicit exit codes.
+$preflight = Get-Content -LiteralPath $preflightPath -Raw
+$preflightAnchor = '$ErrorActionPreference = ''Stop'''
+if (-not $preflight.Contains($preflightAnchor)) {
+    throw 'Could not find the historical preflight ErrorActionPreference anchor.'
+}
+$preflightLogSetup = @'
+$legacyFixturePreflightLog = Join-Path $env:TEMP 'NoLagLegacyFixtureUpgradePreparation.log'
+try { Remove-Item -LiteralPath $legacyFixturePreflightLog -Force -ErrorAction SilentlyContinue } catch { }
+try {
+    Start-Transcript -LiteralPath $legacyFixturePreflightLog -Force | Out-Null
+} catch {
+    Write-Warning "Could not start the legacy fixture preflight transcript: $($_.Exception.Message)"
+}
+'@
+$preflight = $preflight.Replace(
+    $preflightAnchor,
+    $preflightAnchor + [Environment]::NewLine + $preflightLogSetup + [Environment]::NewLine + 'try {'
+)
+$preflightTail = [Environment]::NewLine + @'
+    exit 0
+}
+catch {
+    $ErrorRecord = $_
+    Write-Host ("LEGACY FIXTURE PREFLIGHT FAILED: " + $ErrorRecord.Exception.GetType().FullName + ": " + $ErrorRecord.Exception.Message)
+    if ($ErrorRecord.ScriptStackTrace) { Write-Host ("LEGACY FIXTURE PREFLIGHT STACK: " + $ErrorRecord.ScriptStackTrace) }
+    if ($ErrorRecord.Exception.InnerException) { Write-Host ("Inner exception: " + $ErrorRecord.Exception.InnerException.Message) }
+    exit 1
+}
+finally {
+    try { Stop-Transcript | Out-Null } catch { }
+}
+'@
+$preflight = $preflight.TrimEnd() + $preflightTail
+Set-Content -LiteralPath $preflightPath -Value $preflight -Encoding UTF8
+
+
 $remainingDialogs = @((Get-Content -LiteralPath $hooksPath) | Where-Object {
     $_ -match '^\s*MessageBox\s+MB_ICONSTOP\b' -and $_ -notmatch '/SD\s+IDOK\b'
 })
@@ -96,6 +135,10 @@ if (-not $registration.Contains('NoLagLegacyFixtureRegistration.log') -or
     -not $registration.Contains('exit 1')) {
     throw 'Legacy fixture registration helper is missing its independent log or explicit nonzero failure exit.'
 }
+if (-not $preflight.Contains('NoLagLegacyFixtureUpgradePreparation.log') -or
+    -not $preflight.Contains('exit 1') -or -not $preflight.Contains('exit 0')) {
+    throw 'Legacy preflight helper is missing its independent log or explicit success/failure exit codes.'
+}
 
 $notesPath = Join-Path $root 'LEGACY-FIXTURE-NOTES.txt'
 @(
@@ -103,7 +146,8 @@ $notesPath = Join-Path $root 'LEGACY-FIXTURE-NOTES.txt'
     'Historical source commit: 8311a2e40abfe4aa3f421b3344ee5779b20d6126'
     "Historical application version: $($config.version)"
     "Silent-mode patch: appended /SD IDOK to $dialogCount legacy MB_ICONSTOP MessageBox calls."
-    'Registration helper patch: independent %TEMP%\NoLagLegacyFixtureRegistration.log transcript and explicit exit 1 on failure.'
+    'Preflight helper patch: independent %TEMP%\NoLagLegacyFixtureUpgradePreparation.log transcript; explicit exit 1 on failure and exit 0 on success.'
+    'Registration helper patch: independent %TEMP%\NoLagLegacyFixtureRegistration.log transcript; explicit exit 1 on failure and exit 0 on success.'
     'The original 0.1.0 artifact remains a separate diagnostic-only test input.'
     'Application/network routing code and package version were not changed for this fixture.'
 ) | Set-Content -LiteralPath $notesPath -Encoding UTF8

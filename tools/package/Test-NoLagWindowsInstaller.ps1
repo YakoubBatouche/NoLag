@@ -40,13 +40,13 @@ foreach ($requiredRemoveText in @(
     '1072',
     'marked for deletion',
     'Stop-OwnedWinDivertDriver',
-    "SYSTEM\\CurrentControlSet\\Services\\WinDivert",
-    "GetFullPath((Join-Path $installRoot 'drivers\\WinDivert64.sys'))",
-    "$scExe stop 'WinDivert'",
-    "$scExe delete 'WinDivert'",
+    'SYSTEM\CurrentControlSet\Services\WinDivert',
+    'GetFullPath((Join-Path $installRoot ''drivers\WinDivert64.sys''))',
+    '$scExe stop ''WinDivert''',
+    '$scExe delete ''WinDivert''',
     'is not this install''s driver',
     'NoLag files have been left in place'
-)) {
+)){
     if (-not $removeText.Contains($requiredRemoveText)) {
         throw "The NoLag uninstaller recovery script is missing required behavior: $requiredRemoveText"
     }

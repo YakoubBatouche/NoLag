@@ -1,5 +1,4 @@
 name: Build Windows test installer
-# A change to this workflow intentionally triggers the full Windows MSI lifecycle gate on main.
 
 on:
   push:
@@ -24,9 +23,8 @@ concurrency:
 
 jobs:
   windows-installer:
-    name: Build verified NoLag Windows MSI
+    name: Build verified NoLag Windows test installer
     runs-on: windows-latest
-    timeout-minutes: 90
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -36,20 +34,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            apps/desktop/src-tauri -> target
+      - name: Validate Windows service registration argument syntax
+        shell: powershell
+        run: ./tools/package/Test-NoLagServiceRegistrationArgs.ps1
 
       - name: Test NoLag upgrade and uninstall recovery
         shell: pwsh
@@ -95,7 +88,7 @@ jobs:
           $stagingDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging'
           ./tools/package/Prepare-WinDivert.ps1 -ArchivePath (Join-Path $downloadDirectory 'WinDivert-2.2.2-A.zip') -SourceArchivePath (Join-Path $downloadDirectory 'WinDivert-2.2.2-Source.zip') -OutputDirectory $stagingDirectory
 
-      - name: Build the native WiX MSI
+      - name: Build the per-machine NSIS test installer
         shell: pwsh
         run: |
           $outputDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer'
@@ -123,9 +116,9 @@ jobs:
             }
           }
 
-          $installers = @(Get-ChildItem -LiteralPath $outputDirectory -Filter '*.msi' -File)
+          $installers = @(Get-ChildItem -LiteralPath $outputDirectory -Filter '*.exe' -File)
           if ($installers.Count -ne 1 -or $installers[0].Length -le 0) {
-            throw "Expected exactly one non-empty MSI; found $($installers.Count)."
+            throw "Expected exactly one non-empty installer; found $($installers.Count)."
           }
           $signature = Get-AuthenticodeSignature -FilePath $installers[0].FullName
           $hash = (Get-FileHash -LiteralPath $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -144,18 +137,10 @@ jobs:
           )
           $info | Set-Content -LiteralPath (Join-Path $outputDirectory 'BUILD-INFO.txt') -Encoding utf8
 
-      - name: Run real MSI install, repair, uninstall, and clean reinstall lifecycle
-        shell: pwsh
-        timeout-minutes: 30
-        run: |
-          $installers = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer') -Filter '*.msi' -File)
-          if ($installers.Count -ne 1) { throw "Expected one MSI for lifecycle testing; found $($installers.Count)." }
-          ./tools/package/Test-NoLagWindowsInstallLifecycle.ps1 -InstallerPath $installers[0].FullName
-
-      - name: Upload the Windows MSI installer
+      - name: Upload the Windows test installer
         uses: actions/upload-artifact@v4
         with:
-          name: nolag-windows-msi
+          name: nolag-windows-test-installer
           path: ${{ runner.temp }}/nolag-windows-test-installer/*
           if-no-files-found: error
           retention-days: 30

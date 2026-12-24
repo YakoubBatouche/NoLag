@@ -33,15 +33,19 @@ function Test-RegistrySubKeyExists {
     return $true
 }
 
-function Write-InstallerLogTail {
-    param([string]$Path)
-    if (Test-Path -LiteralPath $Path -PathType Leaf) {
-        Write-Host "---- Installer log tail: $Path ----"
-        Get-Content -LiteralPath $Path -Tail 100 | ForEach-Object { Write-Host $_ }
-        Write-Host '---- End installer log ----'
+function Write-InstallerProcessSnapshot {
+    param([int]$ProcessId)
+
+    Write-Host "---- Installer process diagnostics (PID $ProcessId) ----"
+    $processes = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.Id -eq $ProcessId -or $_.ProcessName -match 'NoLag|powershell|msiexec'
+    } | Select-Object Id, ProcessName, Responding, MainWindowTitle)
+    if ($processes.Count -eq 0) {
+        Write-Warning 'No matching installer or helper processes remain.'
     } else {
-        Write-Warning "The installer did not create its expected log: $Path"
+        $processes | Format-Table -AutoSize | Out-String | Write-Host
     }
+    Write-Host '---- End installer process diagnostics ----'
 }
 
 function Invoke-BoundedInstallerProcess {
@@ -49,8 +53,7 @@ function Invoke-BoundedInstallerProcess {
         [Parameter(Mandatory = $true)][string]$Executable,
         [Parameter(Mandatory = $true)][string[]]$Arguments,
         [Parameter(Mandatory = $true)][string]$Phase,
-        [Parameter(Mandatory = $true)][string]$LogPath,
-        [ValidateRange(30, 1800)][int]$TimeoutSeconds = 600
+        [ValidateRange(30, 1800)][int]$TimeoutSeconds = 180
     )
 
     Write-Host "[$Phase] Starting: $Executable $($Arguments -join ' ')"
@@ -58,7 +61,7 @@ function Invoke-BoundedInstallerProcess {
     try {
         if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
             Write-Warning "[$Phase] Process exceeded the $TimeoutSeconds-second limit (PID $($process.Id))."
-            Write-InstallerLogTail -Path $LogPath
+            Write-InstallerProcessSnapshot -ProcessId $process.Id
             try {
                 $process.Kill($true)
                 [void]$process.WaitForExit(10000)
@@ -66,13 +69,13 @@ function Invoke-BoundedInstallerProcess {
                 Write-Warning "Could not terminate the full installer process tree: $($_.Exception.Message)"
                 try { Stop-Process -Id $process.Id -Force -ErrorAction Stop } catch { }
             }
-            throw "[$Phase] Timed out after $TimeoutSeconds seconds. The process was terminated. Log: $LogPath"
+            throw "[$Phase] Timed out after $TimeoutSeconds seconds. The process tree was terminated. See process diagnostics above."
         }
 
         $process.Refresh()
         if ($process.ExitCode -ne 0) {
-            Write-InstallerLogTail -Path $LogPath
-            throw "[$Phase] Process exited with code $($process.ExitCode). Log: $LogPath"
+            Write-InstallerProcessSnapshot -ProcessId $process.Id
+            throw "[$Phase] Process exited with code $($process.ExitCode). See process diagnostics above."
         }
         Write-Host "[$Phase] Process exited successfully (PID $($process.Id))."
     }
@@ -83,9 +86,11 @@ function Invoke-BoundedInstallerProcess {
 
 function Invoke-NoLagInstaller {
     param([string]$Phase)
-    $log = Join-Path $env:RUNNER_TEMP ("nolag-install-" + ($Phase -replace '[^a-zA-Z0-9]+', '-') + ".log")
-    Write-Host "[$Phase] Running NoLag setup silently. NSIS log: $log"
-    Invoke-BoundedInstallerProcess -Executable $installer -Arguments @('/S', "/LOG=$log") -Phase $Phase -LogPath $log -TimeoutSeconds 300
+    # NSIS accepts /S and /D=...; /LOG is not a standard NSIS installer switch.
+    # /D must be the final argument and must not be quoted, even with spaces.
+    $arguments = @('/S', "/D=$installRoot")
+    Write-Host "[$Phase] Running NoLag setup silently into: $installRoot"
+    Invoke-BoundedInstallerProcess -Executable $installer -Arguments $arguments -Phase $Phase -TimeoutSeconds 180
 }
 
 function Wait-NoLagServiceRemoved {
@@ -143,9 +148,9 @@ function Test-NoLagInstall {
 function Invoke-NoLagUninstall {
     param([string]$Phase)
     Write-Host "[$Phase] Running NoLag uninstaller silently..."
-    $log = Join-Path $env:RUNNER_TEMP ("nolag-uninstall-" + ($Phase -replace '[^a-zA-Z0-9]+', '-') + ".log")
-    Write-Host "[$Phase] Running NoLag uninstaller silently. NSIS log: $log"
-    Invoke-BoundedInstallerProcess -Executable $uninstaller -Arguments @('/S', "/LOG=$log") -Phase "$Phase uninstall" -LogPath $log -TimeoutSeconds 300
+    # _?= keeps the uninstaller in its actual install directory; it must be last.
+    Write-Host "[$Phase] Running NoLag uninstaller silently from: $installRoot"
+    Invoke-BoundedInstallerProcess -Executable $uninstaller -Arguments @('/S', "_?=$installRoot") -Phase "$Phase uninstall" -TimeoutSeconds 180
     Wait-NoLagServiceRemoved
     if (Test-Path -LiteralPath $appExe) { throw "[$Phase] Desktop executable remains after uninstall." }
     if (Test-Path -LiteralPath $serviceExe) { throw "[$Phase] NoLag service executable remains after uninstall." }

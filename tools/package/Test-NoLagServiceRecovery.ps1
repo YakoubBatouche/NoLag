@@ -83,9 +83,10 @@ if (@($componentGuids | Select-Object -Unique).Count -ne $componentGuids.Count) 
 
 $registryKey = $document.SelectSingleNode('//w:RegistryKey[@Key="SOFTWARE\NoLag"]', $namespace)
 $installSource = $document.SelectSingleNode('//w:RegistryValue[@Name="InstallSource" and @Value="WindowsInstaller"]', $namespace)
+$installLocationValue = $document.SelectSingleNode('//w:RegistryValue[@Name="InstallLocation" and @Value="[INSTALLDIR]"]', $namespace)
 $removeRegistryKey = $document.SelectSingleNode('//w:RemoveRegistryKey[@Key="SOFTWARE\NoLag"]', $namespace)
-if ($null -eq $registryKey -or $null -eq $installSource -or $null -ne $removeRegistryKey) {
-    throw 'MSI must own only its InstallSource marker and preserve coordinator/session settings on upgrade or uninstall.'
+if ($null -eq $registryKey -or $null -eq $installSource -or $null -eq $installLocationValue -or $null -ne $removeRegistryKey) {
+    throw 'MSI must own its InstallSource and InstallLocation markers while preserving coordinator/session settings across upgrades.'
 }
 
 $requiredFiles = @(

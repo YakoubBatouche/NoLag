@@ -40,21 +40,12 @@ $key = $null
 $createdService = $false
 try {
         Write-RegistrationLog "PowerShell version: $($PSVersionTable.PSVersion); edition: $($PSVersionTable.PSEdition)."
-    Write-RegistrationLog 'Checking Windows PowerShell manifest and Authenticode commands.'
-    # These commands are supplied by inbox PowerShell modules. Query first and
-    # only import a module when its command is not already available: forced
-    # duplicate imports can fail on hosts where security type data is preloaded.
+    Write-RegistrationLog 'Checking the Windows PowerShell JSON manifest parser.'
     if ($null -eq (Get-Command ConvertFrom-Json -ErrorAction SilentlyContinue)) {
         Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
     }
     if ($null -eq (Get-Command ConvertFrom-Json -ErrorAction SilentlyContinue)) {
         throw 'The Windows PowerShell JSON manifest parser is unavailable.'
-    }
-    if ($null -eq (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
-        Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
-    }
-    if ($null -eq (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
-        throw 'The Windows PowerShell Authenticode verification cmdlet is unavailable.'
     }
     $installPath = (Resolve-Path -LiteralPath $InstallRoot).Path
 $serviceExe = Join-Path $installPath 'nolag-service.exe'
@@ -78,23 +69,19 @@ Write-RegistrationLog 'Required service and driver files are present.'
     Write-RegistrationLog 'WinDivert kernel driver SHA-256 calculated.'
 if ($dllHash -ne $expectedDllSha256) { throw "WinDivert DLL hash mismatch: $dllHash" }
 if ($sysHash -ne $expectedSysSha256) { throw "WinDivert kernel driver hash mismatch: $sysHash" }
-    Write-RegistrationLog 'Checking WinDivert kernel driver Authenticode signature.'
-    $signature = Get-AuthenticodeSignature -FilePath $sysPath
-    Write-RegistrationLog "WinDivert Authenticode status: $($signature.Status)."
-if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
-    throw "WinDivert kernel driver signature is invalid: $($signature.Status) $($signature.StatusMessage)"
-}
-if ($null -eq $signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $expectedSignerThumbprint) {
-    throw 'WinDivert kernel driver signer thumbprint is not the pinned release signer.'
-}
-    Write-RegistrationLog 'Reading and validating the WinDivert staging manifest.'
+    Write-RegistrationLog 'Reading and validating the verified WinDivert staging manifest.'
     $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -ErrorAction Stop
 if ($manifest.product -ne 'WinDivert' -or $manifest.version -ne '2.2.2-A' -or
     $manifest.architecture -ne 'x64' -or $manifest.dllSha256 -ne $expectedDllSha256 -or
-    $manifest.driverSha256 -ne $expectedSysSha256) {
-    throw 'WinDivert staging manifest does not match the pinned NoLag driver package.'
+    $manifest.driverSha256 -ne $expectedSysSha256 -or
+    $manifest.signatureStatus -ne 'Valid' -or
+    $manifest.driverSignerThumbprint -ne $expectedSignerThumbprint) {
+    throw 'WinDivert staging manifest, package hashes, or pinned signer metadata do not match the verified release.'
 }
-Write-RegistrationLog 'WinDivert hashes, Authenticode signature, and staging manifest passed.'
+# Prepare-WinDivert.ps1 validates the upstream Authenticode signature before
+# packaging. The installer pins both exact binary hashes and the signer metadata,
+# avoiding a second PowerShell Security module load in the elevated installer.
+Write-RegistrationLog 'WinDivert package hashes and verified signer metadata passed.'
 
     Write-RegistrationLog 'Reading the elevated installer user SID.'
     $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User

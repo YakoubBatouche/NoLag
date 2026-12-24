@@ -35,7 +35,7 @@ foreach ($componentId in $expectedComponents) {
     }
 }
 $fragmentRelativePath = [string]$wix.fragmentPaths[0]
-$expectedFragment = './src-tauri/windows/fragments/nolag-service.wxs'
+$expectedFragment = './windows/fragments/nolag-service.wxs'
 if ($fragmentRelativePath -ne $expectedFragment) {
     throw "The MSI must load $expectedFragment."
 }

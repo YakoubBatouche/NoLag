@@ -56,7 +56,7 @@ function Get-MsiProductCode {
     }
 }
 
-$productCode = Get-MsiProductCode
+$productCode = (Get-MsiProductCode).Trim()
 $uninstallSubkey = "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$productCode"
 
 function Test-RegistryKeyExists {
@@ -68,43 +68,52 @@ function Test-RegistryKeyExists {
 }
 
 function Get-NoLagUninstallRegistrations {
-    $entries = New-Object System.Collections.Generic.List[object]
-    foreach ($view in @(
+    $entries = New-Object System.Collections.ArrayList
+    $hives = @(
+        [Microsoft.Win32.RegistryHive]::LocalMachine,
+        [Microsoft.Win32.RegistryHive]::CurrentUser
+    )
+    $views = @(
         [Microsoft.Win32.RegistryView]::Registry64,
         [Microsoft.Win32.RegistryView]::Registry32
-    )) {
-        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
-            [Microsoft.Win32.RegistryHive]::LocalMachine,
-            $view
-        )
-        try {
-            $uninstall = $base.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', $false)
-            if ($null -eq $uninstall) { continue }
+    )
+
+    foreach ($hive in $hives) {
+        foreach ($view in $views) {
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, $view)
             try {
-                foreach ($subkeyName in $uninstall.GetSubKeyNames()) {
-                    $key = $uninstall.OpenSubKey($subkeyName, $false)
-                    if ($null -eq $key) { continue }
-                    try {
-                        $displayName = [string]$key.GetValue('DisplayName')
-                        $uninstallString = [string]$key.GetValue('UninstallString')
-                        if ($displayName.IndexOf('NoLag', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-                            $uninstallString.IndexOf($script:productCode, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                            $entries.Add([pscustomobject]@{
-                                View = [string]$view
-                                Key = $subkeyName
-                                DisplayName = $displayName
-                                UninstallString = $uninstallString
-                            })
+                $uninstall = $base.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', $false)
+                if ($null -eq $uninstall) { continue }
+                try {
+                    foreach ($subkeyName in $uninstall.GetSubKeyNames()) {
+                        $key = $uninstall.OpenSubKey($subkeyName, $false)
+                        if ($null -eq $key) { continue }
+                        try {
+                            $displayName = [string]$key.GetValue('DisplayName')
+                            $uninstallString = [string]$key.GetValue('UninstallString')
+                            $matchesProductCode = $subkeyName.Equals($script:productCode, [System.StringComparison]::OrdinalIgnoreCase) -or
+                                $uninstallString.IndexOf($script:productCode, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+                            $matchesProductName = $displayName.IndexOf('NoLag', [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+                            if ($matchesProductCode -or $matchesProductName) {
+                                $entry = [pscustomobject]@{
+                                    Hive = [string]$hive
+                                    View = [string]$view
+                                    Key = $subkeyName
+                                    DisplayName = $displayName
+                                    UninstallString = $uninstallString
+                                }
+                                [void]$entries.Add($entry)
+                            }
                         }
+                        finally { $key.Dispose() }
                     }
-                    finally { $key.Dispose() }
                 }
+                finally { $uninstall.Dispose() }
             }
-            finally { $uninstall.Dispose() }
+            finally { $base.Dispose() }
         }
-        finally { $base.Dispose() }
     }
-    return @($entries.ToArray())
+    return ,$entries.ToArray()
 }
 
 function Invoke-Msi {

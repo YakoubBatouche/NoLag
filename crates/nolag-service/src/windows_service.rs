@@ -35,7 +35,6 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 const SERVICE_NAME: &str = "NoLagNetworkService";
 const PIPE_NAME: &str = r"\\.\pipe\NoLag.Control.v1";
 const REGISTRY_KEY: &str = r"SOFTWARE\NoLag";
-const INSTALLER_SID_VALUE: &str = "InstallerUserSid";
 const COORDINATOR_URL_VALUE: &str = "CoordinatorUrl";
 const COORDINATOR_DEVICE_TOKEN_VALUE: &str = "CoordinatorDeviceToken";
 const MAX_CONNECTIONS: usize = 32;
@@ -1079,31 +1078,14 @@ fn run_service() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     result?;
     Ok(())
 }
-fn installer_user_sid() -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let key = hklm.open_subkey(REGISTRY_KEY)?;
-    let sid: String = key.get_value(INSTALLER_SID_VALUE)?;
-    let parts: Vec<&str> = sid.split('-').collect();
-    let valid = parts.len() >= 5
-        && parts[0] == "S"
-        && parts[1] == "1"
-        && parts.iter().skip(2).all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
-    if !valid || sid.len() > 184 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "InstallerUserSid in HKLM\\SOFTWARE\\NoLag is missing or malformed",
-        ).into());
-    }
-    Ok(sid)
-}
-
 fn create_pipe(first_instance: bool) -> io::Result<NamedPipeServer> {
-    let sid = installer_user_sid()
-        .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error.to_string()))?;
-    // SYSTEM receives full access. Only the SID written by the elevated installer
-    // receives generic read/write. The DACL is protected; no Users/Everyone ACE exists.
-    let sddl = format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid})");
-    let mut wide: Vec<u16> = OsStr::new(&sddl).encode_wide().collect();
+    // A normal Windows desktop install should not need a per-user registry SID
+    // written by a custom elevated installer. Grant the local Interactive group
+    // access, while keeping full control with SYSTEM. Remote named-pipe clients
+    // are separately rejected below. This is the standard local-desktop trust
+    // boundary for the single-user gaming workstation this service supports.
+    const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)";
+    let mut wide: Vec<u16> = OsStr::new(PIPE_SDDL).encode_wide().collect();
     wide.push(0);
 
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();

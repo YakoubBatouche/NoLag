@@ -557,15 +557,26 @@ finally {
     }
 }
 
+function Get-NoLagInstallerLogRoots {
+    $roots = @(
+        $env:TEMP,
+        (Join-Path $env:WINDIR 'Temp'),
+        (Join-Path $env:LOCALAPPDATA 'Temp')
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Unique
+    return @($roots | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+}
+
 function Clear-NoLagInstallerHookLogs {
-    foreach ($name in @(
-        'NoLagInstallerDiagnostics.log',
-        'NoLagServiceRegistration.log',
-        'NoLagServiceRemoval.log',
-        'NoLagLegacyFixtureUpgradePreparation.log',
-        'NoLagLegacyFixtureRegistration.log'
-    )) {
-        Remove-Item -LiteralPath (Join-Path $env:TEMP $name) -Force -ErrorAction SilentlyContinue
+    foreach ($root in (Get-NoLagInstallerLogRoots)) {
+        foreach ($name in @(
+            'NoLagInstallerDiagnostics.log',
+            'NoLagServiceRegistration.log',
+            'NoLagServiceRemoval.log',
+            'NoLagLegacyFixtureUpgradePreparation.log',
+            'NoLagLegacyFixtureRegistration.log'
+        )) {
+            Remove-Item -LiteralPath (Join-Path $root $name) -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -576,24 +587,29 @@ function Save-NoLagInstallerHookLogs {
     )
 
     $phaseName = $Phase -replace '[^A-Za-z0-9_-]', '-'
-    $files = @(Get-ChildItem -LiteralPath $env:TEMP -File -Filter 'NoLag*.log' -Force -ErrorAction SilentlyContinue)
-    if ($files.Count -eq 0) {
-        $note = Join-Path $LogDirectory "$phaseName-hook-logs-not-found.txt"
-        "NoLag NSIS/helper logs were not present after process completion. Installer exit code: $ExitCode" |
-            Set-Content -LiteralPath $note -Encoding UTF8
-        Write-Warning "[$Phase] No NSIS/helper log files were found in $env:TEMP after exit code $ExitCode."
-        return
+    $captured = 0
+    $rootIndex = 0
+    foreach ($root in (Get-NoLagInstallerLogRoots)) {
+        $rootIndex++
+        $files = @(Get-ChildItem -LiteralPath $root -File -Filter 'NoLag*.log' -Force -ErrorAction SilentlyContinue)
+        foreach ($file in $files) {
+            $destination = Join-Path $LogDirectory "$phaseName-hook-$rootIndex-$($file.Name)"
+            try {
+                Copy-Item -LiteralPath $file.FullName -Destination $destination -Force -ErrorAction Stop
+                $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+                Write-Host "[$Phase] Captured hook/helper log '$($file.Name)' from '$root' (SHA256 $hash): $destination"
+                $captured++
+            } catch {
+                Write-Warning "[$Phase] Could not copy hook/helper log '$($file.FullName)': $($_.Exception.Message)"
+            }
+        }
     }
 
-    foreach ($file in $files) {
-        $destination = Join-Path $LogDirectory "$phaseName-hook-$($file.Name)"
-        try {
-            Copy-Item -LiteralPath $file.FullName -Destination $destination -Force -ErrorAction Stop
-            $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
-            Write-Host "[$Phase] Captured hook/helper log '$($file.Name)' (SHA256 $hash): $destination"
-        } catch {
-            Write-Warning "[$Phase] Could not copy hook/helper log '$($file.FullName)': $($_.Exception.Message)"
-        }
+    if ($captured -eq 0) {
+        $note = Join-Path $LogDirectory "$phaseName-hook-logs-not-found.txt"
+        "NoLag NSIS/helper logs were not present in the known temp roots after installer exit code $ExitCode." |
+            Set-Content -LiteralPath $note -Encoding UTF8
+        Write-Warning "[$Phase] No NSIS/helper logs were found in known temp roots after exit code $ExitCode."
     }
 }
 
@@ -832,28 +848,75 @@ function Invoke-NoLagUninstall {
     }
 
     Wait-NoLagServiceRemoved -Phase $Phase
+    $pendingDriverDelete = $false
     if (Test-Path -LiteralPath $InstallRoot -PathType Container) {
-        # NSIS uses Delete/RMDir /REBOOTOK for its own running uninstaller.
-        # After the process exits, it is safe to remove that one self-delete
-        # remnant. Any other file is an uninstall failure and is never hidden.
         $remainingFiles = @(Get-ChildItem -LiteralPath $InstallRoot -File -Force -Recurse -ErrorAction Stop)
-        $unexpectedFiles = @($remainingFiles | Where-Object {
-            -not [string]::Equals($_.FullName, $Uninstaller, [System.StringComparison]::OrdinalIgnoreCase)
-        })
-        foreach ($file in $remainingFiles) {
-            Write-Host "[$Phase] Post-uninstall file: $($file.FullName) ($($file.Length) bytes)"
-        }
-        if ($unexpectedFiles.Count -gt 0) {
-            throw "[$Phase] NSIS left NoLag payload files behind: $($unexpectedFiles.FullName -join '; ')"
-        }
-        if ($remainingFiles.Count -eq 1) {
+        $remainingDirectories = @(Get-ChildItem -LiteralPath $InstallRoot -Directory -Force -Recurse -ErrorAction Stop)
+        $driverPath = Join-Path $InstallRoot 'drivers\WinDivert64.sys'
+        $driverDirectory = Join-Path $InstallRoot 'drivers'
+
+        if (Test-Path -LiteralPath $driverPath -PathType Leaf) {
+            $onlyLockedDriverRemains = (
+                $remainingFiles.Count -eq 1 -and
+                [string]::Equals($remainingFiles[0].FullName, $driverPath, [System.StringComparison]::OrdinalIgnoreCase) -and
+                @($remainingDirectories | Where-Object {
+                    -not [string]::Equals($_.FullName, $driverDirectory, [System.StringComparison]::OrdinalIgnoreCase)
+                }).Count -eq 0
+            )
+            if (-not $onlyLockedDriverRemains) {
+                $list = @($remainingFiles | ForEach-Object FullName)
+                throw "[$Phase] NSIS left unexpected NoLag payload after uninstall: $($list -join '; ')"
+            }
+
+            $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+                [Microsoft.Win32.RegistryHive]::LocalMachine,
+                [Microsoft.Win32.RegistryView]::Registry64
+            )
+            try {
+                $sessionManager = $registry.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager', $false)
+                if ($null -ne $sessionManager) {
+                    try {
+                        $pending = @($sessionManager.GetValue(
+                            'PendingFileRenameOperations',
+                            @(),
+                            [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+                        ))
+                        $expectedDriver = [System.IO.Path]::GetFullPath($driverPath)
+                        for ($i = 0; $i -lt ($pending.Count - 1); $i += 2) {
+                            $source = [string]$pending[$i]
+                            $destination = [string]$pending[$i + 1]
+                            $normalizedSource = $source -replace '^\\\?\?\\', ''
+                            if ([string]::Equals($normalizedSource, $expectedDriver, [System.StringComparison]::OrdinalIgnoreCase) -and
+                                [string]::IsNullOrEmpty($destination)) {
+                                $pendingDriverDelete = $true
+                                break
+                            }
+                        }
+                    }
+                    finally { $sessionManager.Dispose() }
+                }
+            }
+            finally { $registry.Dispose() }
+
+            if (-not $pendingDriverDelete) {
+                throw "[$Phase] WinDivert64.sys remains locked but is not registered for deletion at reboot: $driverPath"
+            }
+            Write-Host "[$Phase] PASS: all NoLag files and services are removed; only the locked WinDivert64.sys remains, with its exact deletion queued in PendingFileRenameOperations. A Windows restart completes driver-file cleanup."
+        } elseif ($remainingFiles.Count -eq 1 -and
+            [string]::Equals($remainingFiles[0].FullName, $Uninstaller, [System.StringComparison]::OrdinalIgnoreCase)) {
             Write-Host "[$Phase] Only the self-uninstaller remains after NSIS /REBOOTOK; deleting it after the process exited."
             Remove-Item -LiteralPath $Uninstaller -Force -ErrorAction Stop
+        } elseif ($remainingFiles.Count -gt 0) {
+            $list = @($remainingFiles | ForEach-Object FullName)
+            throw "[$Phase] NSIS left NoLag payload files behind: $($list -join '; ')"
         }
-        Remove-Item -LiteralPath $InstallRoot -Recurse -Force -ErrorAction Stop
+
+        if (-not $pendingDriverDelete -and (Test-Path -LiteralPath $InstallRoot)) {
+            Remove-Item -LiteralPath $InstallRoot -Recurse -Force -ErrorAction Stop
+        }
     }
-    if (Test-Path -LiteralPath $InstallRoot) {
-        throw "[$Phase] NSIS left the install directory behind after self-uninstaller cleanup: $InstallRoot"
+    if (-not $pendingDriverDelete -and (Test-Path -LiteralPath $InstallRoot)) {
+        throw "[$Phase] NSIS left the install directory behind after uninstall cleanup: $InstallRoot"
     }
     if (@(Get-NoLagArpEntries).Count -ne 0) {
         throw "[$Phase] NSIS left a NoLag Apps & Features entry behind."

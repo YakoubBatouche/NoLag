@@ -53,6 +53,8 @@ foreach ($requiredHookText in @(
     'keep-WinDivert64.sys',
     'NSIS_HOOK_PREUNINSTALL',
     'Remove-NoLagService.ps1',
+    'Delete /REBOOTOK "$INSTDIR\drivers\WinDivert64.sys"',
+    'RMDir /REBOOTOK "$INSTDIR\drivers"',
     'NoLag could not safely prepare'
 )) {
     if (-not $hookText.Contains($requiredHookText)) {

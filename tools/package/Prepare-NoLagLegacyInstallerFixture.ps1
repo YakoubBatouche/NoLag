@@ -39,38 +39,31 @@ $desktopPackage | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $desktopPa
 # NSIS silent mode needs a deterministic default response for any existing
 # MessageBox reached after a helper error. This changes only the UI response;
 # the existing stop/Abort branches remain failures.
-$hookText = Get-Content -LiteralPath $hooksPath -Raw
-$preinstallMacroMatch = [regex]::Match($hookText, '(?s)!macro NSIS_HOOK_PREINSTALL.*?!macroend')
-if (-not $preinstallMacroMatch.Success) {
-    throw 'Could not locate the historical NSIS_HOOK_PREINSTALL macro.'
-}
-
-# The preflight helper is extracted into $PLUGINSDIR. Restore $OUTDIR after
-# successful preflight so Tauri extracts nolag-desktop.exe under $INSTDIR.
-$preinstallMacro = $preinstallMacroMatch.Value
-$successPathPattern = '(?m)^[ \t]*nolag_upgrade_ready:[ \t]*\r?\n[ \t]+SetOutPath "\$INSTDIR"[ \t]*$'
-if ($preinstallMacro -notmatch $successPathPattern) {
-    $labelPattern = '(?m)^([ \t]*nolag_upgrade_ready:[ \t]*)$'
-    $patchedPreinstall = [regex]::Replace(
-        $preinstallMacro,
-        $labelPattern,
-        [System.Text.RegularExpressions.MatchEvaluator]{
-            param($match)
-            return $match.Groups[1].Value + [Environment]::NewLine + '  SetOutPath "$INSTDIR"'
-        },
-        1
-    )
-    if ($patchedPreinstall -eq $preinstallMacro) {
-        throw 'Could not insert SetOutPath "$INSTDIR" after the historical PREINSTALL success label.'
-    }
-    $hookText = $hookText.Substring(0, $preinstallMacroMatch.Index) +
-        $patchedPreinstall +
-        $hookText.Substring($preinstallMacroMatch.Index + $preinstallMacroMatch.Length)
-    Set-Content -LiteralPath $hooksPath -Value $hookText -Encoding UTF8
-}
-
-# Apply the silent default to every stop dialog while preserving Abort behavior.
 $hookLines = @(Get-Content -LiteralPath $hooksPath)
+
+# Restore the default install directory immediately after successful PREINSTALL.
+$readyIndexes = @()
+for ($i = 0; $i -lt $hookLines.Count; $i++) {
+    if ($hookLines[$i].Trim() -ceq 'nolag_upgrade_ready:') {
+        $readyIndexes += $i
+    }
+}
+if ($readyIndexes.Count -ne 1) {
+    throw "Expected exactly one historical PREINSTALL success label; found $($readyIndexes.Count)."
+}
+$readyIndex = [int]$readyIndexes[0]
+if (($readyIndex + 1) -ge $hookLines.Count -or $hookLines[$readyIndex + 1].Trim() -cne 'SetOutPath "$INSTDIR"') {
+    $updatedHookLines = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt $hookLines.Count; $i++) {
+        $updatedHookLines.Add([string]$hookLines[$i])
+        if ($i -eq $readyIndex) {
+            $updatedHookLines.Add('  SetOutPath "$INSTDIR"')
+        }
+    }
+    $hookLines = @($updatedHookLines.ToArray())
+}
+
+# Add silent default responses while retaining every existing Abort branch.
 $dialogCount = 0
 for ($i = 0; $i -lt $hookLines.Count; $i++) {
     if ($hookLines[$i] -match '^[ \t]*MessageBox[ \t]+MB_ICONSTOP\b' -and $hookLines[$i] -notmatch '/SD[ \t]+IDOK\b') {
@@ -86,11 +79,19 @@ if (@($hookLines | Where-Object { $_ -match '^[ \t]*MessageBox[ \t]+MB_ICONSTOP\
 }
 Set-Content -LiteralPath $hooksPath -Value $hookLines -Encoding UTF8
 
-$verifiedHookText = Get-Content -LiteralPath $hooksPath -Raw
-$verifiedPreinstall = [regex]::Match($verifiedHookText, '(?s)!macro NSIS_HOOK_PREINSTALL(.*?)!macroend').Value
-if ($verifiedPreinstall -notmatch $successPathPattern) {
+$verifiedHookLines = @(Get-Content -LiteralPath $hooksPath)
+$verifiedReadyIndexes = @()
+for ($i = 0; $i -lt $verifiedHookLines.Count; $i++) {
+    if ($verifiedHookLines[$i].Trim() -ceq 'nolag_upgrade_ready:') {
+        $verifiedReadyIndexes += $i
+    }
+}
+if ($verifiedReadyIndexes.Count -ne 1 -or
+    ($verifiedReadyIndexes[0] + 1) -ge $verifiedHookLines.Count -or
+    $verifiedHookLines[$verifiedReadyIndexes[0] + 1].Trim() -cne 'SetOutPath "$INSTDIR"') {
     throw 'Historical PREINSTALL success path does not restore SetOutPath "$INSTDIR".'
 }
+$verifiedHookText = $verifiedHookLines -join [Environment]::NewLine
 if ($verifiedHookText -notmatch '(?m)^[ \t]*IfFileExists[ \t]+"\$INSTDIR\\nolag-desktop\.exe"') {
     throw 'Historical POSTINSTALL missing-executable safety check was lost.'
 }

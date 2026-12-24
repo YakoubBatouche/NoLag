@@ -15,7 +15,7 @@ VALIDATE = SCRIPT.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
 class RelayPreflight(unittest.TestCase):
     def run_check(self, admin="127.0.0.1:8090", coordinator="127.0.0.1:8091",
                   domain="192.0.2.10.nip.io", session_only=True, image_tag=None,
-                  pairing_expiry=None):
+                  pairing_expiry=None, region_id="frankfurt"):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             policy, env = root / "policy.json", root / "relay.env"
@@ -38,6 +38,7 @@ class RelayPreflight(unittest.TestCase):
                 "NOLAG_COORDINATOR_PUBLIC_KEY": secrets.token_hex(32),
                 "NOLAG_COORDINATOR_BIND": coordinator,
                 "NOLAG_COORDINATOR_RELAY_ADDRESS": "1.1.1.1:4434",
+                "NOLAG_COORDINATOR_REGION_ID": region_id,
                 "NOLAG_COORDINATOR_PAIRING_CODE": secrets.token_hex(32),
                 "NOLAG_COORDINATOR_PAIRING_EXPIRES_UNIX": str(
                     pairing_expiry if pairing_expiry is not None
@@ -71,6 +72,12 @@ class RelayPreflight(unittest.TestCase):
 
     def test_rejects_floating_relay_image_tags(self):
         self.assertNotEqual(self.run_check(image_tag="main").returncode, 0)
+
+    def test_coordinator_region_must_be_a_lowercase_slug(self):
+        self.assertEqual(self.run_check(region_id="oci-eu-frankfurt-1").returncode, 0)
+        for invalid in ("", "Frankfurt", "-frankfurt", "frankfurt-", "frankfurt--1", "frankfurt eu"):
+            with self.subTest(region_id=invalid):
+                self.assertNotEqual(self.run_check(region_id=invalid).returncode, 0)
 
     def test_expired_pairing_code_does_not_block_relay_deploy(self):
         self.assertEqual(self.run_check(pairing_expiry=1).returncode, 0)

@@ -910,12 +910,18 @@ async fn handle_runtime_request(line: &[u8], runtime: &ServiceRuntime, owner: &A
 }
 
 fn startup_log(event: &str) {
-    // The service runs as LocalSystem. Keep startup diagnostics beside the
-    // installed binary, where inherited Program Files ACLs prevent ordinary
-    // users from modifying the log. Never write provisioning material or keys.
-    let Some(path) = std::env::current_exe().ok().map(|exe| exe.with_file_name("NoLag-service-startup.log")) else {
+    // Program Files stays immutable after installation. LocalSystem writes
+    // diagnostics to ProgramData instead of creating untracked files beside
+    // the service executable, so Windows Installer can remove the install
+    // directory completely during uninstall.
+    let Some(program_data) = std::env::var_os("PROGRAMDATA").map(std::path::PathBuf::from) else {
         return;
     };
+    let directory = program_data.join("NoLag").join("logs");
+    if std::fs::create_dir_all(&directory).is_err() {
+        return;
+    }
+    let path = directory.join("service-startup.log");
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)
             .map(|value| value.as_secs()).unwrap_or_default();

@@ -557,6 +557,46 @@ finally {
     }
 }
 
+function Clear-NoLagInstallerHookLogs {
+    foreach ($name in @(
+        'NoLagInstallerDiagnostics.log',
+        'NoLagServiceRegistration.log',
+        'NoLagServiceRemoval.log',
+        'NoLagLegacyFixtureUpgradePreparation.log',
+        'NoLagLegacyFixtureRegistration.log'
+    )) {
+        Remove-Item -LiteralPath (Join-Path $env:TEMP $name) -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Save-NoLagInstallerHookLogs {
+    param(
+        [Parameter(Mandatory = $true)][string]$Phase,
+        [Parameter(Mandatory = $true)][string]$ExitCode
+    )
+
+    $phaseName = $Phase -replace '[^A-Za-z0-9_-]', '-'
+    $files = @(Get-ChildItem -LiteralPath $env:TEMP -File -Filter 'NoLag*.log' -Force -ErrorAction SilentlyContinue)
+    if ($files.Count -eq 0) {
+        $note = Join-Path $LogDirectory "$phaseName-hook-logs-not-found.txt"
+        "NoLag NSIS/helper logs were not present after process completion. Installer exit code: $ExitCode" |
+            Set-Content -LiteralPath $note -Encoding UTF8
+        Write-Warning "[$Phase] No NSIS/helper log files were found in $env:TEMP after exit code $ExitCode."
+        return
+    }
+
+    foreach ($file in $files) {
+        $destination = Join-Path $LogDirectory "$phaseName-hook-$($file.Name)"
+        try {
+            Copy-Item -LiteralPath $file.FullName -Destination $destination -Force -ErrorAction Stop
+            $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "[$Phase] Captured hook/helper log '$($file.Name)' (SHA256 $hash): $destination"
+        } catch {
+            Write-Warning "[$Phase] Could not copy hook/helper log '$($file.FullName)': $($_.Exception.Message)"
+        }
+    }
+}
+
 function Invoke-NoLagInstallerProcess {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -564,6 +604,7 @@ function Invoke-NoLagInstallerProcess {
         [ValidateRange(10, 600)][int]$TimeoutSeconds = 90
     )
 
+    Clear-NoLagInstallerHookLogs
     Write-Host "[$Phase] Starting process (timeout: $TimeoutSeconds seconds): $Path"
     $process = Start-Process -FilePath $Path -ArgumentList '/S' -PassThru
     try {
@@ -573,6 +614,7 @@ function Invoke-NoLagInstallerProcess {
             # still alive. The snapshot must precede taskkill; otherwise its
             # dialog and any SCM state transition disappear from the evidence.
             Save-NoLagInstallerTimeoutDiagnostics -Phase $Phase -ProcessId $processId -InstallerPath $Path
+            Save-NoLagInstallerHookLogs -Phase $Phase -ExitCode 'TIMEOUT'
 
             Write-Warning "[$Phase] Process PID $processId did not exit within $TimeoutSeconds seconds; pre-kill diagnostics are saved. Terminating its process tree now."
             $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
@@ -584,7 +626,12 @@ function Invoke-NoLagInstallerProcess {
             throw "[$Phase] Timed out after $TimeoutSeconds seconds. The process/window/SCM snapshot was captured before termination."
         }
         $process.Refresh()
-        return [int]$process.ExitCode
+        $exitCode = [int]$process.ExitCode
+        # Preserve NSIS/helper diagnostics before the caller throws for a
+        # nonzero installer result, not only when the process times out.
+        Save-NoLagInstallerHookLogs -Phase $Phase -ExitCode ([string]$exitCode)
+        Write-Host "[$Phase] Installer process exited with code $exitCode; hook logs captured."
+        return $exitCode
     }
     finally {
         $process.Dispose()
@@ -601,6 +648,119 @@ function Invoke-NoLagInstaller {
         throw "[$Phase] NSIS installer returned exit code $exitCode."
     }
     Write-Host "[$Phase] Installer exited successfully."
+}
+
+function Invoke-NoLagServiceIpcRequest {
+    param(
+        [Parameter(Mandatory = $true)][string]$RequestId,
+        [Parameter(Mandatory = $true)][ValidateSet('ping', 'get_status', 'disconnect')][string]$CommandType
+    )
+
+    $pipe = $null
+    $writer = $null
+    $reader = $null
+    try {
+        $pipe = [System.IO.Pipes.NamedPipeClientStream]::new('.', 'NoLag.Control.v1', [System.IO.Pipes.PipeDirection]::InOut)
+        $pipe.Connect(8000)
+        $pipe.ReadTimeout = 8000
+        $encoding = [System.Text.UTF8Encoding]::new($false)
+        $writer = [System.IO.StreamWriter]::new($pipe, $encoding, 1024, $true)
+        $reader = [System.IO.StreamReader]::new($pipe, $encoding, $false, 1024, $true)
+        $writer.AutoFlush = $true
+        $request = [ordered]@{
+            protocolVersion = 1
+            requestId = $RequestId
+            command = @{ type = $CommandType }
+        }
+        $writer.WriteLine(($request | ConvertTo-Json -Depth 5 -Compress))
+        $responseLine = $reader.ReadLine()
+        if ([string]::IsNullOrWhiteSpace($responseLine)) {
+            throw "NoLag service returned an empty IPC response for '$CommandType'."
+        }
+        $response = $responseLine | ConvertFrom-Json -ErrorAction Stop
+        if ([int]$response.protocolVersion -ne 1 -or [string]$response.requestId -ne $RequestId) {
+            throw "NoLag service IPC response did not match request '$RequestId'."
+        }
+        return $response
+    }
+    finally {
+        if ($null -ne $reader) { $reader.Dispose() }
+        if ($null -ne $writer) { $writer.Dispose() }
+        if ($null -ne $pipe) { $pipe.Dispose() }
+    }
+}
+
+function Test-NoLagInstalledDesktopLaunch {
+    param([Parameter(Mandatory = $true)][string]$Phase)
+
+    $startupLog = Join-Path $env:LOCALAPPDATA 'NoLag\logs\startup.log'
+    Remove-Item -LiteralPath $startupLog -Force -ErrorAction SilentlyContinue
+    $desktop = Start-Process -FilePath $DesktopExe -PassThru
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(12)
+        $started = $false
+        do {
+            $desktop.Refresh()
+            if ($desktop.HasExited) {
+                throw "[$Phase] Installed NoLag desktop exited during startup (exit code $($desktop.ExitCode))."
+            }
+            if (Test-Path -LiteralPath $startupLog -PathType Leaf) {
+                $startupText = Get-Content -LiteralPath $startupLog -Raw -ErrorAction SilentlyContinue
+                if ($startupText -match 'NoLag desktop process started\.') {
+                    $started = $true
+                    break
+                }
+            }
+            Start-Sleep -Milliseconds 250
+        } while ([DateTime]::UtcNow -lt $deadline)
+
+        if (-not $started) {
+            throw "[$Phase] Installed desktop process stayed alive but did not write its startup marker: $startupLog"
+        }
+        Write-Host "[$Phase] PASS: installed desktop launched and wrote its startup marker."
+    }
+    finally {
+        $desktop.Refresh()
+        if (-not $desktop.HasExited) {
+            $closed = $false
+            try { $closed = $desktop.CloseMainWindow() } catch { }
+            if ($closed) { [void]$desktop.WaitForExit(8000) } else { [void]$desktop.WaitForExit(2000) }
+            $desktop.Refresh()
+            if (-not $desktop.HasExited) {
+                & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $desktop.Id /T /F
+                [void]$desktop.WaitForExit(10000)
+            }
+        }
+        $desktop.Dispose()
+        if (Test-Path -LiteralPath $startupLog -PathType Leaf) {
+            Copy-Item -LiteralPath $startupLog -Destination (Join-Path $LogDirectory "$($Phase -replace '[^A-Za-z0-9_-]', '-')-desktop-startup.log") -Force
+        }
+    }
+}
+
+function Test-NoLagDisconnectRecovery {
+    param([Parameter(Mandatory = $true)][string]$Phase)
+
+    $before = Invoke-NoLagServiceIpcRequest -RequestId 'nolag-before-disconnect' -CommandType 'get_status'
+    if (-not $before.ok) {
+        throw "[$Phase] Service status request failed before Disconnect: $($before.error.message)"
+    }
+    Write-Host "[$Phase] Pre-disconnect service state: $($before.status.serviceState); redirected=$($before.status.trafficRedirected)."
+
+    $disconnect = Invoke-NoLagServiceIpcRequest -RequestId 'nolag-disconnect-smoke' -CommandType 'disconnect'
+    if (-not $disconnect.ok) {
+        throw "[$Phase] Service Disconnect request failed: $($disconnect.error.message)"
+    }
+    if ($disconnect.status.trafficRedirected) {
+        throw "[$Phase] Service still reports redirected traffic after Disconnect."
+    }
+
+    $after = Invoke-NoLagServiceIpcRequest -RequestId 'nolag-after-disconnect' -CommandType 'get_status'
+    if (-not $after.ok -or $after.status.trafficRedirected) {
+        throw "[$Phase] Service did not recover to its normal, non-redirecting state after Disconnect."
+    }
+    $service = Wait-NoLagServiceRunning -Phase "$Phase-after-disconnect"
+    Write-Host "[$Phase] PASS: Disconnect is idempotent, the IPC pipe responds again, service remains Running ($($service.StartMode)), and no traffic is redirected."
 }
 
 function Test-NoLagInstalled {
@@ -753,6 +913,8 @@ try {
         if ([string]::IsNullOrWhiteSpace($PreviousInstallerPath)) {
             Invoke-NoLagInstaller -Path $InstallerPath -Phase 'current-0.1.1-clean-install'
             Test-NoLagInstalled -Phase 'current-0.1.1-clean-install'
+            Test-NoLagInstalledDesktopLaunch -Phase 'current-0.1.1-clean-install'
+            Test-NoLagDisconnectRecovery -Phase 'current-0.1.1-clean-install'
             Invoke-NoLagUninstall -Phase 'current-0.1.1-clean-uninstall'
             Write-Host 'PASS: current 0.1.1 clean install and uninstall completed independently.'
         } else {
@@ -766,6 +928,8 @@ try {
 
             Invoke-NoLagInstaller -Path $InstallerPath -Phase 'same-version-reinstall'
             Test-NoLagInstalled -Phase 'same-version-reinstall'
+            Test-NoLagInstalledDesktopLaunch -Phase 'same-version-reinstall'
+            Test-NoLagDisconnectRecovery -Phase 'same-version-reinstall'
 
             Invoke-NoLagUninstall -Phase 'upgrade-lane-final-uninstall'
             Write-Host 'PASS: rebuilt 0.1.0 fixture install, upgrade to 0.1.1, same-version reinstall, and final uninstall.'

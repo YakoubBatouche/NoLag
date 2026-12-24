@@ -48,6 +48,7 @@ $hookText = Get-Content -LiteralPath $hookScript -Raw
 foreach ($requiredHookText in @(
     'NSIS_HOOK_PREINSTALL',
     'Prepare-NoLagUpgrade.ps1',
+    'SetOutPath "$INSTDIR"',
     'keep-WinDivert.dll',
     'keep-WinDivert64.sys',
     'NSIS_HOOK_PREUNINSTALL',
@@ -57,6 +58,10 @@ foreach ($requiredHookText in @(
     if (-not $hookText.Contains($requiredHookText)) {
         throw "The NSIS install/uninstall hook is missing required safety behavior: $requiredHookText"
     }
+}
+$preinstallMacro = [regex]::Match($hookText, '(?s)!macro NSIS_HOOK_PREINSTALL(.*?)!macroend').Value
+if ($preinstallMacro -notmatch 'nolag_upgrade_ready:[\s\S]*?SetOutPath "\$INSTDIR"') {
+    throw 'The successful NSIS PREINSTALL path must restore SetOutPath "$INSTDIR" before Tauri extracts the desktop binary.'
 }
 Write-Host 'Installer upgrade and uninstall recovery safeguards passed static validation.'
 

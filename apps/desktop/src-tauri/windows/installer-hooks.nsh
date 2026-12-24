@@ -56,6 +56,9 @@ Var NoLagDiagnosticHandle
     Abort
   nolag_upgrade_ready:
   !insertmacro NOLAG_DIAG "PREINSTALL: safety checks passed"
+  ; PREINSTALL extracted its helper into $PLUGINSDIR. Restore Tauri's
+  ; install output directory before Tauri extracts the desktop executable.
+  SetOutPath "$INSTDIR"
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL

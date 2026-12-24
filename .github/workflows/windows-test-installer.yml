@@ -130,29 +130,39 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Checkout historical 0.1.0 source
-        uses: actions/checkout@v4
+      - name: Install Node and pinned pnpm 9.15.0
+        uses: pnpm/action-setup@v4
         with:
-          ref: 8311a2e40abfe4aa3f421b3344ee5779b20d6126
-          path: legacy-src
-      - uses: pnpm/action-setup@v4
+          version: 9.15.0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            legacy-src -> legacy-src/target
-            legacy-src/apps/desktop/src-tauri -> legacy-src/apps/desktop/src-tauri/target
+      - name: Clone historical source into an isolated directory outside the workspace
+        shell: pwsh
+        run: |
+          $legacyRoot = Join-Path $env:RUNNER_TEMP 'NoLag-legacy-fixture-8311a2e'
+          if (Test-Path -LiteralPath $legacyRoot) { Remove-Item -LiteralPath $legacyRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path $legacyRoot -Force | Out-Null
+          & git init $legacyRoot
+          if ($LASTEXITCODE -ne 0) { throw 'Could not initialize isolated historical source checkout.' }
+          & git -C $legacyRoot remote add origin 'https://github.com/YakoubBatouche/NoLag.git'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not configure historical source remote.' }
+          & git -C $legacyRoot fetch --depth=1 origin '8311a2e40abfe4aa3f421b3344ee5779b20d6126'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch pinned historical 0.1.0 source commit.' }
+          & git -C $legacyRoot checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check out pinned historical 0.1.0 source commit.' }
+          $actual = (& git -C $legacyRoot rev-parse HEAD).Trim()
+          if ($actual -ne '8311a2e40abfe4aa3f421b3344ee5779b20d6126') { throw "Historical checkout SHA mismatch: $actual" }
+          "LEGACY_SOURCE_ROOT=$legacyRoot" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
       - name: Download verified WinDivert staging
         uses: actions/download-artifact@v4
         with:
           name: nolag-nsis-windivert-staging
           path: ${{ runner.temp }}/windivert-staging
-      - name: Patch only historical silent installer behavior
+      - name: Patch historical silent behavior and pin its build tool
         shell: pwsh
         run: |
           $paths = @('./tools/package/Prepare-NoLagLegacyInstallerFixture.ps1', './tools/package/Test-NoLagNSISInstallLifecycle.ps1')
@@ -162,17 +172,27 @@ jobs:
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path, [ref]$tokens, [ref]$errors) | Out-Null
             if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; throw "Syntax failed: $path" }
           }
-          ./tools/package/Prepare-NoLagLegacyInstallerFixture.ps1 -LegacySourceRoot (Join-Path $env:GITHUB_WORKSPACE 'legacy-src')
-          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'tools\package\Build-NoLagWindows.ps1') -Destination (Join-Path $env:GITHUB_WORKSPACE 'legacy-src\tools\package\Build-NoLagWindows.ps1') -Force
-      - name: Install historical desktop dependencies
+          ./tools/package/Prepare-NoLagLegacyInstallerFixture.ps1 -LegacySourceRoot $env:LEGACY_SOURCE_ROOT
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'tools\package\Build-NoLagWindows.ps1') -Destination (Join-Path $env:LEGACY_SOURCE_ROOT 'tools\package\Build-NoLagWindows.ps1') -Force
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'tools\package\fixtures\legacy-pnpm-lock.yaml') -Destination (Join-Path $env:LEGACY_SOURCE_ROOT 'pnpm-lock.yaml') -Force
+      - name: Install historical desktop dependencies from the committed fixture lock
         shell: pwsh
-        working-directory: legacy-src
-        run: pnpm install --frozen-lockfile
+        run: |
+          $pnpmVersion = (& pnpm --version).Trim()
+          if ($pnpmVersion -ne '9.15.0') { throw "Fixture lock requires pnpm 9.15.0, found $pnpmVersion." }
+          Push-Location $env:LEGACY_SOURCE_ROOT
+          try {
+            & pnpm install --frozen-lockfile
+            if ($LASTEXITCODE -ne 0) { throw 'Frozen historical fixture dependency installation failed.' }
+          }
+          finally { Pop-Location }
       - name: Build rebuilt 0.1.0 fixture
         shell: pwsh
         run: |
           $output = Join-Path $env:RUNNER_TEMP 'nolag-legacy-fixture'
-          ./legacy-src/tools/package/Build-NoLagWindows.ps1 -WinDivertStagingDirectory (Join-Path $env:RUNNER_TEMP 'windivert-staging') -OutputDirectory $output -SkipDependencyInstall
+          $builder = Join-Path $env:LEGACY_SOURCE_ROOT 'tools\package\Build-NoLagWindows.ps1'
+          & $builder -WinDivertStagingDirectory (Join-Path $env:RUNNER_TEMP 'windivert-staging') -OutputDirectory $output -SkipDependencyInstall
+          if ($LASTEXITCODE -ne 0) { throw 'Historical NoLag fixture build script failed.' }
           $items = @(Get-ChildItem -LiteralPath $output -Filter '*.exe' -File)
           if ($items.Count -ne 1) { throw "Expected one rebuilt historical installer; found $($items.Count)." }
           $fixture = Join-Path $output 'NoLag_0.1.0_x64-legacy-fixture-setup.exe'
@@ -182,12 +202,13 @@ jobs:
           @(
             'REBUILT LEGACY TEST FIXTURE — NOT THE ORIGINAL SHIPPED 0.1.0 INSTALLER.'
             'Historical source commit: 8311a2e40abfe4aa3f421b3344ee5779b20d6126'
-            'Patches: /SD IDOK for legacy MB_ICONSTOP; separate PREINSTALL and service-registration transcripts; explicit exit 1/exit 0 helper codes.'
+            'Patches: /SD IDOK for legacy MB_ICONSTOP; PREINSTALL SetOutPath "$INSTDIR"; separate PREINSTALL and service-registration transcripts; explicit exit 1/exit 0 helper codes.'
+            'Build-only toolchain: @tauri-apps/cli 2.13.1 from committed pnpm 9.15.0 fixture lock.'
             "Fixture SHA256: $hash"
             "Authenticode: $($signature.Status)"
             'Application and routing source are historical 0.1.0; package is rebuilt for testing.'
           ) | Set-Content -LiteralPath (Join-Path $output 'LEGACY-FIXTURE-INFO.txt') -Encoding utf8
-          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'legacy-src\LEGACY-FIXTURE-NOTES.txt') -Destination $output -Force
+          Copy-Item -LiteralPath (Join-Path $env:LEGACY_SOURCE_ROOT 'LEGACY-FIXTURE-NOTES.txt') -Destination $output -Force
           "$hash  $([IO.Path]::GetFileName($fixture))" | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii
       - name: Upload rebuilt legacy fixture
         uses: actions/upload-artifact@v4

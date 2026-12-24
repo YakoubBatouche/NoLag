@@ -7,6 +7,7 @@ on:
     # Relay publication is expensive; UI/installer-only commits must not rebuild it.
     paths:
       - ".github/workflows/relay-publish.yml"
+      - ".github/workflows/relay-ci.yml"
       - "deploy/relay/**"
       - "crates/**"
       - "Cargo.toml"

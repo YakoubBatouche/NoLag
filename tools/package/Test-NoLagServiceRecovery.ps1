@@ -38,7 +38,7 @@ foreach ($required in @("start=' 'disabled'", '1072', 'marked for deletion')) {
 }
 
 $configPath = Join-Path $tauriRoot 'tauri.conf.json'
-$templatePath = Join-Path $tauriRoot 'windows\\installer-template.nsi'
+$templatePath = Join-Path $tauriRoot 'windows\installer-template.nsi'
 $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -ErrorAction Stop
 if ($config.bundle.windows.nsis.template -ne './windows/installer-template.nsi') {
     throw 'Tauri NSIS must use the NoLag stale-registration repair template.'
@@ -48,40 +48,14 @@ if (-not (Test-Path -LiteralPath $templatePath -PathType Leaf)) {
 }
 $templateText = Get-Content -LiteralPath $templatePath -Raw
 foreach ($variable in @('ExistingUninstallKeyValue', 'ExistingUninstallString')) {
-    if (-not [regex]::IsMatch($templateText, '(?m)^\\s*Var\\s+' + [regex]::Escape($variable) + '\\s*if ($templateText.IndexOf('Call RestorePreviousInstallLocation') -gt $templateText.IndexOf('Removing stale NoLag uninstall registration') -or
-    -not $templateText.Contains('DeleteRegKey SHCTX "${UNINSTKEY}"')) {
-    throw 'The custom NSIS template does not clean stale NoLag registration before the maintenance page.'
-}
-
-$hookText = Get-Content -LiteralPath $hookScript -Raw
-foreach ($required in @('NSIS_HOOK_PREINSTALL', 'Prepare-NoLagUpgrade.ps1', 'NSIS_HOOK_PREUNINSTALL', 'Remove-NoLagService.ps1')) {
-    if (-not $hookText.Contains($required)) {
-        throw "NSIS hook is missing recovery entry point: $required"
+    $declaration = '(?m)^\s*Var\s+' + [regex]::Escape($variable) + '\s*$'
+    if (-not [regex]::IsMatch($templateText, $declaration)) {
+        throw ('The custom NSIS template uses $' + $variable + ' without declaring it with Var.')
     }
 }
-
-$testRoot = Join-Path $env:RUNNER_TEMP ('nolag-recovery-test-' + [guid]::NewGuid().ToString('N'))
-$markers = Join-Path $env:RUNNER_TEMP ('nolag-recovery-markers-' + [guid]::NewGuid().ToString('N'))
-try {
-    New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
-    New-Item -ItemType Directory -Path $markers -Force | Out-Null
-    & $upgradeScript -InstallRoot $testRoot -MarkerDirectory $markers
-    if (@(Get-ChildItem -LiteralPath $markers -File).Count -ne 0) {
-        throw 'A clean install unexpectedly preserved a locked WinDivert file.'
-    }
-    Write-Host 'NoLag upgrade preflight empty-install smoke test passed.'
-}
-finally {
-    Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $markers -Recurse -Force -ErrorAction SilentlyContinue
-}
-
-Write-Host 'NoLag upgrade and uninstall recovery checks passed.'
-)) {
-        throw "The custom NSIS template uses `${variable} without declaring it with Var."
-    }
-}
-if ($templateText.IndexOf('Call RestorePreviousInstallLocation') -gt $templateText.IndexOf('Removing stale NoLag uninstall registration') -or
+$restoreIndex = $templateText.IndexOf('Call RestorePreviousInstallLocation')
+$repairIndex = $templateText.IndexOf('Removing stale NoLag uninstall registration')
+if ($restoreIndex -lt 0 -or $repairIndex -lt 0 -or $restoreIndex -gt $repairIndex -or
     -not $templateText.Contains('DeleteRegKey SHCTX "${UNINSTKEY}"')) {
     throw 'The custom NSIS template does not clean stale NoLag registration before the maintenance page.'
 }

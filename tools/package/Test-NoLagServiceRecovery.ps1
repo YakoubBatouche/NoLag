@@ -85,7 +85,7 @@ foreach ($helper in @(@{ Name = 'upgrade'; Text = $upgradeText }, @{ Name = 'reg
         throw "The NoLag $($helper.Name) helper must resolve required PowerShell utility commands."
     }
 }
-foreach ($required in @("start=' 'disabled'", '1072', 'marked for deletion')) {
+foreach ($required in @("start=' 'disabled'", '1072', 'marked for deletion', '[Microsoft.Win32.RegistryView]::Registry64', "DeleteSubKeyTree('SOFTWARE\NoLag', $false)")) {
     if (-not $removeText.Contains($required)) {
         throw "Uninstall recovery safeguard missing: $required"
     }

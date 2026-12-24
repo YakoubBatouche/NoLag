@@ -107,20 +107,11 @@ $createdService = $false
     )
     if ($null -eq $key) { throw 'Could not reopen HKLM\SOFTWARE\NoLag with FullControl rights for ACL configuration.' }
 
-    $security = New-Object System.Security.AccessControl.RegistrySecurity
-    $security.SetAccessRuleProtection($true, $false)
-    $systemSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
-    $adminsSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
-    $security.SetOwner($adminsSid)
-    $fullControl = [System.Security.AccessControl.RegistryRights]::FullControl
-    $allow = [System.Security.AccessControl.AccessControlType]::Allow
-    foreach ($sid in @($systemSid, $adminsSid)) {
-        $rule = [System.Security.AccessControl.RegistryAccessRule]::new($sid, $fullControl, $allow)
-        [void]$security.AddAccessRule($rule)
-    }
-    Write-RegistrationLog 'Applying protected service-configuration registry permissions.'
-    $key.SetAccessControl($security)
-    Write-RegistrationLog 'Protected service-configuration registry permissions applied.'
+    # Keep the standard inherited HKLM\SOFTWARE ACL instead of installing a
+    # custom protected DACL. Windows already grants Administrators and SYSTEM
+    # full control here; preserving inheritance lets normal elevated uninstallers
+    # delete the key without depending on custom owner/DELETE permissions.
+    Write-RegistrationLog 'Using the inherited Windows HKLM\SOFTWARE registry permissions.';
     $key.SetValue('InstallerUserSid', $sidValue, [Microsoft.Win32.RegistryValueKind]::String)
     $key.Flush()
     $key.Dispose()

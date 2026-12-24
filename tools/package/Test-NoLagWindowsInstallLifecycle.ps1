@@ -20,6 +20,7 @@ $upgradeHelper = Join-Path (Split-Path -Parent $PSScriptRoot) '..\apps\desktop\s
 $upgradeHelper = (Resolve-Path -LiteralPath $upgradeHelper).Path
 $installerDiagnosticLog = Join-Path $env:TEMP 'NoLagInstallerDiagnostics.log'
 $serviceRegistrationLog = Join-Path $env:TEMP 'NoLagServiceRegistration.log'
+$serviceRemovalLog = Join-Path $env:TEMP 'NoLagServiceRemoval.log'
 $registryView = [Microsoft.Win32.RegistryView]::Registry64
 $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $registryView)
 $uninstallSubkey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\NoLag'
@@ -103,6 +104,13 @@ function Invoke-BoundedInstallerProcess {
                 Write-Host '---- End NoLag service registration log ----'
             } else {
                 Write-Warning 'NoLag service registration log was not created.'
+            }
+            if (Test-Path -LiteralPath $serviceRemovalLog -PathType Leaf) {
+                Write-Host "---- NoLag service removal log: $serviceRemovalLog ----"
+                Get-Content -LiteralPath $serviceRemovalLog -Tail 150 | ForEach-Object { Write-Host $_ }
+                Write-Host '---- End NoLag service removal log ----'
+            } else {
+                Write-Warning 'NoLag service removal log was not created.'
             }
             if (Test-Path -LiteralPath $installerDiagnosticLog -PathType Leaf) {
                 Write-Host "---- NSIS installer diagnostic log: $installerDiagnosticLog ----"

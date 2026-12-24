@@ -66,6 +66,9 @@ except (KeyError, ValueError):
     raise SystemExit("NOLAG_COORDINATOR_RELAY_ADDRESS must be public IPv4:4434")
 if relay_ip.version != 4 or not relay_ip.is_global or port != 4434:
     raise SystemExit("coordinator relay address must be public IPv4 UDP 4434")
+region_id = settings.get("NOLAG_COORDINATOR_REGION_ID", "")
+if len(region_id) > 64 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", region_id) or "--" in region_id:
+    raise SystemExit("NOLAG_COORDINATOR_REGION_ID must be a lowercase 1-64 character slug using letters, digits and single hyphens")
 domain = settings.get("NOLAG_COORDINATOR_DOMAIN", "")
 label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 if len(domain) > 253 or not re.fullmatch(label + r"(?:\." + label + r")+", domain):

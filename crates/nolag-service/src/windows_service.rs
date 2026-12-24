@@ -26,7 +26,7 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
 use winreg::RegKey;
-use nolag_crypto::provision::SignedSessionProvision;
+use nolag_crypto::provision::{SignedSessionProvision, MAX_SESSION_UDP_DESTINATIONS};
 use zeroize::{Zeroize, Zeroizing};
 use nolag_proto::RouteMode;
 use std::sync::Arc;
@@ -620,6 +620,22 @@ fn is_public_unicast_destination(ip: IpAddr) -> bool {
     }
 }
 
+fn exact_session_destination_list(
+    destinations: &std::collections::BTreeSet<SocketAddr>,
+) -> Result<Vec<SocketAddr>, String> {
+    if destinations.is_empty() {
+        return Err("No public League game-server UDP endpoint has been observed yet. Start the Practice Tool, enter the match and retry Connect.".to_owned());
+    }
+    if destinations.len() > MAX_SESSION_UDP_DESTINATIONS {
+        return Err(format!(
+            "{} active public League UDP endpoints were observed, but a signed session can authorize at most {}. No partial session was created; retry after unused flows close.",
+            destinations.len(),
+            MAX_SESSION_UDP_DESTINATIONS,
+        ));
+    }
+    Ok(destinations.iter().copied().collect())
+}
+
 async fn request_fresh_session(
     observer: &crate::windivert_observer::WinDivertFlowObserver,
     game_id: &str,
@@ -641,10 +657,7 @@ async fn request_fresh_session(
             })
             .collect::<std::collections::BTreeSet<_>>()
     };
-    if destinations.is_empty() {
-        return Err("No public League game-server UDP endpoint has been observed yet. Start the Practice Tool, enter the match and retry Connect.".to_owned());
-    }
-    let destination_list = destinations.iter().copied().take(16).collect::<Vec<_>>();
+    let destination_list = exact_session_destination_list(&destinations)?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
@@ -1338,6 +1351,36 @@ mod cancellation_tests {
             true
         }).await;
         assert_eq!(result, Some(true));
+    }
+}
+
+#[cfg(test)]
+mod session_destination_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_an_over_limit_set_instead_of_silently_truncating_it() {
+        let destinations = (0..=MAX_SESSION_UDP_DESTINATIONS)
+            .map(|index| SocketAddr::from(([8, 8, 8, 8], 1_000 + index as u16)))
+            .collect::<std::collections::BTreeSet<_>>();
+        let error = exact_session_destination_list(&destinations).unwrap_err();
+        assert!(error.contains("at most"));
+        assert!(error.contains("No partial session"));
+    }
+
+    #[test]
+    fn retains_every_destination_within_the_signed_limit() {
+        let destinations = (0..MAX_SESSION_UDP_DESTINATIONS)
+            .map(|index| SocketAddr::from(([8, 8, 8, 8], 1_000 + index as u16)))
+            .collect::<std::collections::BTreeSet<_>>();
+        let expected = destinations.iter().copied().collect::<Vec<_>>();
+        assert_eq!(exact_session_destination_list(&destinations).unwrap(), expected);
+    }
+
+    #[test]
+    fn rejects_an_empty_destination_set() {
+        let destinations = std::collections::BTreeSet::new();
+        assert!(exact_session_destination_list(&destinations).is_err());
     }
 }
 

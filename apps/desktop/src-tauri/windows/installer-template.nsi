@@ -541,11 +541,17 @@ Section Install
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
+  !ifmacrodef NOLAG_DIAG
+    !insertmacro NOLAG_DIAG "INSTALL: postinstall hook returned"
+  !endif
 
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
   ${EndIf}
+  !ifmacrodef NOLAG_DIAG
+    !insertmacro NOLAG_DIAG "INSTALL: install section reached SectionEnd"
+  !endif
 SectionEnd
 
 ; Arguments passed with the `/ARGS` flag,
@@ -553,6 +559,9 @@ SectionEnd
 Var LaunchArgs
 
 Function .onInstSuccess
+  !ifmacrodef NOLAG_DIAG
+    !insertmacro NOLAG_DIAG "CALLBACK: .onInstSuccess entered"
+  !endif
   ; Check for `/R` flag only in silent and passive installers because
   ; GUI installer has a toggle for the user to (re)start the app
   ${If} $PassiveMode = 1
@@ -564,6 +573,15 @@ Function .onInstSuccess
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$LaunchArgs"
     ${EndIf}
   ${EndIf}
+  !ifmacrodef NOLAG_DIAG
+    !insertmacro NOLAG_DIAG "CALLBACK: .onInstSuccess completed"
+  !endif
+FunctionEnd
+
+Function .onInstFailed
+  !ifmacrodef NOLAG_DIAG
+    !insertmacro NOLAG_DIAG "CALLBACK: .onInstFailed entered - NSIS install aborted"
+  !endif
 FunctionEnd
 
 Function un.onInit

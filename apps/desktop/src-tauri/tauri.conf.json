@@ -43,7 +43,7 @@
       "wix": {
         "upgradeCode": "A891CE1A-82C4-4E91-8E91-6E5F4B3102D1",
         "fragmentPaths": [
-          "./windows/fragments/nolag-service.wxs"
+          "./src-tauri/windows/fragments/nolag-service.wxs"
         ],
         "componentRefs": [
           "NoLagNetworkServiceComponent",

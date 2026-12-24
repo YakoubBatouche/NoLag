@@ -16,6 +16,9 @@ $uninstaller = Join-Path $installRoot 'uninstall.exe'
 $serviceExe = Join-Path $installRoot 'nolag-service.exe'
 $driver = Join-Path $installRoot 'drivers\WinDivert64.sys'
 $serviceName = 'NoLagNetworkService'
+$upgradeHelper = Join-Path (Split-Path -Parent $PSScriptRoot) '..\apps\desktop\src-tauri\windows\Prepare-NoLagUpgrade.ps1'
+$upgradeHelper = (Resolve-Path -LiteralPath $upgradeHelper).Path
+$installerDiagnosticLog = Join-Path $env:TEMP 'NoLagInstallerDiagnostics.log'
 $registryView = [Microsoft.Win32.RegistryView]::Registry64
 $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $registryView)
 $uninstallSubkey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\NoLag'
@@ -75,7 +78,14 @@ function Invoke-BoundedInstallerProcess {
         $process.Refresh()
         if ($process.ExitCode -ne 0) {
             Write-InstallerProcessSnapshot -ProcessId $process.Id
-            throw "[$Phase] Process exited with code $($process.ExitCode). See process diagnostics above."
+            if (Test-Path -LiteralPath $installerDiagnosticLog -PathType Leaf) {
+                Write-Host "---- NSIS installer diagnostic log: $installerDiagnosticLog ----"
+                Get-Content -LiteralPath $installerDiagnosticLog -Tail 100 | ForEach-Object { Write-Host $_ }
+                Write-Host '---- End NSIS installer diagnostic log ----'
+            } else {
+                Write-Warning 'NSIS installer diagnostic log was not created; the failure occurred before the custom pre-install hook.'
+            }
+            throw "[$Phase] Process exited with code $($process.ExitCode). See process and NSIS diagnostics above."
         }
         Write-Host "[$Phase] Process exited successfully (PID $($process.Id))."
     }
@@ -164,6 +174,30 @@ try {
     if ($null -ne (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) { throw 'Unexpected pre-existing NoLagNetworkService on clean runner.' }
     if (Test-RegistrySubKeyExists $uninstallSubkey) { throw 'Unexpected pre-existing NoLag uninstall registration on clean runner.' }
     if (Test-RegistrySubKeyExists 'SOFTWARE\NoLag') { throw 'Unexpected pre-existing protected NoLag registry key on clean runner.' }
+
+    # Verify the exact upgrade preflight independently before invoking NSIS.
+    $preflightMarkers = Join-Path $env:RUNNER_TEMP ('nolag-preflight-markers-' + [guid]::NewGuid().ToString('N'))
+    $preflightLog = Join-Path $env:RUNNER_TEMP 'nolag-upgrade-preflight.log'
+    New-Item -ItemType Directory -Path $preflightMarkers -Force | Out-Null
+    try {
+        Write-Host 'Running the NoLag upgrade preflight directly before the NSIS test.'
+        & $upgradeHelper -InstallRoot $installRoot -MarkerDirectory $preflightMarkers *>&1 |
+            Tee-Object -FilePath $preflightLog
+        if ($LASTEXITCODE -ne 0) {
+            throw "Direct NoLag upgrade preflight failed with exit code $LASTEXITCODE. See $preflightLog."
+        }
+        if (@(Get-ChildItem -LiteralPath $preflightMarkers -File).Count -ne 0) {
+            throw 'A clean runner unexpectedly requested preservation of an existing WinDivert driver.'
+        }
+        Write-Host 'Direct NoLag upgrade preflight passed.'
+    }
+    finally {
+        Remove-Item -LiteralPath $preflightMarkers -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    if (Test-Path -LiteralPath $installerDiagnosticLog) {
+        Remove-Item -LiteralPath $installerDiagnosticLog -Force
+    }
 
     # Reproduce the user's failure: a failed old uninstall left only the Tauri
     # uninstall key behind while the actual NoLag installation directory is gone.

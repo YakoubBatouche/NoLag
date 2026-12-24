@@ -72,6 +72,11 @@ if ($moduleExitCode -ne 0) {
 Write-Host 'Windows PowerShell 5.1 Authenticode module preflight passed.'
 
 $removeText = Get-Content -LiteralPath $removeScript -Raw
+foreach ($helper in @(@{ Name = 'upgrade'; Text = $upgradeText }, @{ Name = 'registration'; Text = $registerText }, @{ Name = 'uninstall'; Text = $removeText })) {
+    if (-not $helper.Text.Contains('Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop')) {
+        throw "The NoLag $($helper.Name) helper must explicitly load Microsoft.PowerShell.Utility."
+    }
+}
 foreach ($required in @("start=' 'disabled'", '1072', 'marked for deletion')) {
     if (-not $removeText.Contains($required)) {
         throw "Uninstall recovery safeguard missing: $required"

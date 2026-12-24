@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })]
     [string]$WinDivertStagingDirectory,
-    [string]$OutputDirectory = ''
+    [string]$OutputDirectory = '',
+    [switch]$SkipDependencyInstall
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this script on Windows x64 with the MSVC toolchain.' }
@@ -64,12 +65,22 @@ finally { Pop-Location }
 
 $pnpm = Get-Command pnpm -ErrorAction SilentlyContinue
 if ($null -eq $pnpm) { throw 'pnpm 9+ is required. Install/enable pnpm before running the package builder.' }
-Push-Location $repoRoot
-try {
-    & pnpm install --no-frozen-lockfile
-    if ($LASTEXITCODE -ne 0) { throw 'pnpm dependency installation failed.' }
+if ($SkipDependencyInstall) {
+    $rootPnpmStore = Join-Path $repoRoot 'node_modules\.pnpm'
+    $desktopModules = Join-Path $repoRoot 'apps\desktop\node_modules'
+    if (-not (Test-Path -LiteralPath $rootPnpmStore -PathType Container) -or
+        -not (Test-Path -LiteralPath $desktopModules -PathType Container)) {
+        throw 'SkipDependencyInstall was requested, but the pnpm workspace dependencies are not present.'
+    }
+    Write-Host 'Using the pnpm workspace dependencies installed by the calling workflow.'
+} else {
+    Push-Location $repoRoot
+    try {
+        & pnpm install --no-frozen-lockfile
+        if ($LASTEXITCODE -ne 0) { throw 'pnpm dependency installation failed.' }
+    }
+    finally { Pop-Location }
 }
-finally { Pop-Location }
 
 $serviceExe = Join-Path $repoRoot "target\$target\release\nolag-service.exe"
 if (-not (Test-Path -LiteralPath $serviceExe -PathType Leaf)) { throw "Windows service binary not found: $serviceExe" }

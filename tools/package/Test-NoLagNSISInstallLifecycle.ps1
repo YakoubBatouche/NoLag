@@ -368,12 +368,18 @@ function Invoke-LegacyRegistrationHelperProbe {
     # and installed scripts folder are absent. Prefer the exact helper extracted
     # from the old NSIS plugin directory before the parent process was killed.
     $prepareHelper = Join-Path $LogDirectory 'original-0.1.0-Prepare-NoLagUpgrade.ps1'
-    $prepareFallback = Join-Path $PSScriptRoot '..\apps\desktop\src-tauri\windows\Prepare-NoLagUpgrade.ps1'
-    if (-not (Test-Path -LiteralPath $prepareHelper -PathType Leaf) -and
-        (Test-Path -LiteralPath $prepareFallback -PathType Leaf)) {
-        $prepareHelper = (Resolve-Path -LiteralPath $prepareFallback).Path
-        'The exact NSIS plugin payload was unavailable; this probe uses the historical helper source in the checkout as a labelled fallback.' |
-            Set-Content -LiteralPath (Join-Path $LogDirectory 'original-0.1.0-prepare-helper-source-fallback.txt') -Encoding UTF8
+    $historicalPrepare = Join-Path $PSScriptRoot '..\..\legacy-src\apps\desktop\src-tauri\windows\Prepare-NoLagUpgrade.ps1'
+    $currentPrepareFallback = Join-Path $PSScriptRoot '..\apps\desktop\src-tauri\windows\Prepare-NoLagUpgrade.ps1'
+    if (-not (Test-Path -LiteralPath $prepareHelper -PathType Leaf)) {
+        if (Test-Path -LiteralPath $historicalPrepare -PathType Leaf) {
+            $prepareHelper = (Resolve-Path -LiteralPath $historicalPrepare).Path
+            'The exact NSIS temp payload was unavailable; the helper probe uses the exact historical 0.1.0 source from commit 8311a2e.' |
+                Set-Content -LiteralPath (Join-Path $LogDirectory 'original-0.1.0-prepare-helper-historical-source-fallback.txt') -Encoding UTF8
+        } elseif (Test-Path -LiteralPath $currentPrepareFallback -PathType Leaf) {
+            $prepareHelper = (Resolve-Path -LiteralPath $currentPrepareFallback).Path
+            'The exact NSIS temp payload and historical source checkout were unavailable; the probe is using current source as a last-resort fallback.' |
+                Set-Content -LiteralPath (Join-Path $LogDirectory 'original-0.1.0-prepare-helper-current-source-fallback.txt') -Encoding UTF8
+        }
     }
 
     $registrationHelper = Join-Path $InstallRoot 'scripts\Register-NoLagService.ps1'

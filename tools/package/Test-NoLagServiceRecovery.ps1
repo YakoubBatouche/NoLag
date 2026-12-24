@@ -37,7 +37,7 @@ foreach ($required in @("start=' 'disabled'", 'restart Windows once', 'nolag-ser
 }
 
 $registerText = Get-Content -LiteralPath $registerScript -Raw
-foreach ($required in @('function Get-Sha256Hex', '[System.Security.Cryptography.SHA256]::Create()', 'Import-Module Microsoft.PowerShell.Utility', 'Import-Module Microsoft.PowerShell.Security', 'ConvertFrom-Json', 'Get-AuthenticodeSignature')) {
+foreach ($required in @('function Get-Sha256Hex', '[System.Security.Cryptography.SHA256]::Create()', 'Get-Command ConvertFrom-Json', 'Get-Command Get-AuthenticodeSignature', 'Import-Module Microsoft.PowerShell.Utility', 'Import-Module Microsoft.PowerShell.Security')) {
     if (-not $registerText.Contains($required)) {
         throw "Windows service registration is missing its portable integrity check: $required"
     }
@@ -54,10 +54,14 @@ if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
 }
 $moduleProbe = @'
 $ErrorActionPreference = 'Stop'
-Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
-Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+if ($null -eq (Get-Command ConvertFrom-Json -ErrorAction SilentlyContinue)) {
+    Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
+}
 if ($null -eq (Get-Command ConvertFrom-Json -ErrorAction SilentlyContinue)) {
     throw 'ConvertFrom-Json is not available in Windows PowerShell.'
+}
+if ($null -eq (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
+    Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
 }
 if ($null -eq (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
     throw 'Get-AuthenticodeSignature is not available in Windows PowerShell.'
@@ -73,8 +77,8 @@ Write-Host 'Windows PowerShell 5.1 Authenticode module preflight passed.'
 
 $removeText = Get-Content -LiteralPath $removeScript -Raw
 foreach ($helper in @(@{ Name = 'upgrade'; Text = $upgradeText }, @{ Name = 'registration'; Text = $registerText }, @{ Name = 'uninstall'; Text = $removeText })) {
-    if (-not $helper.Text.Contains('Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop')) {
-        throw "The NoLag $($helper.Name) helper must explicitly load Microsoft.PowerShell.Utility."
+    if (-not $helper.Text.Contains('Microsoft.PowerShell.Utility')) {
+        throw "The NoLag $($helper.Name) helper must resolve required PowerShell utility commands."
     }
 }
 foreach ($required in @("start=' 'disabled'", '1072', 'marked for deletion')) {

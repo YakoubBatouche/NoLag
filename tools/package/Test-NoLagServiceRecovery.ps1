@@ -8,10 +8,11 @@ if ($env:OS -ne 'Windows_NT') { throw 'NoLag service recovery validation must ru
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $tauriRoot = Join-Path $repoRoot 'apps\desktop\src-tauri'
 $upgradeScript = Join-Path $tauriRoot 'windows\Prepare-NoLagUpgrade.ps1'
+$registerScript = Join-Path $tauriRoot 'windows\Register-NoLagService.ps1'
 $removeScript = Join-Path $tauriRoot 'windows\Remove-NoLagService.ps1'
 $hookScript = Join-Path $tauriRoot 'windows\installer-hooks.nsh'
 
-foreach ($scriptPath in @($upgradeScript, $removeScript)) {
+foreach ($scriptPath in @($upgradeScript, $registerScript, $removeScript)) {
     if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
         throw "Required NoLag recovery script is missing: $scriptPath"
     }
@@ -29,6 +30,37 @@ foreach ($required in @("start=' 'disabled'", 'restart Windows once', 'nolag-ser
         throw "Upgrade recovery safeguard missing: $required"
     }
 }
+
+$registerText = Get-Content -LiteralPath $registerScript -Raw
+foreach ($required in @('function Get-Sha256Hex', '[System.Security.Cryptography.SHA256]::Create()', 'Import-Module Microsoft.PowerShell.Security', 'Get-AuthenticodeSignature')) {
+    if (-not $registerText.Contains($required)) {
+        throw "Windows service registration is missing its portable integrity check: $required"
+    }
+}
+if ($registerText.Contains('Get-FileHash')) {
+    throw 'Windows service registration must not depend on the optional Get-FileHash cmdlet.'
+}
+
+# The installer invokes Windows PowerShell 5.1 rather than the PowerShell 7
+# workflow host. Verify the required Authenticode module in that exact host.
+$windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
+    throw 'Windows PowerShell 5.1 is required by the NoLag installer.'
+}
+$moduleProbe = @'
+$ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+if ($null -eq (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
+    throw 'Get-AuthenticodeSignature is not available in Windows PowerShell.'
+}
+'@
+$moduleOutput = & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $moduleProbe 2>&1
+$moduleExitCode = $LASTEXITCODE
+$moduleOutput | ForEach-Object { Write-Host $_ }
+if ($moduleExitCode -ne 0) {
+    throw "Windows PowerShell Authenticode module preflight failed with exit code $moduleExitCode."
+}
+Write-Host 'Windows PowerShell 5.1 Authenticode module preflight passed.'
 
 $removeText = Get-Content -LiteralPath $removeScript -Raw
 foreach ($required in @("start=' 'disabled'", '1072', 'marked for deletion')) {

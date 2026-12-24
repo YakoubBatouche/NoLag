@@ -33,15 +33,19 @@ fn main() {
             return;
         }
         Some(command) if command == std::ffi::OsStr::new("--purge-config") => {
+            let Some(install_dir) = helper_args.next() else {
+                eprintln!("--purge-config requires the NoLag installation directory.");
+                std::process::exit(2);
+            };
             if helper_args.next().is_some() {
-                eprintln!("--purge-config does not accept arguments.");
+                eprintln!("--purge-config accepts exactly one installation directory.");
                 std::process::exit(2);
             }
-            if let Err(error) = nolag_service::windows_service::purge_machine_config() {
+            if let Err(error) = nolag_service::windows_service::purge_machine_config(std::path::Path::new(&install_dir)) {
                 eprintln!("NoLag could not remove its machine configuration: {error}");
                 std::process::exit(1);
             }
-            println!("NoLag machine configuration removed.");
+            println!("NoLag-owned machine configuration and driver service removed.");
             return;
         }
         _ => {}

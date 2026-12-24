@@ -1,6 +1,8 @@
 !define NO_LAG_HOOK_DIR "${__FILEDIR__}"
 Var NoLagPowerShell
 Var NoLagRegistryCheck
+Var NoLagRegExe
+Var NoLagRegExitCode
 Var NoLagDiagnosticHandle
 
 ; Keep diagnostics side-effect-free: do not push/pop the NSIS stack or borrow
@@ -9,6 +11,7 @@ Var NoLagDiagnosticHandle
 !macro NOLAG_DIAG MESSAGE
   ; NSIS opens append-mode files with the file pointer at the beginning.
   ; Seek explicitly to EOF or each diagnostic overwrites the previous entry.
+  ClearErrors
   FileOpen $NoLagDiagnosticHandle "$TEMP\NoLagInstallerDiagnostics.log" a
   IfErrors +3 0
   FileSeek $NoLagDiagnosticHandle 0 END
@@ -155,15 +158,36 @@ Var NoLagDiagnosticHandle
   ; redirection differences. The installer is x64, so select the 64-bit view.
   SetRegView 64
   !insertmacro NOLAG_DIAG "UNINSTALL: selected 64-bit registry view"
+  ClearErrors
   DeleteRegKey HKLM "SOFTWARE\NoLag"
-  !insertmacro NOLAG_DIAG "UNINSTALL: executed native DeleteRegKey for HKLM\SOFTWARE\NoLag"
+  IfErrors nolag_native_registry_delete_error
+    !insertmacro NOLAG_DIAG "UNINSTALL: native DeleteRegKey completed without an NSIS error"
+    Goto nolag_verify_registry
+  nolag_native_registry_delete_error:
+    !insertmacro NOLAG_DIAG "UNINSTALL: native DeleteRegKey reported an error"
+  nolag_verify_registry:
   ClearErrors
   ReadRegStr $NoLagRegistryCheck HKLM "SOFTWARE\NoLag" "InstallerUserSid"
   IfErrors nolag_registry_removed
-    !insertmacro NOLAG_DIAG "UNINSTALL: registry SID value still readable after DeleteRegKey"
-    DetailPrint "Protected NoLag registry key still exists after NSIS cleanup."
-    MessageBox MB_ICONSTOP "NoLag stopped its service, but Windows did not remove the protected configuration key. The application files have been left in place. Please contact support before reinstalling." /SD IDOK
-    Abort
+  !insertmacro NOLAG_DIAG "UNINSTALL: SID value remains; trying Windows 64-bit reg.exe fallback"
+  StrCpy $NoLagRegExe "$WINDIR\Sysnative\reg.exe"
+  IfFileExists "$NoLagRegExe" nolag_reg_exe_ready
+    StrCpy $NoLagRegExe "$WINDIR\System32\reg.exe"
+    IfFileExists "$NoLagRegExe" nolag_reg_exe_ready
+      !insertmacro NOLAG_DIAG "UNINSTALL: reg.exe was not found"
+      MessageBox MB_ICONSTOP "NoLag removed its service but could not find reg.exe to clean the protected registry key. Application files have been left in place." /SD IDOK
+      Abort
+  nolag_reg_exe_ready:
+  ExecWait '"$NoLagRegExe" delete "HKLM\SOFTWARE\NoLag" /f /reg:64' $NoLagRegExitCode
+  DetailPrint "64-bit reg.exe cleanup returned exit code $NoLagRegExitCode."
+  !insertmacro NOLAG_DIAG "UNINSTALL: reg.exe fallback returned exit code $NoLagRegExitCode"
+  ClearErrors
+  ReadRegStr $NoLagRegistryCheck HKLM "SOFTWARE\NoLag" "InstallerUserSid"
+  IfErrors nolag_registry_removed
+  !insertmacro NOLAG_DIAG "UNINSTALL: registry SID remains after native NSIS and reg.exe deletion attempts"
+  DetailPrint "Protected NoLag registry key still exists after native cleanup."
+  MessageBox MB_ICONSTOP "NoLag removed its service, but Windows still has the protected registry key. Application files have been left in place. Please contact support before reinstalling." /SD IDOK
+  Abort
   nolag_registry_removed:
   !insertmacro NOLAG_DIAG "UNINSTALL: protected registry SID value is absent"
   DetailPrint "Protected 64-bit HKLM\SOFTWARE\NoLag configuration removed and verified."

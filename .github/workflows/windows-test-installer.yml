@@ -112,11 +112,48 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $previousCommit = '${{ github.event.pull_request.base.sha }}'
-          if ([string]::IsNullOrWhiteSpace($previousCommit)) {
-            $previousCommit = '${{ github.event.before }}'
+          $previousCommit = (& git rev-parse refs/remotes/origin/main).Trim()
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($previousCommit)) {
+            throw 'Could not resolve origin/main as the previous NoLag MSI version.'
           }
-          if ([string]::IsNullOrWhiteSpace($previousCommit) -or $previousCommit -match '^0+
+          $currentCommit = (& git rev-parse HEAD).Trim()
+          if ($previousCommit -eq $currentCommit) {
+            $previousCommit = (& git rev-parse HEAD^).Trim()
+          }
+          & git cat-file -e "$previousCommit^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw "Could not resolve the previous source commit: $previousCommit" }
+
+          $previousRoot = Join-Path $env:RUNNER_TEMP 'nolag-previous-source'
+          $previousOutput = Join-Path $env:RUNNER_TEMP 'nolag-previous-msi'
+          $staging = Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging'
+          & git worktree add --detach $previousRoot $previousCommit
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the previous-version Git worktree.' }
+          try {
+            Push-Location $previousRoot
+            try {
+              & pnpm install --frozen-lockfile
+              if ($LASTEXITCODE -ne 0) { throw 'Could not install dependencies for the previous-version source.' }
+              ./tools/package/Build-NoLagWindows.ps1 -WinDivertStagingDirectory $staging -OutputDirectory $previousOutput -SkipDependencyInstall
+              if ($LASTEXITCODE -ne 0) { throw 'Previous-version MSI build failed.' }
+            }
+            finally { Pop-Location }
+          }
+          finally {
+            & git worktree remove --force $previousRoot
+            if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not remove the temporary previous-version worktree.' }
+          }
+
+          $previousInstallers = @(Get-ChildItem -LiteralPath $previousOutput -Filter '*.msi' -File)
+          if ($previousInstallers.Count -ne 1 -or $previousInstallers[0].Length -le 0) {
+            throw "Expected exactly one non-empty previous MSI; found $($previousInstallers.Count)."
+          }
+          Write-Host "Previous MSI ready for major-upgrade test: $($previousInstallers[0].FullName)"
+          "Previous MSI: $($previousInstallers[0].FullName)" | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-previous-msi-path.txt') -Encoding utf8
+
+      - name: Build the native WiX MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
           $outputDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer'
           ./tools/package/Build-NoLagWindows.ps1 -WinDivertStagingDirectory (Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging') -OutputDirectory $outputDirectory -SkipDependencyInstall
 

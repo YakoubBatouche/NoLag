@@ -900,6 +900,51 @@ function Invoke-NoLagUninstall {
     $serviceQueryExit = $LASTEXITCODE
     $protectedKeyExists = Test-RegistryKeyExists 'SOFTWARE\NoLag'
     $arpEntries = @(Get-NoLagArpEntries)
+    $winDivertScExe = Join-Path $env:SystemRoot 'System32\sc.exe'
+    $winDivertQuery = @(& $winDivertScExe queryex 'WinDivert' 2>&1 | ForEach-Object { [string]$_ })
+    $winDivertQueryExit = $LASTEXITCODE
+    $winDivertQc = @(& $winDivertScExe qc 'WinDivert' 2>&1 | ForEach-Object { [string]$_ })
+    $winDivertQcExit = $LASTEXITCODE
+    $winDivertServiceKeyValues = @{}
+    $serviceRegistry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine,
+        [Microsoft.Win32.RegistryView]::Registry64
+    )
+    try {
+        $winDivertServiceKey = $serviceRegistry.OpenSubKey('SYSTEM\CurrentControlSet\Services\WinDivert', $false)
+        if ($null -ne $winDivertServiceKey) {
+            try {
+                foreach ($name in @('ImagePath', 'Start', 'Type', 'ObjectName', 'DisplayName')) {
+                    $winDivertServiceKeyValues[$name] = $winDivertServiceKey.GetValue(
+                        $name,
+                        $null,
+                        [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+                    )
+                }
+            }
+            finally { $winDivertServiceKey.Dispose() }
+        }
+    }
+    finally { $serviceRegistry.Dispose() }
+    $pendingFileRenameOperations = @()
+    $sessionManagerRegistry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine,
+        [Microsoft.Win32.RegistryView]::Registry64
+    )
+    try {
+        $sessionManagerKey = $sessionManagerRegistry.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager', $false)
+        if ($null -ne $sessionManagerKey) {
+            try {
+                $pendingFileRenameOperations = @($sessionManagerKey.GetValue(
+                    'PendingFileRenameOperations',
+                    @(),
+                    [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+                ))
+            }
+            finally { $sessionManagerKey.Dispose() }
+        }
+    }
+    finally { $sessionManagerRegistry.Dispose() }
     $remainingSnapshot = @()
     if (Test-Path -LiteralPath $InstallRoot -PathType Container) {
         $remainingSnapshot = @(Get-ChildItem -LiteralPath $InstallRoot -Force -Recurse |
@@ -913,12 +958,23 @@ function Invoke-NoLagUninstall {
         ServiceQuery = $serviceQuery
         ProtectedRegistryKeyExists = $protectedKeyExists
         ArpEntries = $arpEntries
+        WinDivertServiceQueryExitCode = $winDivertQueryExit
+        WinDivertServiceQuery = $winDivertQuery
+        WinDivertServiceConfigExitCode = $winDivertQcExit
+        WinDivertServiceConfig = $winDivertQc
+        WinDivertServiceRegistry = $winDivertServiceKeyValues
+        PendingFileRenameOperations = $pendingFileRenameOperations
         InstallTree = $remainingSnapshot
     }
     $snapshotFile = Join-Path $LogDirectory "$($Phase -replace '[^A-Za-z0-9_-]', '-')-post-uninstall-state.json"
     $postUninstallSnapshot | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $snapshotFile -Encoding UTF8
     Write-Host "[$Phase] Post-uninstall snapshot: service sc.exe exit=$serviceQueryExit; SOFTWARE\\NoLag exists=$protectedKeyExists; ARP entries=$($arpEntries.Count); remaining files=$($remainingSnapshot.Count)."
-    $serviceQuery | ForEach-Object { Write-Host "[$Phase] SCM: $_" }
+    $serviceQuery | ForEach-Object { Write-Host "[$Phase] SCM NoLag: $_" }
+    Write-Host "[$Phase] WinDivert sc.exe query exit=$winDivertQueryExit; config exit=$winDivertQcExit."
+    $winDivertQuery | ForEach-Object { Write-Host "[$Phase] SCM WinDivert: $_" }
+    $winDivertQc | ForEach-Object { Write-Host "[$Phase] SCM WinDivert config: $_" }
+    Write-Host "[$Phase] WinDivert registry: $(ConvertTo-Json -InputObject $winDivertServiceKeyValues -Compress -Depth 5)"
+    Write-Host "[$Phase] PendingFileRenameOperations: $(ConvertTo-Json -InputObject $pendingFileRenameOperations -Compress -Depth 4)"
 
     Wait-NoLagServiceRemoved -Phase $Phase
     $pendingDriverDelete = $false
@@ -929,18 +985,25 @@ function Invoke-NoLagUninstall {
         $driverDirectory = Join-Path $InstallRoot 'drivers'
 
         if (Test-Path -LiteralPath $driverPath -PathType Leaf) {
-            $onlyLockedDriverRemains = (
-                $remainingFiles.Count -eq 1 -and
-                [string]::Equals($remainingFiles[0].FullName, $driverPath, [System.StringComparison]::OrdinalIgnoreCase) -and
-                @($remainingDirectories | Where-Object {
-                    -not [string]::Equals($_.FullName, $driverDirectory, [System.StringComparison]::OrdinalIgnoreCase)
-                }).Count -eq 0
-            )
-            if (-not $onlyLockedDriverRemains) {
-                $list = @($remainingFiles | ForEach-Object FullName)
+            $unexpectedFiles = @($remainingFiles | Where-Object {
+                -not [string]::Equals($_.FullName, $driverPath, [System.StringComparison]::OrdinalIgnoreCase) -and
+                -not [string]::Equals($_.FullName, $Uninstaller, [System.StringComparison]::OrdinalIgnoreCase)
+            })
+            $unexpectedDirectories = @($remainingDirectories | Where-Object {
+                -not [string]::Equals($_.FullName, $driverDirectory, [System.StringComparison]::OrdinalIgnoreCase)
+            })
+            if ($unexpectedFiles.Count -gt 0 -or $unexpectedDirectories.Count -gt 0) {
+                $list = @($unexpectedFiles | ForEach-Object FullName)
                 throw "[$Phase] NSIS left unexpected NoLag payload after uninstall: $($list -join '; ')"
             }
 
+            if (Test-Path -LiteralPath $Uninstaller -PathType Leaf) {
+                Write-Host "[$Phase] Removing only the known self-uninstaller now that its process has exited."
+                Remove-Item -LiteralPath $Uninstaller -Force -ErrorAction Stop
+            }
+
+            # NSIS /REBOOTOK must have registered this exact locked driver for
+            # deletion. The raw queue and driver-service state were saved above.
             $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
                 [Microsoft.Win32.RegistryHive]::LocalMachine,
                 [Microsoft.Win32.RegistryView]::Registry64
@@ -972,9 +1035,15 @@ function Invoke-NoLagUninstall {
             finally { $registry.Dispose() }
 
             if (-not $pendingDriverDelete) {
-                throw "[$Phase] WinDivert64.sys remains locked but is not registered for deletion at reboot: $driverPath"
+                $rawQueue = ConvertTo-Json -InputObject $pendingFileRenameOperations -Compress -Depth 4
+                $driverRegistry = ConvertTo-Json -InputObject $winDivertServiceKeyValues -Compress -Depth 4
+                throw "[$Phase] WinDivert64.sys remains but no exact reboot-delete pair was found. WinDivert SCM query exit=$winDivertQueryExit; config exit=$winDivertQcExit; service registry=$driverRegistry; PendingFileRenameOperations=$rawQueue"
             }
-            Write-Host "[$Phase] PASS: all NoLag files and services are removed; only the locked WinDivert64.sys remains, with its exact deletion queued in PendingFileRenameOperations. A Windows restart completes driver-file cleanup."
+            Write-Host "[$Phase] PASS: application/service/registry files are removed; only the locked WinDivert64.sys remains and its exact deletion is queued at reboot."
+        } elseif ($remainingFiles.Count -eq 1 -and
+            [string]::Equals($remainingFiles[0].FullName, $Uninstaller, [System.StringComparison]::OrdinalIgnoreCase)) {
+            Write-Host "[$Phase] Only the self-uninstaller remains after NSIS /REBOOTOK; deleting it after the process exited."
+            Remove-Item -LiteralPath $Uninstaller -Force -ErrorAction Stop
         } elseif ($remainingFiles.Count -eq 1 -and
             [string]::Equals($remainingFiles[0].FullName, $Uninstaller, [System.StringComparison]::OrdinalIgnoreCase)) {
             Write-Host "[$Phase] Only the self-uninstaller remains after NSIS /REBOOTOK; deleting it after the process exited."

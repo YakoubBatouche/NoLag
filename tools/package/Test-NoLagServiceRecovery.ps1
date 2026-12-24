@@ -137,7 +137,7 @@ if ($null -eq $rollback -or $rollback.GetAttribute('BinaryKey') -ne 'NoLagHelper
     throw 'The MSI rollback action must restart the previous NoLag service as SYSTEM.'
 }
 if ($null -eq $purge -or $purge.GetAttribute('BinaryKey') -ne 'NoLagHelper' -or
-    $purge.GetAttribute('ExeCommand') -ne '--purge-config' -or
+    $purge.GetAttribute('ExeCommand') -ne '--purge-config "[INSTALLDIR]."' -or
     $purge.GetAttribute('Execute') -ne 'deferred' -or $purge.GetAttribute('Impersonate') -ne 'no' -or
     $purge.GetAttribute('Return') -ne 'check') {
     throw 'The machine configuration purge must be a checked deferred SYSTEM custom action.'

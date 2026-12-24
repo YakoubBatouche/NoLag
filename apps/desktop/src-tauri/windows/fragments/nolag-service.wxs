@@ -68,5 +68,40 @@
               KeyPath="yes" />
       </Component>
     </DirectoryRef>
+
+    <!--
+      Embed the signed-build service executable in the MSI so deferred and
+      rollback actions can release/recover the old service even while its
+      installed image and WinDivert files are being replaced.
+    -->
+    <Binary Id="NoLagHelper"
+            SourceFile="../../../../../windows/package-resources/nolag-service.exe" />
+
+    <CustomAction Id="NoLagRollbackStart"
+                  BinaryKey="NoLagHelper"
+                  ExeCommand="--start-service"
+                  Execute="rollback"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <CustomAction Id="NoLagReleaseDriver"
+                  BinaryKey="NoLagHelper"
+                  ExeCommand="--release-driver &quot;[INSTALLDIR].&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check" />
+
+    <CustomAction Id="NoLagPurge"
+                  BinaryKey="NoLagHelper"
+                  ExeCommand="--purge-config"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check" />
+
+    <InstallExecuteSequence>
+      <Custom Action="NoLagRollbackStart" Before="NoLagReleaseDriver">Installed OR WIX_UPGRADE_DETECTED</Custom>
+      <Custom Action="NoLagReleaseDriver" Before="RemoveExistingProducts">Installed OR WIX_UPGRADE_DETECTED</Custom>
+      <Custom Action="NoLagPurge" After="RemoveRegistryValues">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
   </Fragment>
 </Wix>

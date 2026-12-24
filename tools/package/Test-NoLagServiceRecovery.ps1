@@ -63,6 +63,21 @@ if ($restoreIndex -lt 0 -or $repairIndex -lt 0 -or $restoreIndex -gt $repairInde
     throw 'The custom NSIS template does not clean stale NoLag registration before the maintenance page.'
 }
 
+# A custom pre-install hook may extract its helper into $PLUGINSDIR. NSIS File
+# commands use the current SetOutPath, so assert that the shared template resets
+# it to $INSTDIR after the hook and before copying the main desktop executable.
+$installSectionIndex = $templateText.IndexOf('Section Install')
+$preinstallHookIndex = $templateText.IndexOf('!insertmacro NSIS_HOOK_PREINSTALL', $installSectionIndex)
+$checkAppIndex = $templateText.IndexOf('!insertmacro CheckIfAppIsRunning', $preinstallHookIndex)
+$mainBinaryCopyIndex = $templateText.IndexOf('File "${MAINBINARYSRCPATH}"', $checkAppIndex)
+$restoreOutputIndex = $templateText.IndexOf('SetOutPath "$INSTDIR"', $preinstallHookIndex)
+if ($installSectionIndex -lt 0 -or $preinstallHookIndex -lt 0 -or
+    $restoreOutputIndex -lt $preinstallHookIndex -or
+    $checkAppIndex -lt $restoreOutputIndex -or
+    $mainBinaryCopyIndex -lt $checkAppIndex) {
+    throw 'The NSIS template must restore $INSTDIR after the pre-install hook and before copying the desktop executable.'
+}
+
 $hookText = Get-Content -LiteralPath $hookScript -Raw
 foreach ($required in @(
     'NSIS_HOOK_PREINSTALL',

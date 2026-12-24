@@ -1021,7 +1021,7 @@ function Invoke-NoLagUninstall {
                         for ($i = 0; $i -lt ($pending.Count - 1); $i += 2) {
                             $source = [string]$pending[$i]
                             $destination = [string]$pending[$i + 1]
-                            $normalizedSource = $source -replace '^\\\?\?\\', ''
+                            $normalizedSource = $source -replace '^(?:\*\d+)?\\\?\?\\', ''
                             if ([string]::Equals($normalizedSource, $expectedDriver, [System.StringComparison]::OrdinalIgnoreCase) -and
                                 [string]::IsNullOrEmpty($destination)) {
                                 $pendingDriverDelete = $true

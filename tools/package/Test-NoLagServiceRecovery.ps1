@@ -135,10 +135,10 @@ if ($null -eq $restoreInstallDir -or $restoreInstallDir.GetAttribute('Property')
     $restoreInstallDir.GetAttribute('Value') -ne '[NOLAG_PREVIOUS_INSTALLDIR]' -or
     $null -eq $appSearchExecute -or $appSearchExecute.GetAttribute('After') -ne 'FindRelatedProducts' -or
     $null -eq $appSearchUi -or $appSearchUi.GetAttribute('After') -ne 'FindRelatedProducts' -or
-    $null -eq $restoreExecute -or $restoreExecute.GetAttribute('Before') -ne 'CostFinalize' -or
+    $null -eq $restoreExecute -or $restoreExecute.GetAttribute('After') -ne 'AppSearch' -or
     $restoreExecute.InnerText.Trim() -ne 'WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR' -or
-    $null -eq $restoreUi -or $restoreUi.GetAttribute('Before') -ne 'CostFinalize') {
-    throw 'The MSI must run AppSearch after related-product detection and restore the old install folder before costing in both UI and execute sequences.'
+    $null -eq $restoreUi -or $restoreUi.GetAttribute('After') -ne 'AppSearch') {
+    throw 'The MSI must run AppSearch after related-product detection and restore the old install folder immediately after AppSearch and before costing in both UI and execute sequences.'
 }
 
 $binary = $document.SelectSingleNode('//w:Binary[@Id="NoLagHelper"]', $namespace)

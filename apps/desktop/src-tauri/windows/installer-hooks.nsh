@@ -124,6 +124,7 @@ Var NoLagDiagnosticHandle
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro NOLAG_DIAG "UNINSTALL: entered"
   DetailPrint "Stopping and removing the NoLag Windows service..."
   ; Mirror PREINSTALL: prefer native 64-bit PowerShell when uninstall is
   ; launched by 32-bit NSIS so the 64-bit protected registry key is removed.
@@ -139,8 +140,10 @@ Var NoLagDiagnosticHandle
     Abort
   nolag_uninstall_helper_ready:
   Delete "$TEMP\NoLagServiceRemoval.log"
+  !insertmacro NOLAG_DIAG "UNINSTALL: invoking service-removal helper"
   ExecWait '"$NoLagPowerShell" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\scripts\Remove-NoLagService.ps1"' $0
   DetailPrint "NoLag service removal returned exit code $0."
+  !insertmacro NOLAG_DIAG "UNINSTALL: service-removal helper returned exit code $0"
   IntCmp $0 0 service_removed service_remove_failed service_remove_failed
   service_remove_failed:
     DetailPrint "NoLag removal log: $TEMP\NoLagServiceRemoval.log"
@@ -151,14 +154,18 @@ Var NoLagDiagnosticHandle
   ; This deliberately avoids PowerShell registry providers and their WOW64
   ; redirection differences. The installer is x64, so select the 64-bit view.
   SetRegView 64
+  !insertmacro NOLAG_DIAG "UNINSTALL: selected 64-bit registry view"
   DeleteRegKey HKLM "SOFTWARE\NoLag"
+  !insertmacro NOLAG_DIAG "UNINSTALL: executed native DeleteRegKey for HKLM\SOFTWARE\NoLag"
   ClearErrors
   ReadRegStr $NoLagRegistryCheck HKLM "SOFTWARE\NoLag" "InstallerUserSid"
   IfErrors nolag_registry_removed
+    !insertmacro NOLAG_DIAG "UNINSTALL: registry SID value still readable after DeleteRegKey"
     DetailPrint "Protected NoLag registry key still exists after NSIS cleanup."
     MessageBox MB_ICONSTOP "NoLag stopped its service, but Windows did not remove the protected configuration key. The application files have been left in place. Please contact support before reinstalling." /SD IDOK
     Abort
   nolag_registry_removed:
+  !insertmacro NOLAG_DIAG "UNINSTALL: protected registry SID value is absent"
   DetailPrint "Protected 64-bit HKLM\SOFTWARE\NoLag configuration removed and verified."
 !macroend
 

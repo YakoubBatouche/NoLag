@@ -193,6 +193,16 @@ function Test-BuiltMsiTables {
         throw 'The built MSI custom-action conditions do not match the safe repair/upgrade/uninstall policy.'
     }
 
+    $uiRestoreQuery = "SELECT $q" + "Action" + "$q, $q" + "Condition" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallUISequence" + "$q WHERE $q" + "Action" + "$q='NoLagRestoreInstallDir'"
+    $uiRestoreRows = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $uiRestoreQuery -Columns @('Action','Condition','Sequence') -IntegerColumns @(3))
+    $uiCostFinalizeQuery = "SELECT $q" + "Action" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallUISequence" + "$q WHERE $q" + "Action" + "$q='CostFinalize'"
+    $uiCostFinalizeRows = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $uiCostFinalizeQuery -Columns @('Action','Sequence') -IntegerColumns @(2))
+    if ($uiRestoreRows.Count -ne 1 -or $uiCostFinalizeRows.Count -ne 1 -or
+        $uiRestoreRows[0].Sequence -ge $uiCostFinalizeRows[0].Sequence -or
+        $uiRestoreRows[0].Condition -ne 'WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR') {
+        throw 'The built MSI UI sequence does not restore the previous installation directory before costing.'
+    }
+
     $directoryQuery = "SELECT $q" + "Directory_Parent" + "$q, $q" + "DefaultDir" + "$q FROM $q" + "Directory" + "$q WHERE $q" + "Directory" + "$q='INSTALLDIR'"
     $directory = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $directoryQuery -Columns @('Parent','DefaultDir'))
     if ($directory.Count -ne 1 -or $directory[0].Parent -notin @('ProgramFiles64Folder','ProgramFilesFolder')) {

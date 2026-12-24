@@ -78,6 +78,24 @@ function Invoke-BoundedInstallerProcess {
         $process.Refresh()
         if ($process.ExitCode -ne 0) {
             Write-InstallerProcessSnapshot -ProcessId $process.Id
+            Write-Host "---- Partial NoLag installation state ($Phase) ----"
+            if (Test-Path -LiteralPath $installRoot -PathType Container) {
+                Get-ChildItem -LiteralPath $installRoot -Force -Recurse -ErrorAction SilentlyContinue |
+                    Select-Object FullName, Length, LastWriteTime |
+                    Format-Table -AutoSize | Out-String | Write-Host
+            } else {
+                Write-Host "Install directory is missing: $installRoot"
+            }
+            $serviceState = Get-CimInstance -ClassName Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
+            if ($null -eq $serviceState) {
+                Write-Host 'NoLagNetworkService is not registered.'
+            } else {
+                $serviceState | Select-Object Name, State, StartMode, PathName, ProcessId |
+                    Format-List | Out-String | Write-Host
+            }
+            Write-Host "Uninstall registry key exists: $(Test-RegistrySubKeyExists $uninstallSubkey)"
+            Write-Host "Protected service registry key exists: $(Test-RegistrySubKeyExists 'SOFTWARE\NoLag')"
+            Write-Host '---- End partial NoLag installation state ----'
             if (Test-Path -LiteralPath $installerDiagnosticLog -PathType Leaf) {
                 Write-Host "---- NSIS installer diagnostic log: $installerDiagnosticLog ----"
                 Get-Content -LiteralPath $installerDiagnosticLog -Tail 100 | ForEach-Object { Write-Host $_ }

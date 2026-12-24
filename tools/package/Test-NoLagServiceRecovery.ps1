@@ -48,7 +48,14 @@ if (-not (Test-Path -LiteralPath $templatePath -PathType Leaf)) {
 }
 $templateText = Get-Content -LiteralPath $templatePath -Raw
 foreach ($variable in @('ExistingUninstallKeyValue', 'ExistingUninstallString')) {
-    $declaration = '(?m)^\s*Var\s+' + [regex]::Escape($variable) + '\s*
+    $declaration = '(?m)^\s*Var\s+' + [regex]::Escape($variable) + '\s*$'
+    if ([regex]::IsMatch($templateText, $declaration)) {
+        throw ('The custom NSIS template must not redeclare $' + $variable + '; Tauri pages\reinstall.nsh declares it already.')
+    }
+    if (-not $templateText.Contains('$' + $variable)) {
+        throw ('The stale-registration repair no longer uses Tauri variable $' + $variable + '.')
+    }
+}
 $restoreIndex = $templateText.IndexOf('Call RestorePreviousInstallLocation')
 $repairIndex = $templateText.IndexOf('Removing stale NoLag uninstall registration')
 if ($restoreIndex -lt 0 -or $repairIndex -lt 0 -or $restoreIndex -gt $repairIndex -or

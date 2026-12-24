@@ -20,11 +20,16 @@ Var NoLagDiagnosticHandle
   ; The helper preserves a locked WinDivert file only when its hash is exactly the pinned release.
   !insertmacro NOLAG_DIAG "PREINSTALL: entered"
   !insertmacro NOLAG_DIAG "PREINSTALL: checking Windows PowerShell"
-  StrCpy $NoLagPowerShell "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+  ; NSIS can be a 32-bit process even for x64 packages. Prefer Sysnative so
+  ; helper scripts always run in native 64-bit Windows PowerShell and the
+  ; intended HKLM registry view. Sysnative is visible only to 32-bit processes.
+  StrCpy $NoLagPowerShell "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
   IfFileExists "$NoLagPowerShell" nolag_powershell_ready
-    DetailPrint "Windows PowerShell was not found at $NoLagPowerShell."
-    MessageBox MB_ICONSTOP "Windows PowerShell 5.1 is required to safely install NoLag." /SD IDOK
-    Abort
+    StrCpy $NoLagPowerShell "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+    IfFileExists "$NoLagPowerShell" nolag_powershell_ready
+      DetailPrint "Windows PowerShell was not found at the native or System32 path."
+      MessageBox MB_ICONSTOP "Windows PowerShell 5.1 is required to safely install NoLag." /SD IDOK
+      Abort
   nolag_powershell_ready:
   !insertmacro NOLAG_DIAG "PREINSTALL: PowerShell executable exists"
   SetOutPath "$PLUGINSDIR"
@@ -119,19 +124,26 @@ Var NoLagDiagnosticHandle
 
 !macro NSIS_HOOK_PREUNINSTALL
   DetailPrint "Stopping and removing the NoLag Windows service..."
-  IfFileExists "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" nolag_uninstall_powershell_ready
-    MessageBox MB_ICONSTOP "Windows PowerShell 5.1 is required to safely remove the NoLag service." /SD IDOK
-    Abort
+  ; Mirror PREINSTALL: prefer native 64-bit PowerShell when uninstall is
+  ; launched by 32-bit NSIS so the 64-bit protected registry key is removed.
+  StrCpy $NoLagPowerShell "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+  IfFileExists "$NoLagPowerShell" nolag_uninstall_powershell_ready
+    StrCpy $NoLagPowerShell "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+    IfFileExists "$NoLagPowerShell" nolag_uninstall_powershell_ready
+      MessageBox MB_ICONSTOP "Windows PowerShell 5.1 is required to safely remove the NoLag service." /SD IDOK
+      Abort
   nolag_uninstall_powershell_ready:
   IfFileExists "$INSTDIR\scripts\Remove-NoLagService.ps1" nolag_uninstall_helper_ready
     MessageBox MB_ICONSTOP "The NoLag service removal helper is missing. NoLag files have been left in place." /SD IDOK
     Abort
   nolag_uninstall_helper_ready:
-  ExecWait '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\scripts\Remove-NoLagService.ps1"' $0
+  Delete "$TEMP\NoLagServiceRemoval.log"
+  ExecWait '"$NoLagPowerShell" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\scripts\Remove-NoLagService.ps1"' $0
   DetailPrint "NoLag service removal returned exit code $0."
   IntCmp $0 0 service_removed service_remove_failed service_remove_failed
   service_remove_failed:
-    MessageBox MB_ICONSTOP "NoLag could not safely stop/remove its Windows service (exit code $0). NoLag files have been left in place." /SD IDOK
+    DetailPrint "NoLag removal log: $TEMP\NoLagServiceRemoval.log"
+    MessageBox MB_ICONSTOP "NoLag could not safely stop/remove its Windows service (exit code $0). Files have been left in place. Detailed diagnostics: $TEMP\NoLagServiceRemoval.log" /SD IDOK
     Abort
   service_removed:
 !macroend

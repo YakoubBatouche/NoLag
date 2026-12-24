@@ -13,13 +13,16 @@ use tokio::sync::mpsc;
 use tokio::sync::{watch, Mutex as AsyncMutex, Semaphore};
 use tokio::time::timeout;
 use windows_service::service::{
-    ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus as ScmServiceStatus,
-    ServiceType,
+    ServiceAccess, ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState,
+    ServiceStatus as ScmServiceStatus, ServiceType,
 };
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::service_dispatcher;
-use windows_sys::Win32::Foundation::{GetLastError, LocalFree};
+use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, LocalFree, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Registry::RegFlushKey;
+use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, SYNCHRONIZE};
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -40,6 +43,157 @@ const COORDINATOR_DEVICE_TOKEN_VALUE: &str = "CoordinatorDeviceToken";
 const MAX_CONNECTIONS: usize = 32;
 const MAX_PIPE_INSTANCES: usize = MAX_CONNECTIONS + 1;
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(30);
+const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+fn is_service_not_found(error: &windows_service::Error) -> bool {
+    matches!(error, windows_service::Error::Winapi(io_error) if io_error.raw_os_error() == Some(1060))
+}
+
+fn wait_for_process_exit(pid: u32, deadline: Instant) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+    if handle == 0 {
+        let code = unsafe { GetLastError() };
+        // ERROR_INVALID_PARAMETER means the PID no longer exists.
+        if code == 87 {
+            return Ok(());
+        }
+        return Err(io::Error::from_raw_os_error(code as i32).into());
+    }
+
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let millis = remaining.as_millis().min(u32::MAX as u128) as u32;
+    let result = unsafe { WaitForSingleObject(handle, millis) };
+    unsafe { CloseHandle(handle); }
+    match result {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_TIMEOUT => Err("NoLag service process did not exit before the 30-second deadline.".into()),
+        WAIT_FAILED => Err(io::Error::last_os_error().into()),
+        _ => Err(format!("Unexpected process wait result: {result}").into()),
+    }
+}
+
+fn stop_and_wait(name: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    let service = match manager.open_service(
+        name,
+        ServiceAccess::QUERY_STATUS | ServiceAccess::STOP,
+    ) {
+        Ok(service) => service,
+        Err(error) if is_service_not_found(&error) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+
+    let deadline = Instant::now() + SERVICE_STOP_TIMEOUT;
+    let mut stop_requested = false;
+    let mut last_process_id = None;
+
+    loop {
+        let status = service.query_status()?;
+        if status.process_id.is_some() {
+            last_process_id = status.process_id;
+        }
+
+        match status.current_state {
+            ServiceState::Stopped => break,
+            ServiceState::Running | ServiceState::Paused if !stop_requested => {
+                service.stop()?;
+                stop_requested = true;
+            }
+            _ => {}
+        }
+
+        if Instant::now() >= deadline {
+            return Err(format!("{name} did not reach Stopped within 30 seconds.").into());
+        }
+        std::thread::sleep(SERVICE_POLL_INTERVAL);
+    }
+
+    if let Some(pid) = last_process_id {
+        wait_for_process_exit(pid, deadline)?;
+    }
+    Ok(())
+}
+
+fn normalized_driver_image_path(value: &str) -> Option<PathBuf> {
+    let mut image = value.trim().trim_matches('"').to_owned();
+    if let Some(rest) = image.strip_prefix(r"\??\") {
+        image = rest.to_owned();
+    } else if let Some(rest) = image.strip_prefix(r"\\?\") {
+        image = rest.to_owned();
+    }
+    // A kernel-driver ImagePath is expected to be a single absolute file path.
+    // Do not guess when SCM contains a service command line or a relative path.
+    let path = PathBuf::from(image);
+    if !path.is_absolute() || path.components().any(|component| matches!(component, std::path::Component::ParentDir)) {
+        return None;
+    }
+    path.canonicalize().ok()
+}
+
+pub fn release_driver(install_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    stop_and_wait(SERVICE_NAME)?;
+
+    let install_root = install_dir.canonicalize()?;
+    let expected_driver = install_root.join("drivers").join("WinDivert64.sys").canonicalize()?;
+    let system = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let driver_service = match system.open_subkey_with_flags(
+        r"SYSTEM\CurrentControlSet\Services\WinDivert",
+        KEY_READ,
+    ) {
+        Ok(key) => key,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+
+    let image_path: String = driver_service.get_value("ImagePath")?;
+    let Some(actual_driver) = normalized_driver_image_path(&image_path) else {
+        eprintln!("WinDivert service ImagePath could not be safely resolved; leaving the driver service untouched.");
+        return Ok(());
+    };
+    if !actual_driver.eq_ignore_ascii_case(&expected_driver) {
+        eprintln!(
+            "WinDivert service belongs to another installation ({}); leaving it untouched.",
+            actual_driver.display()
+        );
+        return Ok(());
+    }
+
+    stop_and_wait("WinDivert")?;
+    Ok(())
+}
+
+pub fn start_service_for_rollback() -> Result<(), Box<dyn std::error::Error>> {
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    let service = manager.open_service(
+        SERVICE_NAME,
+        ServiceAccess::QUERY_STATUS | ServiceAccess::START,
+    )?;
+    let deadline = Instant::now() + SERVICE_STOP_TIMEOUT;
+
+    loop {
+        let status = service.query_status()?;
+        match status.current_state {
+            ServiceState::Running => return Ok(()),
+            ServiceState::Stopped => service.start(&[])?,
+            _ => {}
+        }
+        if Instant::now() >= deadline {
+            return Err("NoLagNetworkService did not restart during MSI rollback.".into());
+        }
+        std::thread::sleep(SERVICE_POLL_INTERVAL);
+    }
+}
+
+pub fn purge_machine_config() -> Result<(), Box<dyn std::error::Error>> {
+    let system = RegKey::predef(HKEY_LOCAL_MACHINE);
+    match system.delete_subkey_all(REGISTRY_KEY) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
 
 #[derive(Clone)]
 struct FlowObserverStatus {

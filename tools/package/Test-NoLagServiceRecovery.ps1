@@ -37,13 +37,16 @@ foreach ($required in @("start=' 'disabled'", 'restart Windows once', 'nolag-ser
 }
 
 $registerText = Get-Content -LiteralPath $registerScript -Raw
-foreach ($required in @('function Get-Sha256Hex', '[System.Security.Cryptography.SHA256]::Create()', 'Get-Command ConvertFrom-Json', 'Get-Command Get-AuthenticodeSignature', 'Import-Module Microsoft.PowerShell.Utility', 'Import-Module Microsoft.PowerShell.Security')) {
+foreach ($required in @('function Get-Sha256Hex', '[System.Security.Cryptography.SHA256]::Create()', 'Get-Command ConvertFrom-Json', 'Import-Module Microsoft.PowerShell.Utility', 'signatureStatus', 'driverSignerThumbprint')) {
     if (-not $registerText.Contains($required)) {
         throw "Windows service registration is missing its portable integrity check: $required"
     }
 }
 if ($registerText.Contains('Get-FileHash')) {
     throw 'Windows service registration must not depend on the optional Get-FileHash cmdlet.'
+}
+if ($registerText.Contains('Get-AuthenticodeSignature') -or $registerText.Contains('Microsoft.PowerShell.Security')) {
+    throw 'The elevated installer must not reload the PowerShell Security module; Authenticode is verified during staging and pinned hashes are rechecked at install.'
 }
 
 # The installer invokes Windows PowerShell 5.1 rather than the PowerShell 7
@@ -57,15 +60,16 @@ $ErrorActionPreference = 'Stop'
 if ($null -eq (Get-Command ConvertFrom-Json -ErrorAction SilentlyContinue)) {
     Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 }
-if ($null -eq (Get-Command ConvertFrom-Json -ErrorAction SilentlyContinue)) {
-    throw 'ConvertFrom-Json is not available in Windows PowerShell.'
+$parsed = '{"product":"WinDivert","signatureStatus":"Valid"}' | ConvertFrom-Json -ErrorAction Stop
+if ($parsed.product -ne 'WinDivert' -or $parsed.signatureStatus -ne 'Valid') {
+    throw 'Windows PowerShell JSON manifest parsing failed.'
 }
-if ($null -eq (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
-    Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes('NoLag PowerShell preflight')
+    if ($sha.ComputeHash($bytes).Length -ne 32) { throw 'SHA-256 preflight failed.' }
 }
-if ($null -eq (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
-    throw 'Get-AuthenticodeSignature is not available in Windows PowerShell.'
-}
+finally { $sha.Dispose() }
 '@
 $moduleOutput = & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $moduleProbe 2>&1
 $moduleExitCode = $LASTEXITCODE
@@ -73,7 +77,7 @@ $moduleOutput | ForEach-Object { Write-Host $_ }
 if ($moduleExitCode -ne 0) {
     throw "Windows PowerShell Authenticode module preflight failed with exit code $moduleExitCode."
 }
-Write-Host 'Windows PowerShell 5.1 Authenticode module preflight passed.'
+Write-Host 'Windows PowerShell 5.1 JSON and .NET SHA-256 preflight passed.'
 
 $removeText = Get-Content -LiteralPath $removeScript -Raw
 foreach ($helper in @(@{ Name = 'upgrade'; Text = $upgradeText }, @{ Name = 'registration'; Text = $registerText }, @{ Name = 'uninstall'; Text = $removeText })) {

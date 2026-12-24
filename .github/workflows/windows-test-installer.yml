@@ -1,28 +1,11 @@
-name: Build Windows test installer
-
+name: Build and validate NoLag Windows NSIS installer
 on:
   push:
     branches: [main, feature/route-measurements]
-    paths:
-      - ".github/workflows/windows-test-installer.yml"
-      - "apps/desktop/**"
-      - "crates/**"
-      - "tools/package/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "pnpm-lock.yaml"
-      - "package.json"
+    paths: [".github/workflows/windows-test-installer.yml", "apps/desktop/**", "crates/**", "tools/package/**", "Cargo.toml", "Cargo.lock", "pnpm-lock.yaml", "package.json"]
   pull_request:
     branches: [main]
-    paths:
-      - ".github/workflows/windows-test-installer.yml"
-      - "apps/desktop/**"
-      - "crates/**"
-      - "tools/package/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "pnpm-lock.yaml"
-      - "package.json"
+    paths: [".github/workflows/windows-test-installer.yml", "apps/desktop/**", "crates/**", "tools/package/**", "Cargo.toml", "Cargo.lock", "pnpm-lock.yaml", "package.json"]
   workflow_dispatch:
 
 permissions:
@@ -30,156 +13,313 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-test-installer-${{ github.ref }}
+  group: windows-nsis-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  windows-installer:
-    name: Build verified NoLag Windows test installer
+  build-current-installer:
+    name: Build current 0.1.1 NSIS installer
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Install Node.js and pnpm
+      - uses: actions/checkout@v4
+      - name: Install Node and pnpm
         uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-
-      - name: Validate Windows service registration argument syntax
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> target
+      - name: Validate service registration arguments
         shell: powershell
         run: ./tools/package/Test-NoLagServiceRegistrationArgs.ps1
-
-      - name: Test NoLag upgrade and uninstall recovery
+      - name: Test service recovery helpers
         shell: pwsh
         run: ./tools/package/Test-NoLagServiceRecovery.ps1
-
       - name: Install desktop dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Download the upstream WinDivert 2.2.2-A archives
+      - name: Download and verify official WinDivert archives
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $downloadDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windivert-upstream'
-          New-Item -ItemType Directory -Path $downloadDirectory -Force | Out-Null
-          $binaryArchive = Join-Path $downloadDirectory 'WinDivert-2.2.2-A.zip'
-          $sourceArchive = Join-Path $downloadDirectory 'WinDivert-2.2.2-Source.zip'
-
-          # Download only the upstream release files. Never disable Defender,
-          # restore quarantined files, or add exclusions in this workflow.
-          & curl.exe --fail --location --silent --show-error --output $binaryArchive 'https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip'
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $binaryArchive -PathType Leaf)) {
-            throw 'The official WinDivert binary archive could not be downloaded or was removed by endpoint protection.'
-          }
-          & curl.exe --fail --location --silent --show-error --output $sourceArchive 'https://reqrypt.org/download/WinDivert-2.2.2-Source.zip'
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $sourceArchive -PathType Leaf)) {
-            throw 'The official WinDivert source archive could not be downloaded or was removed by endpoint protection.'
-          }
-
-          $binaryHash = (Get-FileHash -LiteralPath $binaryArchive -Algorithm SHA256).Hash.ToLowerInvariant()
-          $sourceHash = (Get-FileHash -LiteralPath $sourceArchive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($binaryHash -ne '63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15') {
-            throw "Official WinDivert binary archive SHA-256 mismatch: $binaryHash"
-          }
-          if ($sourceHash -ne '8e904fbeef2a6180ffc533e9b636afd14282af7510e421a9cb381d978302acd9') {
-            throw "Official WinDivert source archive SHA-256 mismatch: $sourceHash"
-          }
-          Write-Host 'Both upstream WinDivert archive hashes match the maintainer-confirmed values.'
-
-      - name: Verify and stage official WinDivert files
+          $directory = Join-Path $env:RUNNER_TEMP 'windivert-upstream'
+          New-Item -ItemType Directory -Path $directory -Force | Out-Null
+          $binary = Join-Path $directory 'WinDivert-2.2.2-A.zip'
+          $source = Join-Path $directory 'WinDivert-2.2.2-Source.zip'
+          & curl.exe --fail --location --silent --show-error --output $binary 'https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Official WinDivert binary download failed.' }
+          & curl.exe --fail --location --silent --show-error --output $source 'https://reqrypt.org/download/WinDivert-2.2.2-Source.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Official WinDivert source download failed.' }
+          $binaryHash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($binaryHash -ne '63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15') { throw "WinDivert binary archive hash mismatch: $binaryHash" }
+          if ($sourceHash -ne '8e904fbeef2a6180ffc533e9b636afd14282af7510e421a9cb381d978302acd9') { throw "WinDivert source archive hash mismatch: $sourceHash" }
+      - name: Stage verified WinDivert package
         shell: pwsh
         run: |
-          $downloadDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windivert-upstream'
-          $stagingDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging'
-          ./tools/package/Prepare-WinDivert.ps1 -ArchivePath (Join-Path $downloadDirectory 'WinDivert-2.2.2-A.zip') -SourceArchivePath (Join-Path $downloadDirectory 'WinDivert-2.2.2-Source.zip') -OutputDirectory $stagingDirectory
+          $directory = Join-Path $env:RUNNER_TEMP 'windivert-upstream'
+          ./tools/package/Prepare-WinDivert.ps1 -ArchivePath (Join-Path $directory 'WinDivert-2.2.2-A.zip') -SourceArchivePath (Join-Path $directory 'WinDivert-2.2.2-Source.zip') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'windivert-staging')
+      - name: Upload WinDivert staging for the legacy fixture build
+        uses: actions/upload-artifact@v4
+        with:
+          name: nolag-nsis-windivert-staging
+          path: ${{ runner.temp }}/windivert-staging/**
+          if-no-files-found: error
+          retention-days: 2
+      - name: Build current 0.1.1 NSIS installer
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'nolag-current-staging'
+          ./tools/package/Build-NoLagWindows.ps1 -WinDivertStagingDirectory (Join-Path $env:RUNNER_TEMP 'windivert-staging') -OutputDirectory $output -SkipDependencyInstall
+          $app = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop\src-tauri\target\x86_64-pc-windows-msvc\release\nolag-desktop.exe'
+          if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { throw "Desktop executable missing: $app" }
+          $desktop = Start-Process -FilePath $app -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $desktop.Refresh()
+            if ($desktop.HasExited) { throw "Desktop startup failed: $($desktop.ExitCode)" }
+          } finally {
+            $desktop.Refresh()
+            if (-not $desktop.HasExited) {
+              $closed = $false
+              try { $closed = $desktop.CloseMainWindow() } catch { }
+              if ($closed) { [void]$desktop.WaitForExit(20000) } else { [void]$desktop.WaitForExit(5000) }
+              $desktop.Refresh()
+              if (-not $desktop.HasExited) {
+                & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $desktop.Id /T /F
+                [void]$desktop.WaitForExit(10000)
+              }
+            }
+            $desktop.Dispose()
+          }
+          $items = @(Get-ChildItem -LiteralPath $output -Filter '*.exe' -File)
+          if ($items.Count -ne 1) { throw "Expected one current installer; found $($items.Count)." }
+          $hash = (Get-FileHash -LiteralPath $items[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $signature = Get-AuthenticodeSignature -FilePath $items[0].FullName
+          @(
+            'NoLag 0.1.1 internal NSIS staging build; not lifecycle-verified.'
+            "Source: $env:GITHUB_SHA"
+            "Installer: $($items[0].Name)"
+            "SHA256: $hash"
+            "Authenticode: $($signature.Status)"
+            'WinDivert 2.2.2-A files and signer were verified before packaging.'
+            'Do not disable antivirus or bypass endpoint protection.'
+            'No League/Vanguard compatibility or latency claim.'
+          ) | Set-Content -LiteralPath (Join-Path $output 'BUILD-INFO.txt') -Encoding utf8
+          "$hash  $($items[0].Name)" | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii
+      - name: Upload current installer staging
+        uses: actions/upload-artifact@v4
+        with:
+          name: nolag-nsis-current-staging
+          path: ${{ runner.temp }}/nolag-current-staging/*
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Download last known-good 0.1.0 NSIS installer for upgrade testing
+  build-legacy-fixture:
+    name: Build patched historical 0.1.0 fixture (not original binary)
+    needs: [build-current-installer]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout historical 0.1.0 source
+        uses: actions/checkout@v4
+        with:
+          ref: 8311a2e40abfe4aa3f421b3344ee5779b20d6126
+          path: legacy-src
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            legacy-src -> legacy-src/target
+            legacy-src/apps/desktop/src-tauri -> legacy-src/apps/desktop/src-tauri/target
+      - name: Download verified WinDivert staging
+        uses: actions/download-artifact@v4
+        with:
+          name: nolag-nsis-windivert-staging
+          path: ${{ runner.temp }}/windivert-staging
+      - name: Patch only historical silent installer behavior
+        shell: pwsh
+        run: |
+          $paths = @('./tools/package/Prepare-NoLagLegacyInstallerFixture.ps1', './tools/package/Test-NoLagNSISInstallLifecycle.ps1')
+          foreach ($path in $paths) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; throw "Syntax failed: $path" }
+          }
+          ./tools/package/Prepare-NoLagLegacyInstallerFixture.ps1 -LegacySourceRoot (Join-Path $env:GITHUB_WORKSPACE 'legacy-src')
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'tools\package\Build-NoLagWindows.ps1') -Destination (Join-Path $env:GITHUB_WORKSPACE 'legacy-src\tools\package\Build-NoLagWindows.ps1') -Force
+      - name: Install historical desktop dependencies
+        shell: pwsh
+        working-directory: legacy-src
+        run: pnpm install --frozen-lockfile
+      - name: Build rebuilt 0.1.0 fixture
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'nolag-legacy-fixture'
+          ./legacy-src/tools/package/Build-NoLagWindows.ps1 -WinDivertStagingDirectory (Join-Path $env:RUNNER_TEMP 'windivert-staging') -OutputDirectory $output -SkipDependencyInstall
+          $items = @(Get-ChildItem -LiteralPath $output -Filter '*.exe' -File)
+          if ($items.Count -ne 1) { throw "Expected one rebuilt historical installer; found $($items.Count)." }
+          $fixture = Join-Path $output 'NoLag_0.1.0_x64-legacy-fixture-setup.exe'
+          Move-Item -LiteralPath $items[0].FullName -Destination $fixture -Force
+          $hash = (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant()
+          $signature = Get-AuthenticodeSignature -FilePath $fixture
+          @(
+            'REBUILT LEGACY TEST FIXTURE — NOT THE ORIGINAL SHIPPED 0.1.0 INSTALLER.'
+            'Historical source commit: 8311a2e40abfe4aa3f421b3344ee5779b20d6126'
+            'Patches: /SD IDOK for legacy MB_ICONSTOP; independent registration transcript; explicit exit 1 on failure.'
+            "Fixture SHA256: $hash"
+            "Authenticode: $($signature.Status)"
+            'Application and routing source are historical 0.1.0; package is rebuilt for testing.'
+          ) | Set-Content -LiteralPath (Join-Path $output 'LEGACY-FIXTURE-INFO.txt') -Encoding utf8
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'legacy-src\LEGACY-FIXTURE-NOTES.txt') -Destination $output -Force
+          "$hash  $([IO.Path]::GetFileName($fixture))" | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii
+      - name: Upload rebuilt legacy fixture
+        uses: actions/upload-artifact@v4
+        with:
+          name: nolag-nsis-0.1.0-rebuilt-legacy-fixture
+          path: ${{ runner.temp }}/nolag-legacy-fixture/*
+          if-no-files-found: error
+          retention-days: 14
+
+  diagnose-original-legacy:
+    name: Diagnose original shipped 0.1.0 binary (diagnostic only)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download original shipped 0.1.0
         uses: actions/download-artifact@v4
         with:
           name: nolag-windows-test-installer
           run-id: 51436688620
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: ${{ runner.temp }}/nolag-previous-installer
-
-      - name: Build the per-machine NSIS test installer
+          path: ${{ runner.temp }}/original-0.1.0
+      - name: Reproduce old silent-install hang and capture before termination
         shell: pwsh
+        timeout-minutes: 4
         run: |
-          $outputDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer'
-          ./tools/package/Build-NoLagWindows.ps1 -WinDivertStagingDirectory (Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging') -OutputDirectory $outputDirectory -SkipDependencyInstall
-
-          $appExe = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop\src-tauri\target\x86_64-pc-windows-msvc\release\nolag-desktop.exe'
-          if (-not (Test-Path -LiteralPath $appExe -PathType Leaf)) {
-            throw "The expected desktop executable is missing: $appExe"
-          }
-
-          Write-Host 'Launching the packaged NoLag desktop executable for a Windows startup smoke test...'
-          $appProcess = Start-Process -FilePath $appExe -PassThru
-          try {
-            Start-Sleep -Seconds 8
-            $appProcess.Refresh()
-            if ($appProcess.HasExited) {
-              throw "NoLag desktop exited during startup smoke test with exit code $($appProcess.ExitCode)."
-            }
-            Write-Host "NoLag desktop stayed running after startup (PID $($appProcess.Id))."
-          }
-          finally {
-            $appProcess.Refresh()
-            if (-not $appProcess.HasExited) {
-              Stop-Process -Id $appProcess.Id -Force
-            }
-          }
-
-          $installers = @(Get-ChildItem -LiteralPath $outputDirectory -Filter '*.exe' -File)
-          if ($installers.Count -ne 1 -or $installers[0].Length -le 0) {
-            throw "Expected exactly one non-empty installer; found $($installers.Count)."
-          }
-          $signature = Get-AuthenticodeSignature -FilePath $installers[0].FullName
-          $hash = (Get-FileHash -LiteralPath $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          $info = @(
-            'NoLag internal Windows test installer'
-            "Source commit: $env:GITHUB_SHA"
-            "Installer: $($installers[0].Name)"
-            "SHA256: $hash"
-            "Authenticode status: $($signature.Status)"
-            'Publisher signature: not provided by this internal build'
-            'WinDivert package: upstream 2.2.2-A; binary and driver hashes plus driver signer were verified before packaging'
-            'WebView2: embedded bootstrapper configured; installer still requires internet if runtime is absent'
-            'Desktop executable: Windows process startup smoke test passed before packaging'
-            'Do not install if Microsoft Defender or another endpoint protection product quarantines or blocks any file. Do not disable protection or add exclusions.'
-            'This is a test build. League/Vanguard compatibility and lower in-game latency are not certified.'
-          )
-          $info | Set-Content -LiteralPath (Join-Path $outputDirectory 'BUILD-INFO.txt') -Encoding utf8
-
-      - name: Test real NSIS install, upgrade, reinstall, and uninstall lifecycle
-        shell: pwsh
-        timeout-minutes: 15
-        run: |
-          $current = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer') -Filter '*.exe' -File)
-          $previous = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-previous-installer') -Filter '*.exe' -File)
-          if ($current.Count -ne 1) { throw "Expected one current NSIS installer; found $($current.Count)." }
-          if ($previous.Count -ne 1) { throw "Expected one previous known-good NSIS installer; found $($previous.Count)." }
-          ./tools/package/Test-NoLagNSISInstallLifecycle.ps1 -PreviousInstallerPath $previous[0].FullName -InstallerPath $current[0].FullName
-
-      - name: Upload NSIS lifecycle diagnostics
+          $items = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'original-0.1.0') -Filter '*.exe' -File)
+          if ($items.Count -ne 1) { throw "Expected one original 0.1.0 binary; found $($items.Count)." }
+          ./tools/package/Test-NoLagNSISInstallLifecycle.ps1 -InstallerPath $items[0].FullName -DiagnosticOnly
+      - name: Upload original binary pre-kill diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: nolag-nsis-lifecycle-logs
-          path: ${{ runner.temp }}/NoLag-NSIS-Lifecycle/*.log
+          name: nolag-nsis-original-diagnostics-${{ github.run_id }}
+          path: ${{ runner.temp }}/NoLag-NSIS-Lifecycle/**
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Upload the Windows test installer
+  test-current-clean-lifecycle:
+    name: Test current 0.1.1 clean install and uninstall
+    needs: [build-current-installer]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download current 0.1.1 staging installer
+        uses: actions/download-artifact@v4
+        with:
+          name: nolag-nsis-current-staging
+          path: ${{ runner.temp }}/current-staging
+      - name: Run clean install and uninstall independently
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $items = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'current-staging') -Filter '*.exe' -File)
+          if ($items.Count -ne 1) { throw "Expected one current NSIS installer; found $($items.Count)." }
+          ./tools/package/Test-NoLagNSISInstallLifecycle.ps1 -InstallerPath $items[0].FullName
+      - name: Upload current clean lifecycle diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nolag-nsis-current-clean-diagnostics-${{ github.run_id }}
+          path: ${{ runner.temp }}/NoLag-NSIS-Lifecycle/**
+          if-no-files-found: warn
+          retention-days: 14
+
+  test-legacy-upgrade-lifecycle:
+    name: Test rebuilt 0.1.0 fixture to current 0.1.1 upgrade
+    needs: [build-current-installer, build-legacy-fixture]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download current installer
+        uses: actions/download-artifact@v4
+        with:
+          name: nolag-nsis-current-staging
+          path: ${{ runner.temp }}/current-staging
+      - name: Download rebuilt historical fixture
+        uses: actions/download-artifact@v4
+        with:
+          name: nolag-nsis-0.1.0-rebuilt-legacy-fixture
+          path: ${{ runner.temp }}/legacy-fixture
+      - name: Run fixture install, upgrade, reinstall and final uninstall
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $current = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'current-staging') -Filter '*.exe' -File)
+          $fixture = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'legacy-fixture') -Filter '*legacy-fixture-setup.exe' -File)
+          if ($current.Count -ne 1) { throw "Expected one current installer; found $($current.Count)." }
+          if ($fixture.Count -ne 1) { throw "Expected one rebuilt fixture; found $($fixture.Count)." }
+          ./tools/package/Test-NoLagNSISInstallLifecycle.ps1 -PreviousInstallerPath $fixture[0].FullName -InstallerPath $current[0].FullName
+      - name: Upload legacy upgrade diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nolag-nsis-upgrade-diagnostics-${{ github.run_id }}
+          path: ${{ runner.temp }}/NoLag-NSIS-Lifecycle/**
+          if-no-files-found: warn
+          retention-days: 14
+
+  publish-verified-installer:
+    name: Publish only after all NSIS lifecycle gates pass
+    needs: [build-current-installer, diagnose-original-legacy, test-current-clean-lifecycle, test-legacy-upgrade-lifecycle]
+    runs-on: windows-latest
+    steps:
+      - name: Download current staging installer
+        uses: actions/download-artifact@v4
+        with:
+          name: nolag-nsis-current-staging
+          path: ${{ runner.temp }}/verified
+      - name: Recalculate checksum and record verified gates
+        shell: pwsh
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'verified'
+          $items = @(Get-ChildItem -LiteralPath $directory -Filter '*.exe' -File)
+          if ($items.Count -ne 1) { throw "Expected one current installer; found $($items.Count)." }
+          $hash = (Get-FileHash -LiteralPath $items[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($items[0].Name)" | Set-Content -LiteralPath (Join-Path $directory 'SHA256SUMS.txt') -Encoding ascii
+          @(
+            'Lifecycle gates passed for this 0.1.1 installer:'
+            '- Independent current clean install and uninstall passed.'
+            '- Rebuilt historical 0.1.0 fixture install, upgrade, same-version reinstall and final uninstall passed.'
+            '- Original shipped 0.1.0 diagnostic hang was reproduced and pre-kill state captured; this is diagnostic evidence, not an install pass.'
+            '- WinDivert hashes and pinned kernel-driver signer verified in install checks.'
+            '- Beta: no real League/Vanguard routing acceptance or latency claim.'
+            "Installer SHA256: $hash"
+          ) | Set-Content -LiteralPath (Join-Path $directory 'VALIDATION-GATES.txt') -Encoding utf8
+      - name: Upload lifecycle-verified installer
         uses: actions/upload-artifact@v4
         with:
           name: nolag-windows-test-installer
-          path: ${{ runner.temp }}/nolag-windows-test-installer/*
+          path: ${{ runner.temp }}/verified/*
           if-no-files-found: error
           retention-days: 30

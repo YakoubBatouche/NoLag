@@ -448,6 +448,11 @@ Section Install
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
+  ; Installer hooks may use SetOutPath to unpack helper scripts into $PLUGINSDIR.
+  ; NSIS File commands write to the current output directory, so always restore
+  ; $INSTDIR before copying the desktop executable and Tauri resources.
+  SetOutPath "$INSTDIR"
+
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
   ; Copy main executable

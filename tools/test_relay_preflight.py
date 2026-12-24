@@ -108,3 +108,9 @@ class RelayPreflight(unittest.TestCase):
         self.assertIn("reverse_proxy 127.0.0.1:8091", caddy)
         self.assertNotIn("8090", caddy)
         self.assertNotIn("8088", caddy)
+
+    def test_oci_bootstrap_requires_and_installs_caddyfile(self):
+        bootstrap = (RELAY.parent / "oci" / "bootstrap.sh").read_text(encoding="utf-8")
+        self.assertIn("for required_file in Dockerfile compose.yaml Caddyfile deploy.sh .env.example policy.example.json;", bootstrap)
+        self.assertIn('install -o root -g root -m 0644 "${RELAY_SOURCE}/Caddyfile" /opt/nolag/relay/Caddyfile', bootstrap)
+

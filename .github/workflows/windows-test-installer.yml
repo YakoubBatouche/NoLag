@@ -13,6 +13,17 @@ on:
       - "Cargo.lock"
       - "pnpm-lock.yaml"
       - "package.json"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/windows-test-installer.yml"
+      - "apps/desktop/**"
+      - "crates/**"
+      - "tools/package/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "pnpm-lock.yaml"
+      - "package.json"
   workflow_dispatch:
 
 permissions:
@@ -50,6 +61,25 @@ jobs:
           workspaces: |
             . -> target
             apps/desktop/src-tauri -> target
+
+      - name: Validate Windows PowerShell lifecycle script syntax
+        shell: pwsh
+        run: |
+          $scripts = @(
+            './tools/package/Test-NoLagWindowsInstallLifecycle.ps1',
+            './tools/package/Test-NoLagServiceRecovery.ps1',
+            './apps/desktop/src-tauri/windows/Register-NoLagService.ps1'
+          )
+          foreach ($scriptPath in $scripts) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $scriptPath).Path, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error ('{0}: {1} at line {2}' -f $scriptPath, $_.Message, $_.Extent.StartLineNumber) }
+              throw "PowerShell syntax validation failed: $scriptPath"
+            }
+            Write-Host "PowerShell syntax passed: $scriptPath"
+          }
 
       - name: Test NoLag upgrade and uninstall recovery
         shell: pwsh
@@ -151,6 +181,15 @@ jobs:
           $installers = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer') -Filter '*.msi' -File)
           if ($installers.Count -ne 1) { throw "Expected one MSI for lifecycle testing; found $($installers.Count)." }
           ./tools/package/Test-NoLagWindowsInstallLifecycle.ps1 -InstallerPath $installers[0].FullName
+
+      - name: Upload complete MSI lifecycle diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nolag-msi-lifecycle-diagnostics-${{ github.run_id }}
+          path: ${{ runner.temp }}/NoLag-MSI-Diagnostics/**
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload the Windows MSI installer
         uses: actions/upload-artifact@v4

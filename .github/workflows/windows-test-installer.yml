@@ -2,6 +2,17 @@ name: Build Windows test installer
 # A change to this workflow intentionally triggers the full Windows MSI lifecycle gate on main.
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/windows-test-installer.yml"
+      - "apps/desktop/**"
+      - "crates/**"
+      - "tools/package/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "pnpm-lock.yaml"
+      - "package.json"
   push:
     branches: [main, feature/route-measurements]
     paths:
@@ -30,6 +41,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Node.js and pnpm
         uses: pnpm/action-setup@v4
@@ -94,6 +107,121 @@ jobs:
           $downloadDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windivert-upstream'
           $stagingDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging'
           ./tools/package/Prepare-WinDivert.ps1 -ArchivePath (Join-Path $downloadDirectory 'WinDivert-2.2.2-A.zip') -SourceArchivePath (Join-Path $downloadDirectory 'WinDivert-2.2.2-Source.zip') -OutputDirectory $stagingDirectory
+
+      - name: Build previous MSI for major-upgrade verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $previousCommit = '${{ github.event.pull_request.base.sha }}'
+          if ([string]::IsNullOrWhiteSpace($previousCommit)) {
+            $previousCommit = '${{ github.event.before }}'
+          }
+          if ([string]::IsNullOrWhiteSpace($previousCommit) -or $previousCommit -match '^0+
+          $outputDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer'
+          ./tools/package/Build-NoLagWindows.ps1 -WinDivertStagingDirectory (Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging') -OutputDirectory $outputDirectory -SkipDependencyInstall
+
+          $appExe = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop\src-tauri\target\x86_64-pc-windows-msvc\release\nolag-desktop.exe'
+          if (-not (Test-Path -LiteralPath $appExe -PathType Leaf)) {
+            throw "The expected desktop executable is missing: $appExe"
+          }
+
+          Write-Host 'Launching the packaged NoLag desktop executable for a Windows startup smoke test...'
+          $appProcess = Start-Process -FilePath $appExe -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $appProcess.Refresh()
+            if ($appProcess.HasExited) {
+              throw "NoLag desktop exited during startup smoke test with exit code $($appProcess.ExitCode)."
+            }
+            Write-Host "NoLag desktop stayed running after startup (PID $($appProcess.Id))."
+          }
+          finally {
+            $appProcess.Refresh()
+            if (-not $appProcess.HasExited) {
+              Stop-Process -Id $appProcess.Id -Force
+            }
+          }
+
+          $installers = @(Get-ChildItem -LiteralPath $outputDirectory -Filter '*.msi' -File)
+          if ($installers.Count -ne 1 -or $installers[0].Length -le 0) {
+            throw "Expected exactly one non-empty MSI; found $($installers.Count)."
+          }
+          $signature = Get-AuthenticodeSignature -FilePath $installers[0].FullName
+          $hash = (Get-FileHash -LiteralPath $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $info = @(
+            'NoLag internal Windows test installer'
+            "Source commit: $env:GITHUB_SHA"
+            "Installer: $($installers[0].Name)"
+            "SHA256: $hash"
+            "Authenticode status: $($signature.Status)"
+            'Publisher signature: not provided by this internal build'
+            'WinDivert package: upstream 2.2.2-A; binary and driver hashes plus driver signer were verified before packaging'
+            'WebView2: embedded bootstrapper configured; installer still requires internet if runtime is absent'
+            'Desktop executable: Windows process startup smoke test passed before packaging'
+            'Do not install if Microsoft Defender or another endpoint protection product quarantines or blocks any file. Do not disable protection or add exclusions.'
+            'This is a test build. League/Vanguard compatibility and lower in-game latency are not certified.'
+          )
+          $info | Set-Content -LiteralPath (Join-Path $outputDirectory 'BUILD-INFO.txt') -Encoding utf8
+
+      - name: Run real MSI install, repair, uninstall, and clean reinstall lifecycle
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer') -Filter '*.msi' -File)
+          if ($installers.Count -ne 1) { throw "Expected one MSI for lifecycle testing; found $($installers.Count)." }
+          $previousInfo = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-previous-msi-path.txt') -Raw
+          $previousMsi = $previousInfo.Trim().Substring('Previous MSI: '.Length)
+          if (-not (Test-Path -LiteralPath $previousMsi -PathType Leaf)) { throw "Previous MSI is missing: $previousMsi" }
+          ./tools/package/Test-NoLagWindowsInstallLifecycle.ps1 -InstallerPath $installers[0].FullName -PreviousInstallerPath $previousMsi
+
+      - name: Upload verbose MSI lifecycle logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nolag-msi-lifecycle-logs
+          path: ${{ runner.temp }}/NoLag-MSI-Logs/*.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload the Windows MSI installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: nolag-windows-msi
+          path: ${{ runner.temp }}/nolag-windows-test-installer/*
+          if-no-files-found: error
+          retention-days: 30
+) {
+            $previousCommit = (& git rev-parse HEAD^).Trim()
+          }
+          & git cat-file -e "$previousCommit^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw "Could not resolve the previous source commit: $previousCommit" }
+
+          $previousRoot = Join-Path $env:RUNNER_TEMP 'nolag-previous-source'
+          $previousOutput = Join-Path $env:RUNNER_TEMP 'nolag-previous-msi'
+          $staging = Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging'
+          & git worktree add --detach $previousRoot $previousCommit
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the previous-version Git worktree.' }
+          try {
+            Push-Location $previousRoot
+            try {
+              & pnpm install --frozen-lockfile
+              if ($LASTEXITCODE -ne 0) { throw 'Could not install dependencies for the previous-version source.' }
+              ./tools/package/Build-NoLagWindows.ps1 -WinDivertStagingDirectory $staging -OutputDirectory $previousOutput -SkipDependencyInstall
+              if ($LASTEXITCODE -ne 0) { throw 'Previous-version MSI build failed.' }
+            }
+            finally { Pop-Location }
+          }
+          finally {
+            & git worktree remove --force $previousRoot
+            if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not remove the temporary previous-version worktree.' }
+          }
+
+          $previousInstallers = @(Get-ChildItem -LiteralPath $previousOutput -Filter '*.msi' -File)
+          if ($previousInstallers.Count -ne 1 -or $previousInstallers[0].Length -le 0) {
+            throw "Expected exactly one non-empty previous MSI; found $($previousInstallers.Count)."
+          }
+          Write-Host "Previous MSI ready for major-upgrade test: $($previousInstallers[0].FullName)"
+          "Previous MSI: $($previousInstallers[0].FullName)" | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-previous-msi-path.txt') -Encoding utf8
 
       - name: Build the native WiX MSI
         shell: pwsh

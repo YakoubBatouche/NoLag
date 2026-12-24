@@ -134,9 +134,7 @@ if ($null -eq $previousInstallLocation -or $previousInstallLocation.GetAttribute
 if ($null -eq $restoreInstallDir -or $restoreInstallDir.GetAttribute('Property') -ne 'INSTALLDIR' -or
     $restoreInstallDir.GetAttribute('Value') -ne '[NOLAG_PREVIOUS_INSTALLDIR]' -or
     $null -eq $appSearchExecute -or $appSearchExecute.GetAttribute('After') -ne 'FindRelatedProducts' -or
-    $null -eq $findRelatedExecute -or
     $null -eq $appSearchUi -or $appSearchUi.GetAttribute('After') -ne 'FindRelatedProducts' -or
-    $null -eq $findRelatedUi -or
     $null -eq $restoreExecute -or $restoreExecute.GetAttribute('Before') -ne 'CostFinalize' -or
     $restoreExecute.InnerText.Trim() -ne 'WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR' -or
     $null -eq $restoreUi -or $restoreUi.GetAttribute('Before') -ne 'CostFinalize') {

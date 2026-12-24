@@ -19,6 +19,7 @@ $serviceName = 'NoLagNetworkService'
 $upgradeHelper = Join-Path (Split-Path -Parent $PSScriptRoot) '..\apps\desktop\src-tauri\windows\Prepare-NoLagUpgrade.ps1'
 $upgradeHelper = (Resolve-Path -LiteralPath $upgradeHelper).Path
 $installerDiagnosticLog = Join-Path $env:TEMP 'NoLagInstallerDiagnostics.log'
+$serviceRegistrationLog = Join-Path $env:TEMP 'NoLagServiceRegistration.log'
 $registryView = [Microsoft.Win32.RegistryView]::Registry64
 $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $registryView)
 $uninstallSubkey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\NoLag'
@@ -96,6 +97,13 @@ function Invoke-BoundedInstallerProcess {
             Write-Host "Uninstall registry key exists: $(Test-RegistrySubKeyExists $uninstallSubkey)"
             Write-Host "Protected service registry key exists: $(Test-RegistrySubKeyExists 'SOFTWARE\NoLag')"
             Write-Host '---- End partial NoLag installation state ----'
+            if (Test-Path -LiteralPath $serviceRegistrationLog -PathType Leaf) {
+                Write-Host "---- NoLag service registration log: $serviceRegistrationLog ----"
+                Get-Content -LiteralPath $serviceRegistrationLog -Tail 150 | ForEach-Object { Write-Host $_ }
+                Write-Host '---- End NoLag service registration log ----'
+            } else {
+                Write-Warning 'NoLag service registration log was not created.'
+            }
             if (Test-Path -LiteralPath $installerDiagnosticLog -PathType Leaf) {
                 Write-Host "---- NSIS installer diagnostic log: $installerDiagnosticLog ----"
                 Get-Content -LiteralPath $installerDiagnosticLog -Tail 100 | ForEach-Object { Write-Host $_ }
@@ -215,8 +223,8 @@ try {
         Remove-Item -LiteralPath $preflightMarkers -Recurse -Force -ErrorAction SilentlyContinue
     }
 
-    if (Test-Path -LiteralPath $installerDiagnosticLog) {
-        Remove-Item -LiteralPath $installerDiagnosticLog -Force
+    foreach ($diagnostic in @($installerDiagnosticLog, $serviceRegistrationLog)) {
+        if (Test-Path -LiteralPath $diagnostic) { Remove-Item -LiteralPath $diagnostic -Force }
     }
 
     # Reproduce the user's failure: a failed old uninstall left only the Tauri

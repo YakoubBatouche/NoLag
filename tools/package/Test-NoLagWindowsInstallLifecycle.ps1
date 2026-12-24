@@ -519,7 +519,14 @@ function Test-NoLagUninstalled {
     if ($null -ne $service) {
         throw "[$Phase] MSI left $script:ServiceName registered."
     }
-    foreach ($file in @($script:DesktopExe, $script:ServiceExe, $script:DriverSys)) {
+    foreach ($file in @(
+        $script:DesktopExe,
+        $script:ServiceExe,
+        $script:DriverDll,
+        $script:DriverSys,
+        $script:Manifest,
+        $script:License
+    )) {
         if (Test-Path -LiteralPath $file) {
             throw "[$Phase] MSI left an installed file behind: $file"
         }
@@ -548,13 +555,39 @@ try {
     }
 
     Write-Host "Testing native MSI ProductCode $script:ProductCode"
+    Write-Host "Expected NoLag service SHA-256: $script:ExpectedServiceSha256"
+    Write-Host "Expected WinDivert license SHA-256: $script:ExpectedLicenseSha256"
+
     Invoke-Msi -Operation Install -Phase 'fresh-install'
     Wait-NoLagServiceRunning -Phase 'fresh-install'
     Test-NoLagInstalled -Phase 'fresh-install'
 
-    Invoke-Msi -Operation Repair -Phase 'in-place-repair'
-    Wait-NoLagServiceRunning -Phase 'in-place-repair'
-    Test-NoLagInstalled -Phase 'in-place-repair'
+    # A missing file that is the KeyPath of a non-service MSI component forces
+    # normal resiliency repair without forcing replacements of every service and
+    # driver binary. This proves omus does real work rather than skipping repair.
+    if (-not (Test-Path -LiteralPath $script:License -PathType Leaf)) {
+        throw 'Fresh install did not place the NoLag third-party license resource.'
+    }
+    Remove-Item -LiteralPath $script:License -Force
+    if (Test-Path -LiteralPath $script:License) {
+        throw 'Could not remove the non-service MSI license resource before normal repair.'
+    }
+    Write-Host "[normal-repair-missing-license] Deliberately removed non-service component key path: $script:License"
+    Invoke-Msi -Operation Repair -Phase 'normal-repair-missing-license'
+    Wait-NoLagServiceRunning -Phase 'normal-repair-missing-license'
+    Test-NoLagInstalled -Phase 'normal-repair-missing-license'
+    $restoredLicenseHash = (Get-FileHash -LiteralPath $script:License -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($restoredLicenseHash -ne $script:ExpectedLicenseSha256) {
+        throw 'Normal REINSTALLMODE=omus repair did not restore the exact missing license resource.'
+    }
+    Write-Host '[normal-repair-missing-license] PASS: missing non-service component key path was restored.'
+
+    # Retain a distinct forced-replacement pass. The verbose MSI log must show
+    # StopServices -> InstallFiles -> StartServices, and the service/driver/
+    # resource files must finish with the exact staged-package hashes.
+    Invoke-Msi -Operation ForceRepair -Phase 'forced-replacement-repair'
+    Wait-NoLagServiceRunning -Phase 'forced-replacement-repair'
+    Test-NoLagInstalled -Phase 'forced-replacement-repair'
 
     Invoke-Msi -Operation Uninstall -Phase 'first-uninstall'
     Test-NoLagUninstalled -Phase 'first-uninstall'
@@ -563,10 +596,10 @@ try {
     Wait-NoLagServiceRunning -Phase 'clean-reinstall'
     Test-NoLagInstalled -Phase 'clean-reinstall'
 
-    Invoke-Msi -Operation Uninstall -Phase 'second-uninstall'
-    Test-NoLagUninstalled -Phase 'second-uninstall'
+    Invoke-Msi -Operation Uninstall -Phase 'final-uninstall'
+    Test-NoLagUninstalled -Phase 'final-uninstall'
 
-    Write-Host 'PASS: Windows Installer fresh install, repair, uninstall, clean reinstall, and final removal all passed.'
+    Write-Host 'PASS: fresh install, actual omus missing-resource repair, amus forced replacement, uninstall, clean reinstall, and final uninstall all passed.'
 }
 catch {
     $failure = $_
@@ -578,25 +611,25 @@ catch {
     }
 
     try {
-        Write-Host '---- Service Control Manager snapshot ----'
+        [void](Save-NoLagInstallerSnapshot -Phase 'failure-final-snapshot')
+        $scPath = Join-Path $script:DiagnosticsDirectory 'service-control-on-failure.txt'
         & (Join-Path $env:SystemRoot 'System32\sc.exe') queryex $script:ServiceName 2>&1 |
-            ForEach-Object { Write-Host ([string]$_) }
+            Out-File -LiteralPath $scPath -Encoding UTF8
+        & (Join-Path $env:SystemRoot 'System32\tasklist.exe') /v /fo csv 2>&1 |
+            Out-File -LiteralPath (Join-Path $script:DiagnosticsDirectory 'tasklist-on-failure.csv') -Encoding UTF8
+        Write-Host "Complete diagnostic bundle is in $script:DiagnosticsDirectory"
+        Get-ChildItem -LiteralPath $script:DiagnosticsDirectory -File |
+            ForEach-Object { Write-Host ("Diagnostic: " + $_.Name + " (" + $_.Length + " bytes)") }
     }
     catch {
-        Write-Host "Could not collect service diagnostics: $($_.Exception.Message)"
+        Write-Host "Could not collect one or more final diagnostics: $($_.Exception.Message)"
     }
 
-    foreach ($log in @(Get-ChildItem -LiteralPath $env:TEMP -Filter 'NoLag-MSI-*.log' -File -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 2)) {
-        Write-Host "---- Tail of MSI log: $($log.FullName) ----"
-        Get-Content -LiteralPath $log.FullName -Tail 100 -ErrorAction SilentlyContinue |
-            ForEach-Object { Write-Host ([string]$_) }
-        Write-Host '---- End MSI log ----'
-    }
     throw
 }
 finally {
-    $script:RegistryBase.Dispose()
+    try { $script:RegistryBase.Dispose() } catch { }
+    try { Stop-Transcript | Out-Null } catch { }
 }
  -or
         (-not [string]::IsNullOrWhiteSpace($_.ExecutablePath) -and

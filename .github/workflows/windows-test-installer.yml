@@ -26,6 +26,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -99,6 +100,14 @@ jobs:
           $stagingDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging'
           ./tools/package/Prepare-WinDivert.ps1 -ArchivePath (Join-Path $downloadDirectory 'WinDivert-2.2.2-A.zip') -SourceArchivePath (Join-Path $downloadDirectory 'WinDivert-2.2.2-Source.zip') -OutputDirectory $stagingDirectory
 
+      - name: Download last known-good 0.1.0 NSIS installer for upgrade testing
+        uses: actions/download-artifact@v4
+        with:
+          name: nolag-windows-test-installer
+          run-id: 51436688620
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/nolag-previous-installer
+
       - name: Build the per-machine NSIS test installer
         shell: pwsh
         run: |
@@ -147,6 +156,25 @@ jobs:
             'This is a test build. League/Vanguard compatibility and lower in-game latency are not certified.'
           )
           $info | Set-Content -LiteralPath (Join-Path $outputDirectory 'BUILD-INFO.txt') -Encoding utf8
+
+      - name: Test real NSIS install, upgrade, reinstall, and uninstall lifecycle
+        shell: pwsh
+        timeout-minutes: 45
+        run: |
+          $current = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer') -Filter '*.exe' -File)
+          $previous = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-previous-installer') -Filter '*.exe' -File)
+          if ($current.Count -ne 1) { throw "Expected one current NSIS installer; found $($current.Count)." }
+          if ($previous.Count -ne 1) { throw "Expected one previous known-good NSIS installer; found $($previous.Count)." }
+          ./tools/package/Test-NoLagNSISInstallLifecycle.ps1 -PreviousInstallerPath $previous[0].FullName -InstallerPath $current[0].FullName
+
+      - name: Upload NSIS lifecycle diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nolag-nsis-lifecycle-logs
+          path: ${{ runner.temp }}/NoLag-NSIS-Lifecycle/*.log
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload the Windows test installer
         uses: actions/upload-artifact@v4

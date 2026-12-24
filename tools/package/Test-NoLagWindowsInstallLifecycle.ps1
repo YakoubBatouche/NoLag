@@ -187,10 +187,10 @@ function Invoke-Msi {
         }
         if (Test-Path -LiteralPath $logPath -PathType Leaf) {
             $logText = Get-Content -LiteralPath $logPath -Raw
-            if ($logText -match '(?im)Property\\(S\\):\\s*ReplacedInUseFiles\\s*=\\s*[1-9][0-9]*') {
+            if ($logText -match '(?im)Property\(S\):\s*ReplacedInUseFiles\s*=\s*[1-9][0-9]*') {
                 throw "[$Phase] Windows Installer reported ReplacedInUseFiles in $logPath."
             }
-            if ($logText -match '(?im)Windows Installer requires a system restart|MainEngineThread is returning 3010|Restart required\\.') {
+            if ($logText -match '(?im)Windows Installer requires a system restart|MainEngineThread is returning 3010|Restart required\.') {
                 throw "[$Phase] Windows Installer log contains a reboot request: $logPath"
             }
         } else {
@@ -326,7 +326,7 @@ function Test-NoLagUninstalled {
             $driverImage = [string]$driverServiceKey.GetValue('ImagePath')
             $driverImage = $driverImage.Trim().Trim('"').Replace('\\??\\', '').Replace('\\\\?\\', '')
             if ($driverImage -and [System.IO.Path]::GetFullPath($driverImage).StartsWith(
-                $script:InstallRoot.TrimEnd('\\') + '\\',
+                $script:InstallRoot.TrimEnd('\') + '\',
                 [System.StringComparison]::OrdinalIgnoreCase
             )) {
                 throw "[$Phase] WinDivert kernel service still points into the removed NoLag installation: $driverImage"

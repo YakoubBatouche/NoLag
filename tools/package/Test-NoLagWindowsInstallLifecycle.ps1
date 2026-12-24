@@ -87,6 +87,106 @@ if ($script:ProductCode -eq $script:PreviousProductCode) {
 Write-Host "Current MSI ProductCode: $script:ProductCode"
 Write-Host "Previous MSI ProductCode: $script:PreviousProductCode"
 
+function Get-MsiTableRows {
+    param(
+        [Parameter(Mandatory = $true)][string]$MsiPath,
+        [Parameter(Mandatory = $true)][string]$Query,
+        [Parameter(Mandatory = $true)][string[]]$Columns,
+        [int[]]$IntegerColumns = @()
+    )
+    $installerCom = $null
+    $database = $null
+    $view = $null
+    $rows = New-Object System.Collections.Generic.List[object]
+    try {
+        $installerCom = New-Object -ComObject WindowsInstaller.Installer
+        $database = $installerCom.OpenDatabase($MsiPath, 0)
+        $view = $database.OpenView($Query)
+        $view.Execute()
+        while ($true) {
+            $record = $view.Fetch()
+            if ($null -eq $record) { break }
+            try {
+                $row = [ordered]@{}
+                for ($index = 0; $index -lt $Columns.Count; $index++) {
+                    $columnNumber = $index + 1
+                    if ($IntegerColumns -contains $columnNumber) {
+                        $row[$Columns[$index]] = [int]$record.IntegerData($columnNumber)
+                    } else {
+                        $row[$Columns[$index]] = [string]$record.StringData($columnNumber)
+                    }
+                }
+                $rows.Add([pscustomobject]$row)
+            }
+            finally {
+                if ([System.Runtime.InteropServices.Marshal]::IsComObject($record)) {
+                    [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($record)
+                }
+            }
+        }
+        return @($rows.ToArray())
+    }
+    finally {
+        foreach ($comObject in @($view, $database, $installerCom)) {
+            if ($null -ne $comObject -and [System.Runtime.InteropServices.Marshal]::IsComObject($comObject)) {
+                [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($comObject)
+            }
+        }
+    }
+}
+
+function Test-BuiltMsiTables {
+    $q = [string][char]96
+    $binaryQuery = "SELECT $q" + "Name" + "$q FROM $q" + "Binary" + "$q WHERE $q" + "Name" + "$q='NoLagHelper'"
+    $binary = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $binaryQuery -Columns @('Name'))
+    if ($binary.Count -ne 1 -or $binary[0].Name -ne 'NoLagHelper') {
+        throw 'The built MSI Binary table does not contain the embedded NoLagHelper executable.'
+    }
+
+    $actions = @{}
+    foreach ($actionName in @('NoLagReleaseDriver', 'NoLagRollbackStart', 'NoLagPurge')) {
+        $query = "SELECT $q" + "Action" + "$q, $q" + "Type" + "$q, $q" + "Source" + "$q, $q" + "Target" + "$q FROM $q" + "CustomAction" + "$q WHERE $q" + "Action" + "$q='" + $actionName + "'"
+        $rows = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $query -Columns @('Action','Type','Source','Target') -IntegerColumns @(2))
+        if ($rows.Count -ne 1 -or $rows[0].Source -ne 'NoLagHelper') {
+            throw "The built MSI CustomAction table has an invalid $actionName row."
+        }
+        $actions[$actionName] = $rows[0]
+    }
+    if ($actions['NoLagReleaseDriver'].Target -ne '--release-driver "[INSTALLDIR]."' -or
+        $actions['NoLagRollbackStart'].Target -ne '--start-service' -or
+        $actions['NoLagPurge'].Target -ne '--purge-config') {
+        throw 'The built MSI custom-action command lines do not match the NoLag helper contract.'
+    }
+
+    $sequence = @{}
+    foreach ($actionName in @('NoLagRollbackStart','NoLagReleaseDriver','NoLagPurge','RemoveExistingProducts','RemoveRegistryValues')) {
+        $query = "SELECT $q" + "Action" + "$q, $q" + "Condition" + "$q, $q" + "Sequence" + "$q FROM $q" + "InstallExecuteSequence" + "$q WHERE $q" + "Action" + "$q='" + $actionName + "'"
+        $rows = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $query -Columns @('Action','Condition','Sequence') -IntegerColumns @(3))
+        if ($rows.Count -ne 1) {
+            throw "The built MSI InstallExecuteSequence table does not contain exactly one $actionName row."
+        }
+        $sequence[$actionName] = $rows[0]
+    }
+    if ($sequence['NoLagRollbackStart'].Sequence -ge $sequence['NoLagReleaseDriver'].Sequence -or
+        $sequence['NoLagReleaseDriver'].Sequence -ge $sequence['RemoveExistingProducts'].Sequence -or
+        $sequence['NoLagPurge'].Sequence -le $sequence['RemoveRegistryValues'].Sequence) {
+        throw 'The built MSI sequence order is unsafe: verify rollback, driver release, RemoveExistingProducts, and config purge order.'
+    }
+    if ($sequence['NoLagRollbackStart'].Condition -ne 'Installed OR WIX_UPGRADE_DETECTED' -or
+        $sequence['NoLagReleaseDriver'].Condition -ne 'Installed OR WIX_UPGRADE_DETECTED' -or
+        $sequence['NoLagPurge'].Condition -ne 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE') {
+        throw 'The built MSI custom-action conditions do not match the safe repair/upgrade/uninstall policy.'
+    }
+
+    $directoryQuery = "SELECT $q" + "Directory_Parent" + "$q, $q" + "DefaultDir" + "$q FROM $q" + "Directory" + "$q WHERE $q" + "Directory" + "$q='INSTALLDIR'"
+    $directory = @(Get-MsiTableRows -MsiPath $script:InstallerPath -Query $directoryQuery -Columns @('Parent','DefaultDir'))
+    if ($directory.Count -ne 1 -or $directory[0].Parent -notin @('ProgramFiles64Folder','ProgramFilesFolder')) {
+        throw 'The built MSI INSTALLDIR is not rooted under Program Files.'
+    }
+    Write-Host "Built MSI tables verified: rollback=$($sequence['NoLagRollbackStart'].Sequence), release=$($sequence['NoLagReleaseDriver'].Sequence), RemoveExistingProducts=$($sequence['RemoveExistingProducts'].Sequence), RemoveRegistryValues=$($sequence['RemoveRegistryValues'].Sequence), purge=$($sequence['NoLagPurge'].Sequence)."
+    Write-Host "INSTALLDIR table: parent=$($directory[0].Parent), default=$($directory[0].DefaultDir)."
+}
+
 function Get-NoLagArpEntries {
     $paths = @(
         'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -366,6 +466,7 @@ try {
         throw 'Unexpected pre-existing NoLag machine settings key.'
     }
 
+    Test-BuiltMsiTables
     Write-Host "Testing current MSI ProductCode $script:ProductCode and previous MSI ProductCode $script:PreviousProductCode"
     Invoke-Msi -Operation Install -Phase 'fresh-install'
     Wait-NoLagServiceRunning -Phase 'fresh-install'

@@ -2,7 +2,7 @@
 
 NoLag is a Windows game-network optimizer designed to improve the route used by a selected game's UDP traffic. It is not a general-purpose VPN: unrelated applications and normal browsing must remain on the default network.
 
-> **Current status: the Windows Connect/Disconnect service path and exact-flow WinDivert bridge are wired, but NoLag is not yet a ready-to-test game optimizer.** The service requires verified external driver files, a valid signed session provision, a running relay and a verified game UDP allowlist. A self-hosted session provisioner is included; there is no hosted account/licensing coordinator, deployed relay, signed product installer or physical Windows acceptance yet. The browser UI is a clearly labelled simulation and is not proof of lower ping.
+> **Current status: NoLag is still an internal test build, not a finished or certified game optimizer.** The Windows Connect/Disconnect service path and exact-flow WinDivert bridge are implemented, and the native MSI packaging/lifecycle workflow is being validated. A usable session still requires a running relay, a signed session provision and live game-flow observations. Oracle Cloud Infrastructure (OCI) is the selected relay host; no AWS account or AWS server is required. The OCI guide prepares a VM after you create it, but no live VM or production relay is provisioned by this repository. The installer is not publisher-signed, and physical Windows, anti-cheat and real-game latency acceptance remain outstanding. The browser preview uses simulated measurements and is not proof of lower ping.
 
 ## Implemented foundations
 
@@ -49,7 +49,7 @@ See [tools/probe/README.md](tools/probe/README.md). The probe measures only the 
 
 ## Run the relay bootstrap
 
-See [deploy/relay/README.md](deploy/relay/README.md). The relay refuses to start with the empty example policy. The repository publishes Docker images to GHCR and contains a hardened Compose deployment script, but the live service still requires a VPS, verified game destination CIDRs and ports, real provisioning secrets and end-to-end testing. A self-hosted operator provisioner can issue signed short-lived sessions through the loopback relay admin API; it is not a hosted account/licensing service.
+See [the Oracle Cloud VM guide](deploy/oci/README.md) and [relay deployment reference](deploy/relay/README.md). The selected deployment uses strict signed per-session UDP destinations; do not invent or add broad static game-server ranges. The repository publishes multi-architecture Docker images to GHCR and includes a hardened OCI bootstrap and Compose deployment script, but the live service still requires an OCI VM that you create, real provisioning secrets and end-to-end testing. A self-hosted single-device coordinator can issue signed short-lived sessions; it is not a hosted account/licensing service.
 
 ## Safety
 

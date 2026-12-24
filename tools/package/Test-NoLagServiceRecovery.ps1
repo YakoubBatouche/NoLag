@@ -69,7 +69,7 @@ foreach ($required in @(
     'Prepare-NoLagUpgrade.ps1',
     'NSIS_HOOK_PREUNINSTALL',
     'Remove-NoLagService.ps1',
-    'WindowsPowerShell\\v1.0\\powershell.exe',
+    'WindowsPowerShell\v1.0\powershell.exe',
     'nolag_upgrade_helper_ready',
     'NoLag upgrade preflight returned exit code',
     'NoLag service registration returned exit code',

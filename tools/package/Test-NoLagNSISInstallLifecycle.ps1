@@ -237,6 +237,7 @@ function Save-NoLagInstallerTimeoutDiagnostics {
     $scm = @(Get-CimInstance -ClassName Win32_Service -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -match '(?i)NoLag|WinDivert' -or $_.DisplayName -match '(?i)NoLag|WinDivert' } |
         Select-Object Name, DisplayName, State, Status, StartMode, StartName, ProcessId, PathName, ExitCode, ServiceSpecificExitCode)
+
     $scSnapshots = @()
     foreach ($serviceName in @('NoLagNetworkService', 'WinDivert')) {
         $scSnapshots += [pscustomobject]@{
@@ -275,6 +276,55 @@ function Save-NoLagInstallerTimeoutDiagnostics {
             Select-Object FullName, Length, LastWriteTimeUtc)
     }
 
+    # NSIS extracts PREINSTALL payloads into a temporary ns*.tmp plugin directory.
+    # Preserve the actual helper script and helper-owned logs before taskkill
+    # removes that directory. The pre-kill JSON also records each original path/hash.
+    $tempRoots = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like 'ns*' -or $_.Name -like 'NoLag*' })
+    $tempHelperFiles = New-Object System.Collections.Generic.List[object]
+    $copyIndex = 0
+    foreach ($tempRoot in $tempRoots) {
+        $matches = @(Get-ChildItem -LiteralPath $tempRoot.FullName -File -Recurse -Force -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.Name -match '^(Prepare-NoLagUpgrade|Register-NoLagService|Remove-NoLagService)\.ps1$' -or
+                $_.Name -match '^NoLag.*\.log$'
+            })
+        foreach ($file in $matches) {
+            $copyIndex++
+            $destinationName = switch -Regex ($file.Name) {
+                '^Prepare-NoLagUpgrade\.ps1$' { 'original-0.1.0-Prepare-NoLagUpgrade.ps1'; break }
+                '^Register-NoLagService\.ps1$' { 'original-0.1.0-Register-NoLagService.ps1'; break }
+                '^Remove-NoLagService\.ps1$' { 'original-0.1.0-Remove-NoLagService.ps1'; break }
+                default { "original-0.1.0-temp-helper-$copyIndex-$($file.Name)" }
+            }
+            $destinationPath = Join-Path $LogDirectory $destinationName
+            Copy-Item -LiteralPath $file.FullName -Destination $destinationPath -Force
+            $tempHelperFiles.Add([pscustomobject]@{
+                OriginalPath = $file.FullName
+                CapturedPath = $destinationPath
+                Name = $file.Name
+                Length = $file.Length
+                LastWriteTimeUtc = $file.LastWriteTimeUtc
+                SHA256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            })
+        }
+    }
+
+    $tempLogs = @(Get-ChildItem -LiteralPath $env:TEMP -File -Filter 'NoLag*.log' -Force -ErrorAction SilentlyContinue)
+    foreach ($file in $tempLogs) {
+        $copyIndex++
+        $destinationPath = Join-Path $LogDirectory "original-0.1.0-temp-log-$copyIndex-$($file.Name)"
+        Copy-Item -LiteralPath $file.FullName -Destination $destinationPath -Force
+        $tempHelperFiles.Add([pscustomobject]@{
+            OriginalPath = $file.FullName
+            CapturedPath = $destinationPath
+            Name = $file.Name
+            Length = $file.Length
+            LastWriteTimeUtc = $file.LastWriteTimeUtc
+            SHA256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        })
+    }
+
     $snapshot = [pscustomobject]@{
         CapturedAtUtc = [DateTime]::UtcNow.ToString('o')
         Phase = $Phase
@@ -286,76 +336,101 @@ function Save-NoLagInstallerTimeoutDiagnostics {
         ServiceControlManager = $scSnapshots
         ServiceRegistry = $registrySnapshots
         InstallFiles = $installFiles
+        TemporaryHelperFiles = @($tempHelperFiles.ToArray())
+        NSISTemporaryDirectories = @($tempRoots | Select-Object -ExpandProperty FullName)
         InstallDirectoryExists = (Test-Path -LiteralPath $InstallRoot -PathType Container)
         UninstallerExists = (Test-Path -LiteralPath $Uninstaller -PathType Leaf)
     }
     $snapshotPath = Join-Path $LogDirectory "$phaseName-before-kill.json"
     $snapshot | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $snapshotPath -Encoding UTF8
-    Write-Host "[$Phase] Pre-kill process/window/SCM snapshot saved: $snapshotPath"
+    Write-Host "[$Phase] Pre-kill process/window/SCM/temp-helper snapshot saved: $snapshotPath"
     foreach ($window in $windows) {
         Write-Host "[$Phase] WINDOW PID=$($window.ProcessId) Visible=$($window.Visible) Class='$($window.ClassName)' Title='$($window.Title)'"
     }
     foreach ($service in $scm) {
         Write-Host "[$Phase] SERVICE $($service.Name) State=$($service.State) PID=$($service.ProcessId) Start=$($service.StartMode) Account=$($service.StartName) Path=$($service.PathName)"
     }
-
-    # Preserve helper diagnostics separately from the PowerShell lifecycle transcript.
-    $helperCandidates = @(
-        (Join-Path $env:TEMP 'NoLagLegacyFixtureRegistration.log'),
-        (Join-Path $env:TEMP 'NoLagServiceRegistration.log'),
-        (Join-Path $env:TEMP 'NoLagServiceRemoval.log'),
-        (Join-Path $env:TEMP 'NoLagInstallerDiagnostics.log'),
-        (Join-Path $InstallRoot 'NoLagLegacyFixtureRegistration.log')
-    )
-    foreach ($helperPath in $helperCandidates | Select-Object -Unique) {
-        if (Test-Path -LiteralPath $helperPath -PathType Leaf) {
-            $destination = Join-Path $LogDirectory "$phaseName-helper-$([IO.Path]::GetFileName($helperPath))"
-            Copy-Item -LiteralPath $helperPath -Destination $destination -Force
-            Write-Host "[$Phase] Independent helper log copied: $destination"
-        }
+    foreach ($file in $tempHelperFiles) {
+        Write-Host "[$Phase] TEMP HELPER $($file.Name) SHA256=$($file.SHA256) captured=$($file.CapturedPath)"
     }
-    if (-not (@($helperCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }).Count -gt 0)) {
-        "No helper-owned log file was produced before timeout. Installer diagnostics are captured separately in the pre-kill snapshot." |
+    if (-not ($tempHelperFiles | Where-Object { $_.Name -eq 'Prepare-NoLagUpgrade.ps1' })) {
+        'The original installer plugin directory did not expose Prepare-NoLagUpgrade.ps1 before termination.' |
+            Set-Content -LiteralPath (Join-Path $LogDirectory "$phaseName-prepare-helper-not-found.txt") -Encoding UTF8
+    }
+    if (-not ($tempHelperFiles | Where-Object { $_.Name -match '^NoLag.*\.log$' })) {
+        'No helper-owned NoLag*.log file existed before termination; the historical helper source did not provide an independent transcript.' |
             Set-Content -LiteralPath (Join-Path $LogDirectory "$phaseName-helper-logs-absent.txt") -Encoding UTF8
     }
 }
 
 function Invoke-LegacyRegistrationHelperProbe {
-    $legacyHelper = Join-Path $InstallRoot 'scripts\Register-NoLagService.ps1'
-    if (-not (Test-Path -LiteralPath $legacyHelper -PathType Leaf)) {
-        'The original installer did not leave scripts\Register-NoLagService.ps1 in the install tree.' |
-            Set-Content -LiteralPath (Join-Path $LogDirectory 'original-0.1.0-registration-helper-absent.txt') -Encoding UTF8
-        Write-Warning 'Original 0.1.0 registration helper was not present after the installer hang.'
-        return
+    # PREINSTALL is implicated when only uninstall.exe exists and the service
+    # and installed scripts folder are absent. Prefer the exact helper extracted
+    # from the old NSIS plugin directory before the parent process was killed.
+    $prepareHelper = Join-Path $LogDirectory 'original-0.1.0-Prepare-NoLagUpgrade.ps1'
+    $prepareFallback = Join-Path $PSScriptRoot '..\apps\desktop\src-tauri\windows\Prepare-NoLagUpgrade.ps1'
+    if (-not (Test-Path -LiteralPath $prepareHelper -PathType Leaf) -and
+        (Test-Path -LiteralPath $prepareFallback -PathType Leaf)) {
+        $prepareHelper = (Resolve-Path -LiteralPath $prepareFallback).Path
+        'The exact NSIS plugin payload was unavailable; this probe uses the historical helper source in the checkout as a labelled fallback.' |
+            Set-Content -LiteralPath (Join-Path $LogDirectory 'original-0.1.0-prepare-helper-source-fallback.txt') -Encoding UTF8
     }
 
-    $helperCopy = Join-Path $LogDirectory 'original-0.1.0-Register-NoLagService.ps1'
-    Copy-Item -LiteralPath $legacyHelper -Destination $helperCopy -Force
-    $wrapperPath = Join-Path $LogDirectory 'Invoke-OriginalLegacyRegistrationProbe.ps1'
-    $transcriptPath = Join-Path $LogDirectory 'original-0.1.0-registration-helper-transcript.log'
-    $stdoutPath = Join-Path $LogDirectory 'original-0.1.0-registration-helper-stdout.log'
-    $stderrPath = Join-Path $LogDirectory 'original-0.1.0-registration-helper-stderr.log'
+    $registrationHelper = Join-Path $InstallRoot 'scripts\Register-NoLagService.ps1'
+    $probes = @()
+    if (Test-Path -LiteralPath $prepareHelper -PathType Leaf) {
+        $probes += [pscustomobject]@{ Name = 'Prepare-NoLagUpgrade'; Path = $prepareHelper; Kind = 'Prepare' }
+    } else {
+        'No extracted or fallback Prepare-NoLagUpgrade.ps1 was available for an independent probe.' |
+            Set-Content -LiteralPath (Join-Path $LogDirectory 'original-0.1.0-prepare-helper-absent.txt') -Encoding UTF8
+    }
+    if (Test-Path -LiteralPath $registrationHelper -PathType Leaf) {
+        $probes += [pscustomobject]@{ Name = 'Register-NoLagService'; Path = $registrationHelper; Kind = 'Register' }
+    } else {
+        'Register-NoLagService.ps1 was absent. The pre-kill snapshot shows POSTINSTALL service registration was not reached.' |
+            Set-Content -LiteralPath (Join-Path $LogDirectory 'original-0.1.0-registration-helper-absent.txt') -Encoding UTF8
+    }
 
-    $wrapper = @'
+    foreach ($item in $probes) {
+        $probeName = $item.Name
+        $helperCopy = Join-Path $LogDirectory "original-0.1.0-$probeName.ps1"
+        if ($item.Path -ne $helperCopy) {
+            Copy-Item -LiteralPath $item.Path -Destination $helperCopy -Force
+        }
+        $wrapperPath = Join-Path $LogDirectory "Invoke-OriginalLegacy-$probeName.ps1"
+        $transcriptPath = Join-Path $LogDirectory "original-0.1.0-$probeName-transcript.log"
+        $stdoutPath = Join-Path $LogDirectory "original-0.1.0-$probeName-stdout.log"
+        $stderrPath = Join-Path $LogDirectory "original-0.1.0-$probeName-stderr.log"
+
+        $wrapper = @'
 [CmdletBinding()]
 param(
+    [Parameter(Mandatory = $true)][string]$Mode,
     [Parameter(Mandatory = $true)][string]$InstallRoot,
     [Parameter(Mandatory = $true)][string]$HelperPath,
+    [Parameter(Mandatory = $true)][string]$MarkerDirectory,
     [Parameter(Mandatory = $true)][string]$TranscriptPath
 )
 $ErrorActionPreference = 'Stop'
 try { Start-Transcript -LiteralPath $TranscriptPath -Force | Out-Null }
 catch { Write-Warning "Could not start independent helper transcript: $($_.Exception.Message)" }
 try {
-    Write-Host "Re-running the exact extracted historical registration helper after the original NSIS process was captured and stopped."
+    Write-Host "Re-running extracted historical helper in a separate diagnostic process."
+    Write-Host "Mode=$Mode"
     Write-Host "HelperPath=$HelperPath"
     Write-Host "InstallRoot=$InstallRoot"
-    & $HelperPath -InstallRoot $InstallRoot
+    if ($Mode -eq 'Prepare') {
+        & $HelperPath -InstallRoot $InstallRoot -MarkerDirectory $MarkerDirectory
+    } elseif ($Mode -eq 'Register') {
+        & $HelperPath -InstallRoot $InstallRoot
+    } else {
+        throw "Unsupported helper mode: $Mode"
+    }
     exit 0
 }
 catch {
     $failure = $_
-    Write-Host "LEGACY REGISTRATION HELPER FAILED: $($failure.Exception.GetType().FullName): $($failure.Exception.Message)"
+    Write-Host "LEGACY HELPER FAILED: $($failure.Exception.GetType().FullName): $($failure.Exception.Message)"
     if ($failure.ScriptStackTrace) { Write-Host "Helper stack: $($failure.ScriptStackTrace)" }
     if ($failure.Exception.InnerException) { Write-Host "Inner exception: $($failure.Exception.InnerException.Message)" }
     exit 1
@@ -364,38 +439,40 @@ finally {
     try { Stop-Transcript | Out-Null } catch { }
 }
 '@
-    Set-Content -LiteralPath $wrapperPath -Value $wrapper -Encoding UTF8
+        Set-Content -LiteralPath $wrapperPath -Value $wrapper -Encoding UTF8
 
-    $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    if (-not (Test-Path -LiteralPath $powerShell -PathType Leaf)) {
-        throw 'Windows PowerShell 5.1 was not found for the independent legacy helper probe.'
-    }
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $wrapperPath +
-        '" -InstallRoot "' + $InstallRoot + '" -HelperPath "' + $helperCopy +
-        '" -TranscriptPath "' + $transcriptPath + '"'
-    Write-Host 'Running a separate post-capture probe of the extracted legacy service-registration helper.'
-    $probe = Start-Process -FilePath $powerShell -ArgumentList $arguments -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
-    try {
-        if (-not $probe.WaitForExit(45000)) {
-            $probePid = $probe.Id
-            $probeTree = @(Get-NoLagProcessTreeSnapshot -RootProcessId $probePid)
-            $probeTree | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $LogDirectory 'original-0.1.0-registration-probe-timeout-process-tree.json') -Encoding UTF8
-            Write-Warning "The independent legacy helper probe also timed out (PID $probePid); capturing its tree before terminating it."
-            & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $probePid /T /F 2>&1 |
-                ForEach-Object { Write-Host ([string]$_) }
-        } else {
-            $probe.Refresh()
-            Write-Host "Independent legacy registration helper probe exit code: $($probe.ExitCode)"
+        $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        if (-not (Test-Path -LiteralPath $powerShell -PathType Leaf)) {
+            throw 'Windows PowerShell 5.1 was not found for the independent legacy helper probe.'
         }
-    } finally {
-        $probe.Dispose()
-    }
+        $arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $wrapperPath +
+            '" -Mode ' + $item.Kind + ' -InstallRoot "' + $InstallRoot +
+            '" -HelperPath "' + $helperCopy + '" -MarkerDirectory "' + $LogDirectory +
+            '" -TranscriptPath "' + $transcriptPath + '"'
+        Write-Host "Running separate post-capture diagnostic for $probeName."
+        $probe = Start-Process -FilePath $powerShell -ArgumentList $arguments -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+        try {
+            if (-not $probe.WaitForExit(60000)) {
+                $probePid = $probe.Id
+                $probeTree = @(Get-NoLagProcessTreeSnapshot -RootProcessId $probePid)
+                $probeTree | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $LogDirectory "original-0.1.0-$probeName-probe-timeout-process-tree.json") -Encoding UTF8
+                Write-Warning "The independent $probeName probe timed out (PID $probePid); terminating it only after capturing its process tree."
+                & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $probePid /T /F 2>&1 |
+                    ForEach-Object { Write-Host ([string]$_) }
+            } else {
+                $probe.Refresh()
+                Write-Host "Independent $probeName helper probe exit code: $($probe.ExitCode)"
+            }
+        } finally {
+            $probe.Dispose()
+        }
 
-    foreach ($logPath in @($transcriptPath, $stdoutPath, $stderrPath)) {
-        if (Test-Path -LiteralPath $logPath -PathType Leaf) {
-            Write-Host "Independent helper evidence saved: $logPath"
-            Get-Content -LiteralPath $logPath -Tail 100 -ErrorAction SilentlyContinue |
-                ForEach-Object { Write-Host ([string]$_) }
+        foreach ($logPath in @($transcriptPath, $stdoutPath, $stderrPath)) {
+            if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+                Write-Host "Independent helper evidence saved: $logPath"
+                Get-Content -LiteralPath $logPath -Tail 100 -ErrorAction SilentlyContinue |
+                    ForEach-Object { Write-Host ([string]$_) }
+            }
         }
     }
 }
@@ -569,7 +646,7 @@ try {
         }
         catch {
             $diagnosticError = $_
-            $snapshotPath = Join-Path $LogDirectory 'original-shipped-0.1.0-diagnostic-before-kill.json'
+            $snapshotPath = Join-Path $LogDirectory 'original-shipped-0-1-0-diagnostic-before-kill.json'
             if ($diagnosticError.Exception.Message -like '*Timed out after 90 seconds*' -and
                 (Test-Path -LiteralPath $snapshotPath -PathType Leaf)) {
                 Invoke-LegacyRegistrationHelperProbe

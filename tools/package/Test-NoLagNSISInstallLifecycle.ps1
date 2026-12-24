@@ -135,7 +135,7 @@ function Wait-NoLagServiceRemoved {
             return
         }
         if ($scExitCode -notin @(0, 1072)) {
-            throw "[$Phase] sc.exe query $ServiceName failed with exit code $scExitCode: $($output -join ' ')"
+            throw "[$Phase] sc.exe query $ServiceName failed with exit code ${scExitCode}: $($output -join ' ')"
         }
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)

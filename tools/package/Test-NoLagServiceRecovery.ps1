@@ -115,6 +115,24 @@ if ($serviceSource.Contains('InstallerUserSid')) {
     throw 'The service must not depend on the legacy installer-created SID registry value.'
 }
 
+$previousInstallLocation = $document.SelectSingleNode('//w:Property[@Id="NOLAG_PREVIOUS_INSTALLDIR"]/w:RegistrySearch[@Id="NoLagPreviousInstallLocation"]', $namespace)
+$restoreInstallDir = $document.SelectSingleNode('//w:CustomAction[@Id="NoLagRestoreInstallDir"]', $namespace)
+$restoreExecute = $document.SelectSingleNode('//w:InstallExecuteSequence/w:Custom[@Action="NoLagRestoreInstallDir"]', $namespace)
+$restoreUi = $document.SelectSingleNode('//w:InstallUISequence/w:Custom[@Action="NoLagRestoreInstallDir"]', $namespace)
+if ($null -eq $previousInstallLocation -or $previousInstallLocation.GetAttribute('Root') -ne 'HKLM' -or
+    $previousInstallLocation.GetAttribute('Key') -ne 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\[WIX_UPGRADE_DETECTED]' -or
+    $previousInstallLocation.GetAttribute('Name') -ne 'InstallLocation' -or
+    $previousInstallLocation.GetAttribute('Type') -ne 'raw') {
+    throw 'The MSI must discover the existing product InstallLocation from its detected upgrade ProductCode.'
+}
+if ($null -eq $restoreInstallDir -or $restoreInstallDir.GetAttribute('Property') -ne 'INSTALLDIR' -or
+    $restoreInstallDir.GetAttribute('Value') -ne '[NOLAG_PREVIOUS_INSTALLDIR]' -or
+    $null -eq $restoreExecute -or $restoreExecute.GetAttribute('Before') -ne 'CostFinalize' -or
+    $restoreExecute.InnerText.Trim() -ne 'WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR' -or
+    $null -eq $restoreUi -or $restoreUi.GetAttribute('Before') -ne 'CostFinalize') {
+    throw 'The MSI must restore the old install folder before costing in both UI and execute sequences.'
+}
+
 $binary = $document.SelectSingleNode('//w:Binary[@Id="NoLagHelper"]', $namespace)
 $release = $document.SelectSingleNode('//w:CustomAction[@Id="NoLagReleaseDriver"]', $namespace)
 $rollback = $document.SelectSingleNode('//w:CustomAction[@Id="NoLagRollbackStart"]', $namespace)

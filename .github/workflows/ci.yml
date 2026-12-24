@@ -35,6 +35,13 @@ jobs:
         with:
           node-version: 22
       - run: pnpm install --no-frozen-lockfile
+      - name: Upload resolved pnpm lockfile for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: nolag-pnpm-lockfile
+          path: pnpm-lock.yaml
+          if-no-files-found: error
+          retention-days: 1
       - run: pnpm --filter @nolag/desktop typecheck
       - run: pnpm --filter @nolag/desktop build
 

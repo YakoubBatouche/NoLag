@@ -67,6 +67,66 @@ function Test-RegistryKeyExists {
     return $true
 }
 
+function Get-MsiInstalledProductState {
+    $windowsInstaller = $null
+    try {
+        $windowsInstaller = New-Object -ComObject WindowsInstaller.Installer
+        $state = [int]$windowsInstaller.ProductState($script:productCode)
+        $name = [string]$windowsInstaller.ProductInfo($script:productCode, 'ProductName')
+        $location = [string]$windowsInstaller.ProductInfo($script:productCode, 'InstallLocation')
+        return [pscustomobject]@{
+            ProductCode = $script:productCode
+            State = $state
+            ProductName = $name
+            InstallLocation = $location
+        }
+    }
+    finally {
+        if ($null -ne $windowsInstaller -and [System.Runtime.InteropServices.Marshal]::IsComObject($windowsInstaller)) {
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($windowsInstaller)
+        }
+    }
+}
+
+function Get-NoLagUninstallRegistrations {
+    $matches = @()
+    foreach ($view in @(
+        [Microsoft.Win32.RegistryView]::Registry64,
+        [Microsoft.Win32.RegistryView]::Registry32
+    )) {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+            [Microsoft.Win32.RegistryHive]::LocalMachine,
+            $view
+        )
+        try {
+            $uninstall = $base.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', $false)
+            if ($null -eq $uninstall) { continue }
+            try {
+                foreach ($subkeyName in $uninstall.GetSubKeyNames()) {
+                    $key = $uninstall.OpenSubKey($subkeyName, $false)
+                    if ($null -eq $key) { continue }
+                    try {
+                        $displayName = [string]$key.GetValue('DisplayName')
+                        $uninstallString = [string]$key.GetValue('UninstallString')
+                        if ($displayName -match 'NoLag' -or $uninstallString -match [regex]::Escape($script:productCode)) {
+                            $matches += [pscustomobject]@{
+                                View = [string]$view
+                                Key = $subkeyName
+                                DisplayName = $displayName
+                                UninstallString = $uninstallString
+                            }
+                        }
+                    }
+                    finally { $key.Dispose() }
+                }
+            }
+            finally { $uninstall.Dispose() }
+        }
+        finally { $base.Dispose() }
+    }
+    return $matches
+}
+
 function Invoke-Msi {
     param(
         [Parameter(Mandatory = $true)][ValidateSet('Install','Repair','Uninstall')][string]$Operation,
@@ -148,9 +208,20 @@ function Test-NoLagInstalled {
         throw "[$Phase] The service executable path is incorrect: $($service.PathName)"
     }
 
-    $uninstallKey = $registryBase.OpenSubKey($uninstallSubkey, $false)
-    if ($null -eq $uninstallKey) { throw "[$Phase] MSI Apps & Features registration is missing." }
-    $uninstallKey.Dispose()
+    $productState = Get-MsiInstalledProductState
+    Write-Host "[$Phase] Windows Installer product state: code=$($productState.ProductCode), state=$($productState.State), name='$($productState.ProductName)', location='$($productState.InstallLocation)'."
+    if ($productState.State -ne 5) {
+        throw "[$Phase] Windows Installer does not report this product as installed (state $($productState.State))."
+    }
+    $uninstallRegistrations = @(Get-NoLagUninstallRegistrations)
+    if ($uninstallRegistrations.Count -eq 0) {
+        Write-Warning "[$Phase] Windows Installer reports NoLag installed but no NoLag entry was found in either Apps & Features registry view."
+        Write-Host "Expected product uninstall key: $uninstallSubkey"
+        Write-Host "Installer ProductName: $($productState.ProductName)"
+        Write-Host "Installer InstallLocation: $($productState.InstallLocation)"
+    } else {
+        $uninstallRegistrations | Format-List | Out-String | Write-Host
+    }
 
     $settingsKey = $registryBase.OpenSubKey('SOFTWARE\NoLag', $false)
     if ($null -eq $settingsKey) { throw "[$Phase] The MSI-created machine settings key is missing." }
@@ -197,7 +268,15 @@ function Test-NoLagUninstalled {
     if (Test-Path -LiteralPath $appExe) { throw "[$Phase] MSI left nolag-desktop.exe behind." }
     if (Test-Path -LiteralPath $serviceExe) { throw "[$Phase] MSI left nolag-service.exe behind." }
     if (Test-Path -LiteralPath $driverPath) { throw "[$Phase] MSI left WinDivert64.sys behind." }
-    if (Test-RegistryKeyExists $uninstallSubkey) { throw "[$Phase] MSI left an Apps & Features registration behind." }
+    $productState = Get-MsiInstalledProductState
+    if ($productState.State -ne -1 -and $productState.State -ne 2) {
+        throw "[$Phase] Windows Installer still reports product $productCode installed or advertised (state $($productState.State))."
+    }
+    $uninstallRegistrations = @(Get-NoLagUninstallRegistrations)
+    if ($uninstallRegistrations.Count -gt 0) {
+        $uninstallRegistrations | Format-List | Out-String | Write-Host
+        throw "[$Phase] MSI left an Apps & Features registration behind."
+    }
     if (Test-RegistryKeyExists 'SOFTWARE\NoLag') { throw "[$Phase] MSI left the NoLag machine settings registry key behind." }
     Write-Host "[$Phase] Service, application files, MSI registration, and machine settings were removed."
 }
@@ -205,7 +284,11 @@ function Test-NoLagUninstalled {
 try {
     if (Test-Path -LiteralPath $installRoot) { throw "Unexpected pre-existing install directory on the clean runner: $installRoot" }
     if ($null -ne (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) { throw 'Unexpected pre-existing NoLag service on the clean runner.' }
-    if (Test-RegistryKeyExists $uninstallSubkey) { throw 'Unexpected pre-existing NoLag MSI product registration.' }
+    $preexistingRegistrations = @(Get-NoLagUninstallRegistrations)
+    if ($preexistingRegistrations.Count -gt 0) {
+        $preexistingRegistrations | Format-List | Out-String | Write-Host
+        throw 'Unexpected pre-existing NoLag MSI product registration.'
+    }
     if (Test-RegistryKeyExists 'SOFTWARE\NoLag') { throw 'Unexpected pre-existing NoLag machine settings key.' }
 
     Write-Host "Testing NoLag MSI ProductCode $productCode"

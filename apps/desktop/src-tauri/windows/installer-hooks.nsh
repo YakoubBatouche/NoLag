@@ -2,20 +2,14 @@
 Var NoLagPowerShell
 Var NoLagDiagnosticHandle
 
+; Keep diagnostics side-effect-free: do not push/pop the NSIS stack or borrow
+; $0, because ExecWait stores the helper exit code there and the hook compares
+; that same value immediately afterwards.
 !macro NOLAG_DIAG MESSAGE
-  Push "${MESSAGE}"
-  Call NoLagWriteDiagnostic
-!macroend
-
-Function NoLagWriteDiagnostic
-  Exch $0
   FileOpen $NoLagDiagnosticHandle "$TEMP\NoLagInstallerDiagnostics.log" a
-  IfErrors nolag_diag_restore
-  FileWrite $NoLagDiagnosticHandle "$0$\r$\n"
+  FileWrite $NoLagDiagnosticHandle "${MESSAGE}$\r$\n"
   FileClose $NoLagDiagnosticHandle
-  nolag_diag_restore:
-  Pop $0
-FunctionEnd
+!macroend
 
 !macro NSIS_HOOK_PREINSTALL
   ; Stop the old service before Windows sees any replacement driver file.

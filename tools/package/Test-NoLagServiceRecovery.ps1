@@ -35,7 +35,7 @@ foreach ($componentId in $expectedComponents) {
     }
 }
 $fragmentRelativePath = [string]$wix.fragmentPaths[0]
-$expectedFragment = './windows/fragments/nolag-service.wxs'
+$expectedFragment = './src-tauri/windows/fragments/nolag-service.wxs'
 if ($fragmentRelativePath -ne $expectedFragment) {
     throw "The MSI must load $expectedFragment."
 }
@@ -89,11 +89,11 @@ if ($null -eq $registryKey -or $null -eq $installSource -or $null -ne $removeReg
 }
 
 $requiredFiles = @(
-    'windows/package-resources/nolag-service.exe',
-    'windows/package-resources/drivers/WinDivert.dll',
-    'windows/package-resources/drivers/WinDivert64.sys',
-    'windows/package-resources/third_party/WinDivert-LICENSE.txt',
-    'windows/package-resources/windivert-manifest.json'
+    '../../../../../windows/package-resources/nolag-service.exe',
+    '../../../../../windows/package-resources/drivers/WinDivert.dll',
+    '../../../../../windows/package-resources/drivers/WinDivert64.sys',
+    '../../../../../windows/package-resources/third_party/WinDivert-LICENSE.txt',
+    '../../../../../windows/package-resources/windivert-manifest.json'
 )
 $sourceFiles = @($document.SelectNodes('//w:File', $namespace) | ForEach-Object { $_.GetAttribute('Source').Replace('\', '/') })
 foreach ($requiredFile in $requiredFiles) {

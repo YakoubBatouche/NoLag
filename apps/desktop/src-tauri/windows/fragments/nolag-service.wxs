@@ -5,7 +5,7 @@
     <DirectoryRef Id="INSTALLDIR">
       <Component Id="NoLagNetworkServiceComponent" Guid="D7E5187A-5CA7-4AA8-9E3A-00E17DEB2411" Win64="yes">
         <File Id="NoLagNetworkServiceExecutable"
-              Source="windows/package-resources/nolag-service.exe"
+              Source="../../../../../windows/package-resources/nolag-service.exe"
               KeyPath="yes"
               Checksum="yes" />
         <ServiceInstall Id="NoLagNetworkServiceInstall"
@@ -42,13 +42,13 @@
       <Directory Id="NoLagDriversDirectory" Name="drivers">
         <Component Id="NoLagWinDivertDllComponent" Guid="E2AE47D8-3B42-40B4-BA05-8F8767D28C12" Win64="yes">
           <File Id="NoLagWinDivertDll"
-                Source="windows/package-resources/drivers/WinDivert.dll"
+                Source="../../../../../windows/package-resources/drivers/WinDivert.dll"
                 KeyPath="yes"
                 Checksum="yes" />
         </Component>
         <Component Id="NoLagWinDivertDriverComponent" Guid="6A0F6E07-08D3-47A7-8358-1A5C44CFB388" Win64="yes">
           <File Id="NoLagWinDivertDriver"
-                Source="windows/package-resources/drivers/WinDivert64.sys"
+                Source="../../../../../windows/package-resources/drivers/WinDivert64.sys"
                 KeyPath="yes"
                 Checksum="yes" />
         </Component>
@@ -57,14 +57,14 @@
       <Directory Id="NoLagThirdPartyDirectory" Name="third_party">
         <Component Id="NoLagWinDivertLicenseComponent" Guid="7C601E40-8C6D-4ED4-AB0A-54DB3D5CE472" Win64="yes">
           <File Id="NoLagWinDivertLicense"
-                Source="windows/package-resources/third_party/WinDivert-LICENSE.txt"
+                Source="../../../../../windows/package-resources/third_party/WinDivert-LICENSE.txt"
                 KeyPath="yes" />
         </Component>
       </Directory>
 
       <Component Id="NoLagWinDivertManifestComponent" Guid="13D3EDB8-1C58-46C1-A84E-4B8B7B93CF32" Win64="yes">
         <File Id="NoLagWinDivertManifest"
-              Source="windows/package-resources/windivert-manifest.json"
+              Source="../../../../../windows/package-resources/windivert-manifest.json"
               KeyPath="yes" />
       </Component>
     </DirectoryRef>

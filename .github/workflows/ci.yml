@@ -69,6 +69,7 @@ jobs:
             'tools/package/Test-PrivateTrialRegistration.ps1',
             'tools/package/Test-NoLagServiceRecovery.ps1',
             'tools/package/Test-NoLagWindowsInstallLifecycle.ps1',
+            'tools/package/Test-NoLagActiveTunnelLifecycle.ps1',
             'tools/local-relay/Initialize-NoLagLocalRelay.ps1',
             'tools/local-relay/Start-NoLagLocalRelay.ps1',
             'tools/local-relay/Stop-NoLagLocalRelay.ps1',

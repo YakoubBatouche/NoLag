@@ -181,10 +181,12 @@ try {
     New-Item -ItemType Directory -Path $preflightMarkers -Force | Out-Null
     try {
         Write-Host 'Running the NoLag upgrade preflight directly before the NSIS test.'
-        & $upgradeHelper -InstallRoot $installRoot -MarkerDirectory $preflightMarkers *>&1 |
-            Tee-Object -FilePath $preflightLog
-        if ($LASTEXITCODE -ne 0) {
-            throw "Direct NoLag upgrade preflight failed with exit code $LASTEXITCODE. See $preflightLog."
+        try {
+            & $upgradeHelper -InstallRoot $installRoot -MarkerDirectory $preflightMarkers *>&1 |
+                Tee-Object -FilePath $preflightLog
+        }
+        catch {
+            throw "Direct NoLag upgrade preflight failed: $($_.Exception.Message). See $preflightLog."
         }
         if (@(Get-ChildItem -LiteralPath $preflightMarkers -File).Count -ne 0) {
             throw 'A clean runner unexpectedly requested preservation of an existing WinDivert driver.'

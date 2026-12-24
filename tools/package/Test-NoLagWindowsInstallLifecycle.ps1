@@ -30,6 +30,15 @@ $script:RegistryBase = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
     [Microsoft.Win32.RegistryHive]::LocalMachine,
     [Microsoft.Win32.RegistryView]::Registry64
 )
+$script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$script:PackagedServiceExe = Join-Path $script:RepoRoot 'apps\desktop\src-tauri\windows\package-resources\nolag-service.exe'
+$script:PackagedLicense = Join-Path $script:RepoRoot 'apps\desktop\src-tauri\windows\package-resources\third_party\WinDivert-LICENSE.txt'
+if (-not (Test-Path -LiteralPath $script:PackagedServiceExe -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $script:PackagedLicense -PathType Leaf)) {
+    throw 'The verified service binary/license staging files are required for MSI lifecycle hash checks.'
+}
+$script:ExpectedServiceSha256 = (Get-FileHash -LiteralPath $script:PackagedServiceExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$script:ExpectedLicenseSha256 = (Get-FileHash -LiteralPath $script:PackagedLicense -Algorithm SHA256).Hash.ToLowerInvariant()
 
 function Get-MsiProductCode {
     $installerCom = $null
@@ -346,6 +355,74 @@ function Wait-NoLagServiceRunning {
     throw "[$Phase] Service did not reach Running state. State=$($last.State), start=$($last.StartMode), exit=$($last.ExitCode), path=$($last.PathName)."
 }
 
+function Stop-NoLagDesktopProcess {
+    param([Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process)
+
+    $rootPid = [int]$Process.Id
+    $beforeTree = @(Get-NoLagProcessTree -RootProcessIds @($rootPid))
+    $treePath = Join-Path $script:DiagnosticsDirectory "desktop-process-tree-$rootPid.json"
+    $beforeTree | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $treePath -Encoding UTF8
+    Write-Host "Desktop process tree before close saved: $treePath"
+
+    $closedGracefully = $false
+    try {
+        $closedGracefully = $Process.CloseMainWindow()
+    } catch {
+        Write-Warning "CloseMainWindow failed for NoLag desktop PID $rootPid: $($_.Exception.Message)"
+    }
+
+    if ($closedGracefully) {
+        Write-Host "Requested a graceful WM_CLOSE for NoLag desktop PID $rootPid."
+        [void]$Process.WaitForExit(20000)
+    } else {
+        Write-Host "NoLag desktop PID $rootPid has no closable main window; waiting briefly for natural shutdown."
+        [void]$Process.WaitForExit(5000)
+    }
+
+    $Process.Refresh()
+    if (-not $Process.HasExited) {
+        Write-Warning "NoLag desktop PID $rootPid did not exit gracefully; terminating only its process tree as test cleanup."
+        $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+        if (Test-Path -LiteralPath $taskkill -PathType Leaf) {
+            & $taskkill /PID $rootPid /T /F 2>&1 | ForEach-Object { Write-Host $_ }
+        } else {
+            Stop-Process -Id $rootPid -Force -ErrorAction SilentlyContinue
+        }
+        [void]$Process.WaitForExit(10000)
+    }
+
+    $descendantIds = @($beforeTree | Where-Object { $_.ProcessId -ne $rootPid } |
+        ForEach-Object { [int]$_.ProcessId })
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        $alive = @($descendantIds | Where-Object {
+            Get-Process -Id $_ -ErrorAction SilentlyContinue
+        })
+        if ($alive.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+
+    if ($alive.Count -gt 0) {
+        Write-Warning "NoLag-owned child processes remained after desktop exit: $($alive -join ', '). Terminating those captured descendants."
+        foreach ($childPid in $alive) {
+            $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+            if (Test-Path -LiteralPath $taskkill -PathType Leaf) {
+                & $taskkill /PID $childPid /T /F 2>&1 | ForEach-Object { Write-Host $_ }
+            } else {
+                Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    $remaining = @($beforeTree | ForEach-Object { [int]$_.ProcessId } | Where-Object {
+        Get-Process -Id $_ -ErrorAction SilentlyContinue
+    })
+    if ($remaining.Count -gt 0) {
+        throw "NoLag desktop or child processes remain after cleanup: $($remaining -join ', ')."
+    }
+    Write-Host "NoLag desktop PID $rootPid and all captured descendants are closed."
+}
+
 function Test-NoLagInstalled {
     param([Parameter(Mandatory = $true)][string]$Phase)
 
@@ -394,12 +471,16 @@ function Test-NoLagInstalled {
 
     $dllHash = (Get-FileHash -LiteralPath $script:DriverDll -Algorithm SHA256).Hash.ToLowerInvariant()
     $sysHash = (Get-FileHash -LiteralPath $script:DriverSys -Algorithm SHA256).Hash.ToLowerInvariant()
+    $serviceHash = (Get-FileHash -LiteralPath $script:ServiceExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $licenseHash = (Get-FileHash -LiteralPath $script:License -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($dllHash -ne 'c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2' -or
-        $sysHash -ne '8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2') {
-        throw "[$Phase] Installed WinDivert hashes do not match the pinned official package."
+        $sysHash -ne '8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2' -or
+        $serviceHash -ne $script:ExpectedServiceSha256 -or
+        $licenseHash -ne $script:ExpectedLicenseSha256) {
+        throw "[$Phase] Installed service/WinDivert/resource hashes do not match the exact staged package."
     }
 
-    Write-Host "[$Phase] MSI files, hashes, LocalSystem service, machine marker, and Apps & Features registration verified."
+    Write-Host "[$Phase] MSI files, service/driver/resource hashes, LocalSystem service, machine marker, and Apps & Features registration verified."
     $app = Start-Process -FilePath $script:DesktopExe -PassThru
     try {
         Start-Sleep -Seconds 8
@@ -410,12 +491,15 @@ function Test-NoLagInstalled {
         Write-Host "[$Phase] Desktop startup smoke passed (PID $($app.Id))."
     }
     finally {
-        $app.Refresh()
-        if (-not $app.HasExited) {
-            Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
-            Wait-Process -Id $app.Id -Timeout 10 -ErrorAction SilentlyContinue
+        try {
+            $app.Refresh()
+            if (-not $app.HasExited) {
+                Stop-NoLagDesktopProcess -Process $app
+            }
         }
-        $app.Dispose()
+        finally {
+            $app.Dispose()
+        }
     }
 }
 
@@ -735,7 +819,7 @@ function Invoke-Msi {
                     ServiceProcessId = if ($null -ne $service) { [int]$service.ProcessId } else { 0 }
                     NoLagProcessTree = @(Get-NoLagProcessSnapshot)
                     RestartManagerLocks = @(Get-NoLagRestartManagerLocks -FilePaths $files)
-                    PendingFileRenameOperations = @(Get-NoLagRebootState).PendingFileRenameOperations
+                    PendingFileRenameOperations = @((Get-NoLagRebootState).PendingFileRenameOperations)
                 })
                 $nextSampleMs += 500
             }

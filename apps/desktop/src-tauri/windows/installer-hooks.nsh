@@ -9,7 +9,7 @@
   ExecWait '"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\\Prepare-NoLagUpgrade.ps1" -InstallRoot "$INSTDIR" -MarkerDirectory "$PLUGINSDIR"' $0
   IntCmp $0 0 nolag_upgrade_ready nolag_upgrade_failed nolag_upgrade_failed
   nolag_upgrade_failed:
-    MessageBox MB_ICONSTOP "NoLag could not safely prepare the existing service/driver files (exit code $0). Setup has stopped. Close NoLag and restart Windows before trying again. Do not choose Ignore for a driver file."
+    MessageBox MB_ICONSTOP "NoLag could not safely prepare the existing service/driver files (exit code $0). Setup has stopped. Close NoLag and restart Windows before trying again. Do not choose Ignore for a driver file." /SD IDOK
     Abort
   nolag_upgrade_ready:
 !macroend
@@ -19,7 +19,7 @@
   ; before this hook runs. Fail loudly rather than leave a successful-looking
   ; installation with a shortcut that points to a missing executable.
   IfFileExists "$INSTDIR\\nolag-desktop.exe" nolag_desktop_binary_present
-    MessageBox MB_ICONSTOP "The NoLag desktop executable was not installed. Setup cannot finish safely. Please restart Windows and reinstall."
+    MessageBox MB_ICONSTOP "The NoLag desktop executable was not installed. Setup cannot finish safely. Please restart Windows and reinstall." /SD IDOK
     Abort
   nolag_desktop_binary_present:
 
@@ -60,7 +60,7 @@
   ExecWait '"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\\scripts\\Register-NoLagService.ps1" -InstallRoot "$INSTDIR"' $0
   IntCmp $0 0 service_registered service_failed service_failed
   service_failed:
-    MessageBox MB_ICONSTOP "NoLag could not register or start its Windows service (exit code $0)."
+    MessageBox MB_ICONSTOP "NoLag could not register or start its Windows service (exit code $0)." /SD IDOK
     Abort
   service_registered:
   ; Restore the normal install working directory for any finish-page launch action.
@@ -72,7 +72,7 @@
   ExecWait '"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\\scripts\\Remove-NoLagService.ps1"' $0
   IntCmp $0 0 service_removed service_remove_failed service_remove_failed
   service_remove_failed:
-    MessageBox MB_ICONSTOP "NoLag could not safely stop/remove its Windows service (exit code $0). NoLag files have been left in place."
+    MessageBox MB_ICONSTOP "NoLag could not safely stop/remove its Windows service (exit code $0). NoLag files have been left in place." /SD IDOK
     Abort
   service_removed:
 !macroend

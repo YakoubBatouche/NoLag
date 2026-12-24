@@ -145,7 +145,13 @@ namespace NoLagWindowDiagnostics {
         [DllImport("user32.dll")]
         public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
         [DllImport("user32.dll")]
+        public static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc callback, IntPtr lParam);
+        [DllImport("user32.dll")]
         public static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowEnabled(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern int GetDlgCtrlID(IntPtr hWnd);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int GetWindowTextLength(IntPtr hWnd);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -194,32 +200,69 @@ function Get-VisibleWindowSnapshot {
     param([int[]]$ProcessIds)
 
     $windows = New-Object System.Collections.Generic.List[object]
-    $callback = [NoLagWindowDiagnostics.EnumWindowsProc]{
+    $topLevelCallback = [NoLagWindowDiagnostics.EnumWindowsProc]{
         param([IntPtr]$hWnd, [IntPtr]$lParam)
 
         [uint32]$ownerPid = 0
         [void][NoLagWindowDiagnostics.NativeMethods]::GetWindowThreadProcessId($hWnd, [ref]$ownerPid)
+        if ($ProcessIds.Count -gt 0 -and $ProcessIds -notcontains [int]$ownerPid) {
+            return $true
+        }
+
         $visible = [NoLagWindowDiagnostics.NativeMethods]::IsWindowVisible($hWnd)
+        $enabled = [NoLagWindowDiagnostics.NativeMethods]::IsWindowEnabled($hWnd)
         $titleLength = [NoLagWindowDiagnostics.NativeMethods]::GetWindowTextLength($hWnd)
         $title = New-Object System.Text.StringBuilder ([Math]::Max(2, $titleLength + 1))
         $className = New-Object System.Text.StringBuilder 256
         [void][NoLagWindowDiagnostics.NativeMethods]::GetWindowText($hWnd, $title, $title.Capacity)
         [void][NoLagWindowDiagnostics.NativeMethods]::GetClassName($hWnd, $className, $className.Capacity)
 
-        if ($visible -or $title.ToString().Length -gt 0) {
-            if ($ProcessIds.Count -eq 0 -or $ProcessIds -contains [int]$ownerPid) {
-                $windows.Add([pscustomobject]@{
-                    Handle = ('0x{0:X}' -f $hWnd.ToInt64())
-                    ProcessId = [int]$ownerPid
-                    Visible = [bool]$visible
-                    Title = $title.ToString()
-                    ClassName = $className.ToString()
+        $children = New-Object System.Collections.Generic.List[object]
+        $childCallback = [NoLagWindowDiagnostics.EnumWindowsProc]{
+            param([IntPtr]$childHwnd, [IntPtr]$childLParam)
+            [uint32]$childPid = 0
+            [void][NoLagWindowDiagnostics.NativeMethods]::GetWindowThreadProcessId($childHwnd, [ref]$childPid)
+            $childLength = [NoLagWindowDiagnostics.NativeMethods]::GetWindowTextLength($childHwnd)
+            $childText = New-Object System.Text.StringBuilder ([Math]::Max(2, $childLength + 1))
+            $childClass = New-Object System.Text.StringBuilder 256
+            [void][NoLagWindowDiagnostics.NativeMethods]::GetWindowText($childHwnd, $childText, $childText.Capacity)
+            [void][NoLagWindowDiagnostics.NativeMethods]::GetClassName($childHwnd, $childClass, $childClass.Capacity)
+            $childVisible = [NoLagWindowDiagnostics.NativeMethods]::IsWindowVisible($childHwnd)
+            $childEnabled = [NoLagWindowDiagnostics.NativeMethods]::IsWindowEnabled($childHwnd)
+            $ctrlId = [NoLagWindowDiagnostics.NativeMethods]::GetDlgCtrlID($childHwnd)
+
+            # Retain all text-bearing child controls, including hidden edit/static
+            # controls, because NSIS modal dialogs render their actual error text here.
+            if ($childText.ToString().Length -gt 0 -or $childVisible) {
+                $children.Add([pscustomobject]@{
+                    Handle = ('0x{0:X}' -f $childHwnd.ToInt64())
+                    ProcessId = [int]$childPid
+                    ControlId = $ctrlId
+                    Visible = [bool]$childVisible
+                    Enabled = [bool]$childEnabled
+                    ClassName = $childClass.ToString()
+                    Text = $childText.ToString()
                 })
             }
+            return $true
+        }
+        [void][NoLagWindowDiagnostics.NativeMethods]::EnumChildWindows($hWnd, $childCallback, [IntPtr]::Zero)
+
+        if ($visible -or $title.ToString().Length -gt 0 -or $children.Count -gt 0) {
+            $window = [pscustomobject]@{
+                Handle = ('0x{0:X}' -f $hWnd.ToInt64())
+                ProcessId = [int]$ownerPid
+                Visible = [bool]$visible
+                Enabled = [bool]$enabled
+                Title = $title.ToString()
+                ClassName = $className.ToString()
+                ChildControls = @($children.ToArray())
+            }
+            $windows.Add($window)
         }
         return $true
     }
-    [void][NoLagWindowDiagnostics.NativeMethods]::EnumWindows($callback, [IntPtr]::Zero)
+    [void][NoLagWindowDiagnostics.NativeMethods]::EnumWindows($topLevelCallback, [IntPtr]::Zero)
     return @($windows.ToArray())
 }
 
@@ -345,7 +388,10 @@ function Save-NoLagInstallerTimeoutDiagnostics {
     $snapshot | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $snapshotPath -Encoding UTF8
     Write-Host "[$Phase] Pre-kill process/window/SCM/temp-helper snapshot saved: $snapshotPath"
     foreach ($window in $windows) {
-        Write-Host "[$Phase] WINDOW PID=$($window.ProcessId) Visible=$($window.Visible) Class='$($window.ClassName)' Title='$($window.Title)'"
+        Write-Host "[$Phase] WINDOW PID=$($window.ProcessId) Visible=$($window.Visible) Enabled=$($window.Enabled) Class='$($window.ClassName)' Title='$($window.Title)'"
+        foreach ($child in $window.ChildControls) {
+            Write-Host "[$Phase] WINDOW CHILD PID=$($child.ProcessId) ID=$($child.ControlId) Visible=$($child.Visible) Enabled=$($child.Enabled) Class='$($child.ClassName)' Text='$($child.Text)'"
+        }
     }
     foreach ($service in $scm) {
         Write-Host "[$Phase] SERVICE $($service.Name) State=$($service.State) PID=$($service.ProcessId) Start=$($service.StartMode) Account=$($service.StartName) Path=$($service.PathName)"

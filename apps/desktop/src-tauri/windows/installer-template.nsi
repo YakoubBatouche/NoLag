@@ -117,6 +117,8 @@ Var CmdLineInstallDir
 
 ; Version of a previous installation, empty if there is none
 Var ExistingVersion
+Var ExistingUninstallKeyValue
+Var ExistingUninstallString
 
 ; How ${VERSION} compares to the version of a previous installation,
 ; 0 if equal, 1 if we are upgrading and -1 if we are downgrading

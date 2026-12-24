@@ -36,6 +36,9 @@
                          Type="string"
                          Value="WindowsInstaller"
                          KeyPath="yes" />
+          <RegistryValue Name="InstallLocation"
+                         Type="string"
+                         Value="[INSTALLDIR]" />
         </RegistryKey>
       </Component>
 
@@ -74,6 +77,17 @@
       rollback actions can release/recover the old service even while its
       installed image and WinDivert files are being replaced.
     -->
+    <Property Id="NOLAG_PREVIOUS_INSTALLDIR" Secure="yes">
+      <RegistrySearch Id="NoLagPreviousInstallLocation"
+                      Root="HKLM"
+                      Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\[WIX_UPGRADE_DETECTED]"
+                      Name="InstallLocation"
+                      Type="raw" />
+    </Property>
+    <CustomAction Id="NoLagRestoreInstallDir"
+                  Property="INSTALLDIR"
+                  Value="[NOLAG_PREVIOUS_INSTALLDIR]" />
+
     <Binary Id="NoLagHelper"
             SourceFile="../../../../../windows/package-resources/nolag-service.exe" />
 
@@ -93,12 +107,17 @@
 
     <CustomAction Id="NoLagPurge"
                   BinaryKey="NoLagHelper"
-                  ExeCommand="--purge-config"
+                  ExeCommand="--purge-config &quot;[INSTALLDIR].&quot;"
                   Execute="deferred"
                   Impersonate="no"
                   Return="check" />
 
+    <InstallUISequence>
+      <Custom Action="NoLagRestoreInstallDir" Before="CostFinalize">WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR</Custom>
+    </InstallUISequence>
+
     <InstallExecuteSequence>
+      <Custom Action="NoLagRestoreInstallDir" Before="CostFinalize">WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR</Custom>
       <Custom Action="NoLagRollbackStart" Before="NoLagReleaseDriver">Installed OR WIX_UPGRADE_DETECTED</Custom>
       <Custom Action="NoLagReleaseDriver" Before="RemoveExistingProducts">Installed OR WIX_UPGRADE_DETECTED</Custom>
       <Custom Action="NoLagPurge" After="RemoveRegistryValues">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>

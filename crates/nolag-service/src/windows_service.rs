@@ -624,14 +624,18 @@ fn validate_local_loopback_session(
 
     let claims = &signed.claims;
     let loopback_relay = SocketAddr::from(([127, 0, 0, 1], 4434));
-    if claims.version != nolag_crypto::provision::SESSION_PROVISION_VERSION
+    // A local test session must still carry the v2 exact UDP destination grants
+    // required by the NETWORK bridge. Its signed relay is pinned to this machine's
+    // loopback listener; the relay applies a second allowlist from relay-policy.json.
+    if claims.version != nolag_crypto::provision::SESSION_PROVISION_VERSION_V2
         || claims.game_id != game_id
         || !claims.region_id.eq_ignore_ascii_case(region_id)
         || claims.relay_addr != loopback_relay
         || claims.max_paths != 1
-        || !claims.allowed_udp_destinations.is_empty()
+        || claims.allowed_udp_destinations.is_empty()
+        || claims.allowed_udp_destinations.len() > MAX_SESSION_UDP_DESTINATIONS
     {
-        return Err("The imported local test session is outside the permitted loopback-only scope. Recreate it for League / Stockholm with the local relay.".to_owned());
+        return Err("The imported local test session must use the loopback relay, one path, and a non-empty exact UDP destination allowlist.".to_owned());
     }
 
     Ok((signed, public_key))
@@ -1568,7 +1572,9 @@ mod session_destination_tests {
 mod local_loopback_session_tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use nolag_crypto::provision::{SessionProvisionClaims, SESSION_PROVISION_VERSION};
+    use nolag_crypto::provision::{
+        SessionProvisionClaims, SESSION_PROVISION_VERSION, SESSION_PROVISION_VERSION_V2,
+    };
 
     fn signed_provision(
         game_id: &str,
@@ -1576,10 +1582,12 @@ mod local_loopback_session_tests {
         relay_addr: SocketAddr,
         issued_at_unix: u64,
         expires_at_unix: u64,
+        version: u16,
+        allowed_udp_destinations: Vec<SocketAddr>,
     ) -> (SignedSessionProvision, [u8; 32]) {
         let signing_key = SigningKey::from_bytes(&[0x35; 32]);
         let claims = SessionProvisionClaims {
-            version: SESSION_PROVISION_VERSION,
+            version,
             game_id: game_id.to_owned(),
             region_id: region_id.to_owned(),
             relay_addr,
@@ -1587,7 +1595,7 @@ mod local_loopback_session_tests {
             issued_at_unix,
             expires_at_unix,
             max_paths: 1,
-            allowed_udp_destinations: Vec::new(),
+            allowed_udp_destinations,
         };
         let signed = SignedSessionProvision::sign(
             claims,
@@ -1603,6 +1611,7 @@ mod local_loopback_session_tests {
         let relay = SocketAddr::from(([127, 0, 0, 1], 4434));
         let (signed, key) = signed_provision(
             "league-of-legends", "stockholm", relay, 1_000, 4_600,
+            SESSION_PROVISION_VERSION_V2, vec!["1.1.1.1:53".parse().unwrap()],
         );
         assert!(validate_local_loopback_session(
             signed, key, "league-of-legends", "stockholm", 1_000,
@@ -1614,6 +1623,7 @@ mod local_loopback_session_tests {
         let (remote, remote_key) = signed_provision(
             "league-of-legends", "stockholm",
             "203.0.113.20:4434".parse().unwrap(), 1_000, 4_600,
+            SESSION_PROVISION_VERSION_V2, vec!["1.1.1.1:53".parse().unwrap()],
         );
         assert!(validate_local_loopback_session(
             remote, remote_key, "league-of-legends", "stockholm", 1_000,
@@ -1622,9 +1632,22 @@ mod local_loopback_session_tests {
         let (wrong_port, wrong_port_key) = signed_provision(
             "league-of-legends", "stockholm",
             "127.0.0.1:4435".parse().unwrap(), 1_000, 4_600,
+            SESSION_PROVISION_VERSION_V2, vec!["1.1.1.1:53".parse().unwrap()],
         );
         assert!(validate_local_loopback_session(
             wrong_port, wrong_port_key, "league-of-legends", "stockholm", 1_000,
+        ).is_err());
+    }
+
+    #[test]
+    fn rejects_legacy_local_sessions_without_exact_udp_grants() {
+        let relay = SocketAddr::from(([127, 0, 0, 1], 4434));
+        let (legacy, key) = signed_provision(
+            "league-of-legends", "stockholm", relay, 1_000, 4_600,
+            SESSION_PROVISION_VERSION, Vec::new(),
+        );
+        assert!(validate_local_loopback_session(
+            legacy, key, "league-of-legends", "stockholm", 1_000,
         ).is_err());
     }
 
@@ -1633,6 +1656,7 @@ mod local_loopback_session_tests {
         let relay = SocketAddr::from(([127, 0, 0, 1], 4434));
         let (wrong_game, wrong_game_key) = signed_provision(
             "valorant", "stockholm", relay, 1_000, 4_600,
+            SESSION_PROVISION_VERSION, Vec::new(),
         );
         assert!(validate_local_loopback_session(
             wrong_game, wrong_game_key, "league-of-legends", "stockholm", 1_000,
@@ -1640,6 +1664,7 @@ mod local_loopback_session_tests {
 
         let (wrong_region, wrong_region_key) = signed_provision(
             "league-of-legends", "frankfurt", relay, 1_000, 4_600,
+            SESSION_PROVISION_VERSION_V2, vec!["1.1.1.1:53".parse().unwrap()],
         );
         assert!(validate_local_loopback_session(
             wrong_region, wrong_region_key, "league-of-legends", "stockholm", 1_000,
@@ -1647,6 +1672,7 @@ mod local_loopback_session_tests {
 
         let (expired, expired_key) = signed_provision(
             "league-of-legends", "stockholm", relay, 1_000, 1_100,
+            SESSION_PROVISION_VERSION_V2, vec!["1.1.1.1:53".parse().unwrap()],
         );
         assert!(validate_local_loopback_session(
             expired, expired_key, "league-of-legends", "stockholm", 1_100,

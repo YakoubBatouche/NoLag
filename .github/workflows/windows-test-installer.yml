@@ -203,6 +203,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout the exact historical helper source
+        uses: actions/checkout@v4
+        with:
+          ref: 8311a2e40abfe4aa3f421b3344ee5779b20d6126
+          path: legacy-src
       - name: Download original shipped 0.1.0
         uses: actions/download-artifact@v4
         with:

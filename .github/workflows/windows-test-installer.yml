@@ -35,11 +35,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> target
 
       - name: Validate Windows service registration argument syntax
         shell: powershell
@@ -93,7 +102,7 @@ jobs:
         shell: pwsh
         run: |
           $outputDirectory = Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer'
-          ./tools/package/Build-NoLagWindows.ps1 -WinDivertStagingDirectory (Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging') -OutputDirectory $outputDirectory
+          ./tools/package/Build-NoLagWindows.ps1 -WinDivertStagingDirectory (Join-Path $env:RUNNER_TEMP 'nolag-windivert-staging') -OutputDirectory $outputDirectory -SkipDependencyInstall
 
           $appExe = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop\src-tauri\target\x86_64-pc-windows-msvc\release\nolag-desktop.exe'
           if (-not (Test-Path -LiteralPath $appExe -PathType Leaf)) {

@@ -7,11 +7,26 @@ $ErrorActionPreference = 'Stop'
 Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 $serviceName = 'NoLagNetworkService'
 $scExe = Join-Path $env:SystemRoot 'System32\sc.exe'
+$removalLog = Join-Path $env:TEMP 'NoLagServiceRemoval.log'
+try { Remove-Item -LiteralPath $removalLog -Force -ErrorAction SilentlyContinue } catch { }
+
+function Write-RemovalLog {
+    param([Parameter(Mandatory = $true)][string]$Message)
+    $timestamp = [DateTime]::UtcNow.ToString('o')
+    try { Add-Content -LiteralPath $removalLog -Value "[$timestamp] $Message" -Encoding UTF8 -ErrorAction Stop }
+    catch { Write-Warning "Could not write NoLag service-removal log: $($_.Exception.Message)" }
+    Write-Host $Message
+}
+
+try {
+    Write-RemovalLog "Starting NoLag service removal. PowerShell=$($PSVersionTable.PSVersion), edition=$($PSVersionTable.PSEdition)."
 
 # Prevent the service from loading WinDivert again after a reboot if deletion is
 # pending. This is important on systems where Windows keeps a kernel image open.
+Write-RemovalLog 'Checking the NoLag service state.'
 $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($null -ne $existing) {
+    Write-RemovalLog 'Disabling NoLag automatic startup.'
     $scOutput = & $scExe config $serviceName 'start=' 'disabled' 2>&1
     $scExitCode = $LASTEXITCODE
     $scOutput | ForEach-Object { Write-Host $_ }
@@ -65,6 +80,7 @@ if ($null -ne $existing) {
 # The installer uses the 64-bit registry view even when NSIS launches the
 # 32-bit Windows PowerShell host. Use that same explicit view here; HKLM:\
 # provider paths can otherwise be redirected to Wow6432Node on 64-bit Windows.
+Write-RemovalLog 'Opening the 64-bit HKLM registry view for protected configuration cleanup.'
 $registryBase = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
     [Microsoft.Win32.RegistryHive]::LocalMachine,
     [Microsoft.Win32.RegistryView]::Registry64
@@ -73,13 +89,28 @@ try {
     $configKey = $registryBase.OpenSubKey('SOFTWARE\NoLag', $true)
     if ($null -ne $configKey) {
         $configKey.Dispose()
+        Write-RemovalLog 'Deleting protected HKLM\SOFTWARE\NoLag.'
         $registryBase.DeleteSubKeyTree('SOFTWARE\NoLag', $false)
-        Write-Host 'Removed protected configuration from 64-bit HKLM\SOFTWARE\NoLag.'
     } else {
-        Write-Host 'No protected configuration key exists in the 64-bit HKLM view.'
+        Write-RemovalLog 'No protected configuration key exists in the 64-bit HKLM view.'
     }
+
+    $remainingKey = $registryBase.OpenSubKey('SOFTWARE\NoLag', $false)
+    if ($null -ne $remainingKey) {
+        $remainingKey.Dispose()
+        throw 'HKLM\SOFTWARE\NoLag still exists after the 64-bit registry delete operation.'
+    }
+    Write-RemovalLog 'Verified that protected HKLM\SOFTWARE\NoLag is absent.'
 }
 finally {
     $registryBase.Dispose()
 }
-Write-Host 'NoLag service stopped and disabled/removed. Protected NoLag session configuration was deleted.'
+Write-RemovalLog 'NoLag service stopped and disabled/removed. Protected NoLag session configuration was deleted.'
+}
+catch {
+    $removalError = $_
+    Write-RemovalLog "FAILED: $($removalError.Exception.GetType().FullName): $($removalError.Exception.Message)"
+    if ($removalError.ScriptStackTrace) { Write-RemovalLog "PowerShell stack: $($removalError.ScriptStackTrace)" }
+    if ($removalError.Exception.InnerException) { Write-RemovalLog "Inner exception: $($removalError.Exception.InnerException.Message)" }
+    throw $removalError
+}

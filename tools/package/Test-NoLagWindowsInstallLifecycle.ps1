@@ -60,7 +60,11 @@ $productCode = Get-MsiProductCode
 if ($null -eq $productCode -or [string]::IsNullOrWhiteSpace([string]$productCode)) {
     throw 'The MSI ProductCode helper returned an empty value.'
 }
-if ([string]$productCode -notmatch '^\{[0-9A-Fa-f-]{36}\}
+if ([string]$productCode -notmatch '^\{[0-9A-Fa-f-]{36}\}$') {
+    throw "The MSI ProductCode helper returned an invalid value: '$productCode'."
+}
+Write-Host "Read MSI ProductCode: $productCode"
+$uninstallSubkey = "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$productCode"
 
 function Test-RegistryKeyExists {
     param([Parameter(Mandatory = $true)][string]$Path)

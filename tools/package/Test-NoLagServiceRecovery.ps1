@@ -99,6 +99,47 @@ foreach ($required in @(
     }
 }
 
+# Exercise the exact registry handle rights required by service registration.
+$aclSmokePath = 'SOFTWARE\NoLagInstallerAclSmoke\' + [guid]::NewGuid().ToString('N')
+$hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+    [Microsoft.Win32.RegistryHive]::LocalMachine,
+    [Microsoft.Win32.RegistryView]::Registry64
+)
+$aclKey = $null
+try {
+    $created = $hklm.CreateSubKey($aclSmokePath)
+    if ($null -eq $created) { throw 'Could not create disposable registry ACL test key.' }
+    $created.Dispose()
+    $aclKey = $hklm.OpenSubKey(
+        $aclSmokePath,
+        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+        [System.Security.AccessControl.RegistryRights]::FullControl
+    )
+    if ($null -eq $aclKey) { throw 'Could not reopen disposable registry ACL test key with FullControl.' }
+    $security = New-Object System.Security.AccessControl.RegistrySecurity
+    $security.SetAccessRuleProtection($true, $false)
+    $adminSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $systemSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $security.SetOwner($adminSid)
+    foreach ($sid in @($adminSid, $systemSid)) {
+        $rule = [System.Security.AccessControl.RegistryAccessRule]::new(
+            $sid,
+            [System.Security.AccessControl.RegistryRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        [void]$security.AddAccessRule($rule)
+    }
+    $aclKey.SetAccessControl($security)
+    $aclKey.SetValue('AclSmoke', 'passed', [Microsoft.Win32.RegistryValueKind]::String)
+    $aclKey.Flush()
+    Write-Host 'NoLag service registry FullControl/DACL smoke test passed.'
+}
+finally {
+    if ($null -ne $aclKey) { $aclKey.Dispose() }
+    $hklm.DeleteSubKeyTree($aclSmokePath, $false)
+    $hklm.Dispose()
+}
+
 $testRoot = Join-Path $env:RUNNER_TEMP ('nolag-recovery-test-' + [guid]::NewGuid().ToString('N'))
 $markers = Join-Path $env:RUNNER_TEMP ('nolag-recovery-markers-' + [guid]::NewGuid().ToString('N'))
 try {

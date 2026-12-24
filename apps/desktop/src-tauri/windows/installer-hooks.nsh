@@ -56,6 +56,9 @@ Var NoLagDiagnosticHandle
     Abort
   nolag_upgrade_ready:
   !insertmacro NOLAG_DIAG "PREINSTALL: safety checks passed"
+  ; PREINSTALL extracted its helper into $PLUGINSDIR. Restore Tauri's
+  ; install output directory before Tauri extracts the desktop executable.
+  SetOutPath "$INSTDIR"
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -196,12 +199,27 @@ Var NoLagDiagnosticHandle
 !macro NSIS_HOOK_POSTUNINSTALL
   ; The custom payload is outside Tauri's resource manifest. Remove only these files.
   ; Use a neutral working directory before removing folders under $INSTDIR.
+  !insertmacro NOLAG_DIAG "POSTUNINSTALL: entered"
   SetOutPath "$TEMP"
   Delete "$INSTDIR\nolag-service.exe"
   Delete "$INSTDIR\windivert-manifest.json"
   Delete "$INSTDIR\drivers\WinDivert.dll"
-  Delete "$INSTDIR\drivers\WinDivert64.sys"
-  RMDir "$INSTDIR\drivers"
+  ClearErrors
+  Delete /REBOOTOK "$INSTDIR\drivers\WinDivert64.sys"
+  IfErrors nolag_driver_delete_error
+    !insertmacro NOLAG_DIAG "POSTUNINSTALL: WinDivert64.sys deletion succeeded or was queued for reboot"
+    Goto nolag_driver_delete_done
+  nolag_driver_delete_error:
+    !insertmacro NOLAG_DIAG "POSTUNINSTALL: WinDivert64.sys Delete /REBOOTOK reported an error"
+  nolag_driver_delete_done:
+  ClearErrors
+  RMDir /REBOOTOK "$INSTDIR\drivers"
+  IfErrors nolag_driver_directory_error
+    !insertmacro NOLAG_DIAG "POSTUNINSTALL: drivers directory deletion succeeded or was queued for reboot"
+    Goto nolag_driver_directory_done
+  nolag_driver_directory_error:
+    !insertmacro NOLAG_DIAG "POSTUNINSTALL: drivers directory RMDir /REBOOTOK reported an error"
+  nolag_driver_directory_done:
   Delete "$INSTDIR\third_party\WinDivert-LICENSE.txt"
   Delete "$INSTDIR\third_party\WinDivert-2.2.2-Source.zip"
   RMDir "$INSTDIR\third_party"
@@ -210,4 +228,5 @@ Var NoLagDiagnosticHandle
   RMDir "$INSTDIR\scripts"
   Delete /REBOOTOK "$INSTDIR\uninstall.exe"
   RMDir /REBOOTOK "$INSTDIR"
+  !insertmacro NOLAG_DIAG "POSTUNINSTALL: completed"
 !macroend

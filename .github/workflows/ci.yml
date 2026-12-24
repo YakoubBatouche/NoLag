@@ -67,8 +67,11 @@ jobs:
             'tools/package/Test-NoLagWindowsInstaller.ps1',
             'tools/package/Install-NoLagPrivateTrial.ps1',
             'tools/package/Test-PrivateTrialRegistration.ps1',
+            'apps/desktop/src-tauri/windows/Register-NoLagService.ps1',
+            'apps/desktop/src-tauri/windows/Remove-NoLagService.ps1',
+            'apps/desktop/src-tauri/windows/Prepare-NoLagUpgrade.ps1',
             'tools/package/Test-NoLagServiceRecovery.ps1',
-            'tools/package/Test-NoLagWindowsInstallLifecycle.ps1',
+            'tools/package/Test-NoLagNSISInstallLifecycle.ps1',
             'tools/local-relay/Initialize-NoLagLocalRelay.ps1',
             'tools/local-relay/Start-NoLagLocalRelay.ps1',
             'tools/local-relay/Stop-NoLagLocalRelay.ps1',
@@ -102,10 +105,9 @@ jobs:
             target/release/nolag-provisioner.exe
           if-no-files-found: error
           retention-days: 14
-      # The dedicated Windows installer workflow builds the real, verified
-      # WinDivert package and runs the full native MSI lifecycle on pushes to main.
-      # Pull requests compile a non-installable MSI with dummy driver placeholders.
-      - name: Compile a test-only WiX MSI
+      # The dedicated Windows workflow packages with the previously validated
+      # NSIS recovery hooks. PRs compile the hook/template using dummy drivers only.
+      - name: Compile a test-only NSIS installer
         if: github.event_name == 'pull_request'
         shell: pwsh
         run: ./tools/package/Test-NoLagWindowsInstaller.ps1

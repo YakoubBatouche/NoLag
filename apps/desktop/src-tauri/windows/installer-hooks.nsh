@@ -9,7 +9,7 @@ Var NoLagDiagnosticHandle
   ; NSIS opens append-mode files with the file pointer at the beginning.
   ; Seek explicitly to EOF or each diagnostic overwrites the previous entry.
   FileOpen $NoLagDiagnosticHandle "$TEMP\NoLagInstallerDiagnostics.log" a
-  StrCmp $NoLagDiagnosticHandle "" +4
+  IfErrors +3 0
   FileSeek $NoLagDiagnosticHandle 0 END
   FileWrite $NoLagDiagnosticHandle "${MESSAGE}$\r$\n"
   FileClose $NoLagDiagnosticHandle

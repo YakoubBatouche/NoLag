@@ -25,6 +25,7 @@ jobs:
   windows-installer:
     name: Build verified NoLag Windows test installer
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -139,6 +140,7 @@ jobs:
 
       - name: Run real install, uninstall, and clean reinstall lifecycle
         shell: pwsh
+        timeout-minutes: 30
         run: |
           $installers = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'nolag-windows-test-installer') -Filter '*.exe' -File)
           if ($installers.Count -ne 1) { throw "Expected one installer for lifecycle testing; found $($installers.Count)." }

@@ -82,7 +82,8 @@
                       Root="HKLM"
                       Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\[WIX_UPGRADE_DETECTED]"
                       Name="InstallLocation"
-                      Type="raw" />
+                      Type="raw"
+                      Win64="yes" />
     </Property>
     <CustomAction Id="NoLagRestoreInstallDir"
                   Property="INSTALLDIR"

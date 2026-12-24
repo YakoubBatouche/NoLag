@@ -128,21 +128,43 @@ function Wait-NoLagServiceRemoved {
     throw "[$Phase] NoLagNetworkService is still registered."
 }
 
+function Invoke-NoLagInstallerProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Phase,
+        [ValidateRange(10, 600)][int]$TimeoutSeconds = 90
+    )
+
+    Write-Host "[$Phase] Starting process (timeout: $TimeoutSeconds seconds): $Path"
+    $process = Start-Process -FilePath $Path -ArgumentList '/S' -PassThru
+    try {
+        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+            $processId = $process.Id
+            Write-Error "[$Phase] Process PID $processId did not exit within $TimeoutSeconds seconds; terminating its process tree."
+            $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+            if (Test-Path -LiteralPath $taskkill -PathType Leaf) {
+                & $taskkill /PID $processId /T /F 2>&1 | ForEach-Object { Write-Host $_ }
+            } else {
+                Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
+            }
+            throw "[$Phase] Timed out after $TimeoutSeconds seconds. See the phase markers above for the stalled installer operation."
+        }
+        $process.Refresh()
+        return [int]$process.ExitCode
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
 function Invoke-NoLagInstaller {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][string]$Phase
     )
-    Write-Host "[$Phase] Running NSIS installer: $Path"
-    $process = Start-Process -FilePath $Path -ArgumentList '/S' -PassThru -Wait
-    try {
-        $process.Refresh()
-        if ($process.ExitCode -ne 0) {
-            throw "[$Phase] NSIS installer returned exit code $($process.ExitCode)."
-        }
-    }
-    finally {
-        $process.Dispose()
+    $exitCode = Invoke-NoLagInstallerProcess -Path $Path -Phase $Phase
+    if ($exitCode -ne 0) {
+        throw "[$Phase] NSIS installer returned exit code $exitCode."
     }
     Write-Host "[$Phase] Installer exited successfully."
 }
@@ -205,15 +227,9 @@ function Invoke-NoLagUninstall {
     }
 
     Write-Host "[$Phase] Running NSIS uninstaller silently."
-    $process = Start-Process -FilePath $Uninstaller -ArgumentList '/S' -PassThru -Wait
-    try {
-        $process.Refresh()
-        if ($process.ExitCode -ne 0) {
-            throw "[$Phase] NSIS uninstaller returned exit code $($process.ExitCode)."
-        }
-    }
-    finally {
-        $process.Dispose()
+    $exitCode = Invoke-NoLagInstallerProcess -Path $Uninstaller -Phase "$Phase-uninstaller"
+    if ($exitCode -ne 0) {
+        throw "[$Phase] NSIS uninstaller returned exit code $exitCode."
     }
 
     Wait-NoLagServiceRemoved -Phase $Phase
@@ -303,8 +319,10 @@ finally {
     # fails above if a required uninstall or verification step did not pass.
     try {
         if (Test-Path -LiteralPath $Uninstaller -PathType Leaf) {
-            $cleanup = Start-Process -FilePath $Uninstaller -ArgumentList '/S' -PassThru -Wait
-            $cleanup.Dispose()
+            $cleanupExitCode = Invoke-NoLagInstallerProcess -Path $Uninstaller -Phase 'best-effort-final-cleanup' -TimeoutSeconds 30
+            if ($cleanupExitCode -ne 0) {
+                Write-Warning "Best-effort final cleanup returned exit code $cleanupExitCode."
+            }
         }
     }
     catch {

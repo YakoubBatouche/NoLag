@@ -106,7 +106,7 @@ function Wait-ForObservedGameFlow {
             throw "WinDivert FLOW observer is unavailable: $($response.status.flowObserverMessage)"
         }
         $flows = @($response.status.observedGameDestinations | Where-Object {
-            $_.gameId -eq 'league-of-legends' -and $_.address -eq '1.1.1.1' -and [int]$_.port -eq 53
+            $_.gameId -eq 'league-of-legends' -and $_.address -eq '1.1.1.1' -and [int]$_.port -eq 53 -and $_.active
         })
         if ($flows.Count -gt 0) {
             Write-Host 'Synthetic League process produced an observed public UDP flow to 1.1.1.1:53.'
@@ -218,6 +218,7 @@ try {
         '--game-id', 'league-of-legends',
         '--region-id', 'stockholm',
         '--lifetime-secs', '3600',
+        '--udp-destination', '1.1.1.1:53',
         '--output', $ProvisionPath
     )
     & $ProvisionerExe @issueArgs

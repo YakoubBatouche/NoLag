@@ -118,6 +118,10 @@ if ($serviceSource.Contains('InstallerUserSid')) {
 
 $previousInstallLocation = $document.SelectSingleNode('//w:Property[@Id="NOLAG_PREVIOUS_INSTALLDIR"]/w:RegistrySearch[@Id="NoLagPreviousInstallLocation"]', $namespace)
 $restoreInstallDir = $document.SelectSingleNode('//w:CustomAction[@Id="NoLagRestoreInstallDir"]', $namespace)
+$appSearchExecute = $document.SelectSingleNode('//w:InstallExecuteSequence/w:AppSearch', $namespace)
+$findRelatedExecute = $document.SelectSingleNode('//w:InstallExecuteSequence/w:FindRelatedProducts', $namespace)
+$appSearchUi = $document.SelectSingleNode('//w:InstallUISequence/w:AppSearch', $namespace)
+$findRelatedUi = $document.SelectSingleNode('//w:InstallUISequence/w:FindRelatedProducts', $namespace)
 $restoreExecute = $document.SelectSingleNode('//w:InstallExecuteSequence/w:Custom[@Action="NoLagRestoreInstallDir"]', $namespace)
 $restoreUi = $document.SelectSingleNode('//w:InstallUISequence/w:Custom[@Action="NoLagRestoreInstallDir"]', $namespace)
 if ($null -eq $previousInstallLocation -or $previousInstallLocation.GetAttribute('Root') -ne 'HKLM' -or
@@ -129,10 +133,14 @@ if ($null -eq $previousInstallLocation -or $previousInstallLocation.GetAttribute
 }
 if ($null -eq $restoreInstallDir -or $restoreInstallDir.GetAttribute('Property') -ne 'INSTALLDIR' -or
     $restoreInstallDir.GetAttribute('Value') -ne '[NOLAG_PREVIOUS_INSTALLDIR]' -or
+    $null -eq $appSearchExecute -or $appSearchExecute.GetAttribute('After') -ne 'FindRelatedProducts' -or
+    $null -eq $findRelatedExecute -or
+    $null -eq $appSearchUi -or $appSearchUi.GetAttribute('After') -ne 'FindRelatedProducts' -or
+    $null -eq $findRelatedUi -or
     $null -eq $restoreExecute -or $restoreExecute.GetAttribute('Before') -ne 'CostFinalize' -or
     $restoreExecute.InnerText.Trim() -ne 'WIX_UPGRADE_DETECTED AND NOLAG_PREVIOUS_INSTALLDIR' -or
     $null -eq $restoreUi -or $restoreUi.GetAttribute('Before') -ne 'CostFinalize') {
-    throw 'The MSI must restore the old install folder before costing in both UI and execute sequences.'
+    throw 'The MSI must run AppSearch after related-product detection and restore the old install folder before costing in both UI and execute sequences.'
 }
 
 $binary = $document.SelectSingleNode('//w:Binary[@Id="NoLagHelper"]', $namespace)

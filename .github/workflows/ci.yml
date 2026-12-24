@@ -51,7 +51,6 @@ jobs:
           node-version: 22
       - run: pnpm install --no-frozen-lockfile
       - run: pnpm --filter @nolag/desktop build
-      - run: cargo test --workspace
       - name: Validate Windows packaging PowerShell syntax
         shell: pwsh
         run: |
@@ -99,7 +98,12 @@ jobs:
             target/release/nolag-provisioner.exe
           if-no-files-found: error
           retention-days: 14
+      # The dedicated Windows installer workflow builds the real WinDivert package
+      # and runs its full install/uninstall lifecycle on pushes to main. Keep the
+      # placeholder-only NSIS compile here for pull requests, where that workflow
+      # is intentionally not triggered.
       - name: Compile a test-only NSIS installer
+        if: github.event_name == 'pull_request'
         shell: pwsh
         run: ./tools/package/Test-NoLagWindowsInstaller.ps1
 

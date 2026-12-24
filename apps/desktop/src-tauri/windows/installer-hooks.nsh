@@ -1,15 +1,34 @@
 !define NO_LAG_HOOK_DIR "${__FILEDIR__}"
 Var NoLagPowerShell
+Var NoLagDiagnosticHandle
+
+!macro NOLAG_DIAG MESSAGE
+  Push "${MESSAGE}"
+  Call NoLagWriteDiagnostic
+!macroend
+
+Function NoLagWriteDiagnostic
+  Exch $0
+  FileOpen $NoLagDiagnosticHandle "$TEMP\\NoLagInstallerDiagnostics.log" a
+  IfErrors nolag_diag_restore
+  FileWrite $NoLagDiagnosticHandle "$0$\\r$\\n"
+  FileClose $NoLagDiagnosticHandle
+  nolag_diag_restore:
+  Pop $0
+FunctionEnd
 
 !macro NSIS_HOOK_PREINSTALL
   ; Stop the old service before Windows sees any replacement driver file.
   ; The helper preserves a locked WinDivert file only when its hash is exactly the pinned release.
+  !insertmacro NOLAG_DIAG "PREINSTALL: entered"
+  !insertmacro NOLAG_DIAG "PREINSTALL: checking Windows PowerShell"
   StrCpy $NoLagPowerShell "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
   IfFileExists "$NoLagPowerShell" nolag_powershell_ready
     DetailPrint "Windows PowerShell was not found at $NoLagPowerShell."
     MessageBox MB_ICONSTOP "Windows PowerShell 5.1 is required to safely install NoLag." /SD IDOK
     Abort
   nolag_powershell_ready:
+  !insertmacro NOLAG_DIAG "PREINSTALL: PowerShell executable exists"
   SetOutPath "$PLUGINSDIR"
   File "${NO_LAG_HOOK_DIR}\Prepare-NoLagUpgrade.ps1"
   IfFileExists "$PLUGINSDIR\Prepare-NoLagUpgrade.ps1" nolag_upgrade_helper_ready
@@ -17,17 +36,23 @@ Var NoLagPowerShell
     MessageBox MB_ICONSTOP "NoLag could not extract its installer safety helper. Setup has stopped." /SD IDOK
     Abort
   nolag_upgrade_helper_ready:
+  !insertmacro NOLAG_DIAG "PREINSTALL: upgrade helper extracted"
+  !insertmacro NOLAG_DIAG "PREINSTALL: executing upgrade helper"
   DetailPrint "Stopping NoLag and checking existing WinDivert files..."
   ExecWait '"$NoLagPowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\Prepare-NoLagUpgrade.ps1" -InstallRoot "$INSTDIR" -MarkerDirectory "$PLUGINSDIR"' $0
   DetailPrint "NoLag upgrade preflight returned exit code $0."
+  !insertmacro NOLAG_DIAG "PREINSTALL: upgrade helper returned exit code $0"
   IntCmp $0 0 nolag_upgrade_ready nolag_upgrade_failed nolag_upgrade_failed
   nolag_upgrade_failed:
+    !insertmacro NOLAG_DIAG "PREINSTALL: aborting because upgrade helper returned a nonzero exit code"
     MessageBox MB_ICONSTOP "NoLag could not safely prepare the existing service/driver files (exit code $0). Setup has stopped. Close NoLag and restart Windows before trying again. Do not choose Ignore for a driver file." /SD IDOK
     Abort
   nolag_upgrade_ready:
+  !insertmacro NOLAG_DIAG "PREINSTALL: safety checks passed"
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  !insertmacro NOLAG_DIAG "POSTINSTALL: entered"
   ; Tauri should have copied the native desktop binary and generated the shortcuts
   ; before this hook runs. Fail loudly rather than leave a successful-looking
   ; installation with a shortcut that points to a missing executable.
@@ -80,6 +105,7 @@ Var NoLagPowerShell
   nolag_register_helper_ready:
   ExecWait '"$NoLagPowerShell" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\scripts\Register-NoLagService.ps1" -InstallRoot "$INSTDIR"' $0
   DetailPrint "NoLag service registration returned exit code $0."
+  !insertmacro NOLAG_DIAG "POSTINSTALL: service registration returned exit code $0"
   IntCmp $0 0 service_registered service_failed service_failed
   service_failed:
     MessageBox MB_ICONSTOP "NoLag could not register or start its Windows service (exit code $0)." /SD IDOK

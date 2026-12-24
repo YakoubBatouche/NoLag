@@ -19,11 +19,32 @@ function Write-RegistrationLog {
     Write-Host $Message
 }
 
+function Get-Sha256Hex {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $algorithm = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $bytes = $algorithm.ComputeHash($stream)
+        return ([System.BitConverter]::ToString($bytes)).Replace('-', '').ToLowerInvariant()
+    }
+    finally {
+        $stream.Dispose()
+        $algorithm.Dispose()
+    }
+}
+
 $installPath = $null
 $hklm = $null
 $key = $null
 $createdService = $false
 try {
+        Write-RegistrationLog "PowerShell version: $($PSVersionTable.PSVersion); edition: $($PSVersionTable.PSEdition)."
+    Write-RegistrationLog 'Loading the Windows Authenticode verification module.'
+    Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+    if ($null -eq (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
+        throw 'The Windows PowerShell Authenticode verification cmdlet is unavailable.'
+    }
     $installPath = (Resolve-Path -LiteralPath $InstallRoot).Path
 $serviceExe = Join-Path $installPath 'nolag-service.exe'
 $dllPath = Join-Path $installPath 'drivers\WinDivert.dll'
@@ -39,10 +60,10 @@ foreach ($path in @($serviceExe, $dllPath, $sysPath, $manifestPath)) {
 }
 Write-RegistrationLog 'Required service and driver files are present.'
     Write-RegistrationLog 'Checking WinDivert DLL SHA-256.'
-    $dllHash = (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $dllHash = Get-Sha256Hex -Path $dllPath
     Write-RegistrationLog 'WinDivert DLL SHA-256 calculated.'
     Write-RegistrationLog 'Checking WinDivert kernel driver SHA-256.'
-    $sysHash = (Get-FileHash -LiteralPath $sysPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sysHash = Get-Sha256Hex -Path $sysPath
     Write-RegistrationLog 'WinDivert kernel driver SHA-256 calculated.'
 if ($dllHash -ne $expectedDllSha256) { throw "WinDivert DLL hash mismatch: $dllHash" }
 if ($sysHash -ne $expectedSysSha256) { throw "WinDivert kernel driver hash mismatch: $sysHash" }

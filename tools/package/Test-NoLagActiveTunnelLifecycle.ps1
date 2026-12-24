@@ -194,14 +194,19 @@ try {
     # This is a synthetic process with the supported game's executable name.
     # It sends small DNS UDP queries to one public resolver, not real League traffic.
     & $InitializeScript -RepositoryRoot $RepositoryRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Local relay initialization failed.' }
+    foreach ($required in @($ProvisionerExe, (Join-Path $RepositoryRoot 'target\release\nolag-relay.exe'))) {
+        if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+            throw "Local relay initialization did not produce the required binary: $required"
+        }
+    }
     $policyJson = '{"allowedDestinations":["1.1.1.1/32"],"allowedUdpPorts":[{"start":53,"end":53}]}' + [Environment]::NewLine
     [System.IO.File]::WriteAllText($PolicyPath, $policyJson, [System.Text.UTF8Encoding]::new($false))
 
     $env:NOLAG_RELAY_ADMIN_TOKEN = (Get-Content -LiteralPath $TokenPath -Raw).Trim()
     $env:NOLAG_COORDINATOR_PUBLIC_KEY = (Get-Content -LiteralPath $PublicKeyPath -Raw).Trim()
     & $StartRelayScript -RepositoryRoot $RepositoryRoot
-    if ($LASTEXITCODE -ne 0) { throw 'The loopback relay did not start.' }
+    $health = Invoke-RestMethod -Uri 'http://127.0.0.1:8088/healthz' -TimeoutSec 5
+    if ($null -eq $health) { throw 'The loopback relay health endpoint returned no response.' }
     $relayStarted = $true
 
     if (Test-Path -LiteralPath $ProvisionPath) { Remove-Item -LiteralPath $ProvisionPath -Force }
@@ -252,7 +257,7 @@ internal static class Program
 }
 '@
     [System.IO.File]::WriteAllText($GameSource, $source, [System.Text.UTF8Encoding]::new($false))
-    & $compiler /nologo /target:exe ('/out:' + $GameExe) $GameSource
+    & $compiler /nologo /target:exe ('/out:"' + $GameExe + '"') $GameSource
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $GameExe -PathType Leaf)) {
         throw 'Could not compile the synthetic League UDP process.'
     }

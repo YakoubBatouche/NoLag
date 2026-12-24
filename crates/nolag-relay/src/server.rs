@@ -76,6 +76,7 @@ pub const MAX_COORDINATOR_PAIRING_WINDOW_SECS: u64 = 24 * 60 * 60;
 pub struct RelayCoordinatorConfig {
     pub bind: SocketAddr,
     pub relay_address: SocketAddr,
+    pub region_id: String,
     pub pairing_code: Zeroizing<String>,
     pub pairing_expires_unix: u64,
     pub signing_key: Arc<SigningKey>,
@@ -87,6 +88,7 @@ impl std::fmt::Debug for RelayCoordinatorConfig {
         formatter.debug_struct("RelayCoordinatorConfig")
             .field("bind", &self.bind)
             .field("relay_address", &self.relay_address)
+            .field("region_id", &self.region_id)
             .field("pairing_code", &"[REDACTED]")
             .field("pairing_expires_unix", &self.pairing_expires_unix)
             .field("signing_key", &"[REDACTED]")
@@ -398,6 +400,7 @@ struct CoordinatorState {
     pairing_expires_unix: u64,
     signing_key: Arc<SigningKey>,
     relay_address: SocketAddr,
+    region_id: String,
     state_file: Arc<PathBuf>,
     device: Arc<AsyncMutex<Option<CoordinatorDeviceState>>>,
 }
@@ -513,16 +516,31 @@ fn coordinator_token_matches(record: &CoordinatorDeviceState, token: &str) -> bo
         && bool::from(supplied.as_bytes().ct_eq(record.token_sha256.as_bytes()))
 }
 
-fn coordinator_canonical_region_id(region_id: &str) -> Option<&'static str> {
-    if region_id.eq_ignore_ascii_case("stockholm") {
-        Some("stockholm")
+fn valid_coordinator_region_slug(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && !value.contains("--")
+}
+
+fn coordinator_canonical_region_id<'a>(
+    requested_region_id: &str,
+    configured_region_id: &'a str,
+) -> Option<&'a str> {
+    if valid_coordinator_region_slug(configured_region_id)
+        && requested_region_id.eq_ignore_ascii_case(configured_region_id)
+    {
+        Some(configured_region_id)
     } else {
         None
     }
 }
 
-fn coordinator_supports_region(region_id: &str) -> bool {
-    coordinator_canonical_region_id(region_id).is_some()
+fn coordinator_supports_region(requested_region_id: &str, configured_region_id: &str) -> bool {
+    coordinator_canonical_region_id(requested_region_id, configured_region_id).is_some()
 }
 
 pub fn coordinator_public_unicast(ip: IpAddr) -> bool {
@@ -578,14 +596,15 @@ async fn coordinator_issue_session(
     }
 
     if request.game_id != "league-of-legends"
-        || !coordinator_supports_region(&request.region_id)
         || request.destinations.is_empty()
         || request.destinations.len() > nolag_crypto::provision::MAX_SESSION_UDP_DESTINATIONS
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let canonical_region_id = coordinator_canonical_region_id(&request.region_id)
-        .ok_or(StatusCode::BAD_REQUEST)?;
+    let canonical_region_id = coordinator_canonical_region_id(
+        &request.region_id,
+        &state.region_id,
+    ).ok_or(StatusCode::BAD_REQUEST)?;
     for (index, endpoint) in request.destinations.iter().enumerate() {
         let ip = endpoint.ip();
         if endpoint.port() == 0 || !coordinator_public_unicast(ip)
@@ -753,6 +772,7 @@ impl RelayServer {
             pairing_expires_unix: config.pairing_expires_unix,
             signing_key: config.signing_key,
             relay_address: config.relay_address,
+            region_id: config.region_id,
             state_file: Arc::new(config.state_file),
             device: Arc::new(AsyncMutex::new(device)),
         };
@@ -1401,6 +1421,7 @@ mod admin_api_tests {
             pairing_expires_unix: now.saturating_sub(1),
             signing_key,
             relay_address: "203.0.113.10:4434".parse().unwrap(),
+            region_id: "frankfurt".to_owned(),
             state_file: Arc::new(PathBuf::from("unused-no-file-for-expired-pairing-test")),
             device: Arc::new(AsyncMutex::new(None)),
         };
@@ -1420,14 +1441,21 @@ mod admin_api_tests {
     }
 
     #[test]
-    fn coordinator_accepts_stockholm_region_label_casing_only() {
-        assert!(coordinator_supports_region("Stockholm"));
-        assert!(coordinator_supports_region("stockholm"));
-        assert!(coordinator_supports_region("STOCKHOLM"));
-        assert_eq!(coordinator_canonical_region_id("Stockholm"), Some("stockholm"));
-        assert_eq!(coordinator_canonical_region_id("STOCKHOLM"), Some("stockholm"));
-        assert!(!coordinator_supports_region("Paris"));
-        assert!(!coordinator_supports_region("Frankfurt"));
+    fn coordinator_accepts_only_its_configured_region_and_normalizes_case() {
+        assert!(coordinator_supports_region("Frankfurt", "frankfurt"));
+        assert!(coordinator_supports_region("FRANKFURT", "frankfurt"));
+        assert_eq!(
+            coordinator_canonical_region_id("Frankfurt", "frankfurt"),
+            Some("frankfurt")
+        );
+        assert_eq!(
+            coordinator_canonical_region_id("OCI-EU-FRANKFURT-1", "oci-eu-frankfurt-1"),
+            Some("oci-eu-frankfurt-1")
+        );
+        assert!(!coordinator_supports_region("Paris", "frankfurt"));
+        assert!(!coordinator_supports_region("Frankfurt", "stockholm"));
+        assert!(!coordinator_supports_region("frankfurt", "Frankfurt"));
+        assert!(!coordinator_supports_region("frankfurt", "frankfurt--1"));
     }
 
     #[tokio::test]

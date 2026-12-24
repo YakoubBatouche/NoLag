@@ -30,7 +30,6 @@ function App() {
   const selectedGame = "league-of-legends";
   const game = selectedGameDetails(selectedGame);
   const nativeApp = isNativeApp();
-  useEffect(() => { if (nativeApp) setRegion("Stockholm"); }, [nativeApp, setRegion]);
   const [notice, setNotice] = useState(() => nativeApp
     ? "Checking Windows service status…"
     : "Mock mode is active. All route values are simulated.");
@@ -48,7 +47,7 @@ function App() {
   const view = sessionView(session);
   const isActive = view.routed && serviceStatus?.activeGameId === selectedGame;
   const locked = nativeApp && (view.routed || view.trialBusy || !!session.pending || testing);
-  const regionId = nativeApp ? "stockholm" : selectedRegion.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const regionId = selectedRegion.toLowerCase().replace(/[^a-z0-9]+/g, "-");
   const [lastTest, setLastTest] = useState<Measurement | null>(null);
   const [expired, setExpired] = useState<Measurement | null>(null);
   useEffect(() => {
@@ -225,8 +224,8 @@ function App() {
       setPage("games");
       setTesting(true);
       setLastTest(null);
-      setTestFeedback({ kind: "running", message: "Requesting a fresh signed League session for the Stockholm relay. No game traffic is being redirected." });
-      setNotice("Testing the League relay in Stockholm…");
+      setTestFeedback({ kind: "running", message: "Requesting a fresh signed League session for " + selectedRegion + ". No game traffic is being redirected." });
+      setNotice("Testing the League relay in " + selectedRegion + "…");
       try {
         const result = await (pair ? compareLocal : measureRelay)(sendServiceCommand, selectedGame, regionId);
         setLastTest(result);
@@ -424,7 +423,7 @@ function App() {
               </svg>
               <button className="subtle-button" onClick={handleScanGames}><RefreshCw size={15}/> Scan League</button>
             </article>
-            <RoutePanel echo={serviceStatus?.wireguardTrial === "completed" ? serviceStatus.privateEcho : undefined} region={nativeApp ? "Stockholm" : (view.region ?? selectedRegion)} routed={isActive}
+            <RoutePanel echo={serviceStatus?.wireguardTrial === "completed" ? serviceStatus.privateEcho : undefined} region={view.region ?? selectedRegion} routed={isActive}
                 sample={sample?.kind === "single" ? sample : undefined}/>
             <div className="trial-strip" data-action={!!view.trialAction}><ShieldCheck size={16}/>
                 {nativeApp && <p role="status">{view.trialDetail}</p>}
@@ -549,10 +548,18 @@ function App() {
         <div className="connect-game"><div className="mini-game-icon">{(view.routed ? view.game : game.name).slice(0,1)}</div><div><strong>{view.routed ? view.game : game.name}</strong><small>{nativeApp ? (view.region ?? view.label) : (sessionConnected ? "Mock session running" : "Ready to optimize")}</small></div><ChevronDown size={14}/></div>
         <div className="connect-controls">
           {nativeApp ? (
-            <div className="relay-node">
-              <span>Test server</span>
-              <strong>Stockholm · AWS test node</strong>
-            </div>
+            <label>
+              Region
+              <select disabled={locked} value={selectedRegion} onChange={(e) => setRegion(e.target.value)}>
+                <option>Frankfurt</option>
+                <option>Paris</option>
+                <option>London</option>
+                <option>Amsterdam</option>
+                <option>Stockholm</option>
+                <option>Madrid</option>
+                <option>Istanbul</option>
+              </select>
+            </label>
           ) : (
             <label>
               Region
@@ -582,7 +589,7 @@ function App() {
             </select>
           </label>
         </div>
-        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && view.probeBlocked)} title={nativeApp ? (serviceStatus?.coordinatorPaired ? "Test the signed Stockholm relay while disconnected" : "Click to open Account and pair this PC before testing.") : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && session.pending !== "connect" && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={session.pending === "connect" ? handleCancel : sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending === "connect" ? "Cancel" : session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
+        <div className="connect-actions"><button className="subtle-button retest" onClick={() => runRetest()} disabled={testing || (nativeApp && view.probeBlocked)} title={nativeApp ? (serviceStatus?.coordinatorPaired ? "Test the signed relay while disconnected" : "Click to open Account and pair this PC before testing.") : "Preview only: generates simulated measurements."}><RefreshCw size={14} className={testing ? "spin" : ""}/>{testing ? "Testing" : nativeApp ? "Test relay" : "Re-test"}</button><button disabled={nativeApp && session.pending !== "connect" && (view.blocked || (testing && !sessionConnected))} className={`connect-button ${sessionConnected ? "disconnect" : ""}`} onClick={session.pending === "connect" ? handleCancel : sessionConnected ? handleDisconnect : handleConnect}><Power size={16}/>{session.pending === "connect" ? "Cancel" : session.pending ? view.label : sessionConnected ? "Disconnect" : "Connect"}</button></div>
       </div>
     </div>
   );

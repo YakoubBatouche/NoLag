@@ -23,6 +23,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Validate OCI deployment shell syntax
+        run: bash -n deploy/oci/bootstrap.sh deploy/relay/deploy.sh
       - run: cargo test --workspace
 
   desktop:

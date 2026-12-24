@@ -26,7 +26,7 @@ case "$architecture" in
   *) fail "unsupported architecture: $architecture (expected arm64 or amd64)" ;;
 esac
 
-for required_file in Dockerfile compose.yaml deploy.sh .env.example policy.example.json; do
+for required_file in Dockerfile compose.yaml Caddyfile deploy.sh .env.example policy.example.json; do
   [[ -f "${RELAY_SOURCE}/${required_file}" ]] || fail "missing repository file: deploy/relay/${required_file}"
 done
 
@@ -58,6 +58,7 @@ docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 installation d
 install -d -o root -g root -m 0755 /opt/nolag/relay
 install -d -o root -g root -m 0700 /etc/nolag
 install -o root -g root -m 0644 "${RELAY_SOURCE}/compose.yaml" /opt/nolag/relay/compose.yaml
+install -o root -g root -m 0644 "${RELAY_SOURCE}/Caddyfile" /opt/nolag/relay/Caddyfile
 install -o root -g root -m 0755 "${RELAY_SOURCE}/deploy.sh" /opt/nolag/relay/deploy.sh
 
 # Preserve operator configuration on repeat runs; only create examples when absent.

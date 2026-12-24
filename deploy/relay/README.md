@@ -18,7 +18,9 @@ Each published image includes BuildKit provenance and an SBOM. CI verifies that 
 
 Use [the OCI deployment guide](../oci/README.md) as the supported deployment path. You create the OCI account and VM yourself; this repository does not provision cloud resources. The guide covers the Ubuntu 24.04 image, Arm64/AMD64 options, Docker bootstrap, GHCR authentication, secrets, relay policy and health checks.
 
-For the NoLag deployment, the OCI network security rules must allow:
+For the NoLag deployment, configure `NOLAG_COORDINATOR_RELAY_ADDRESS` with the VM's public IPv4 and `:4434`, and set `NOLAG_COORDINATOR_REGION_ID` to a lowercase region slug that matches the VM location and the NoLag app's Region selector. This deployment runs one relay region per VM; the app does not discover the cloud location automatically.
+
+The OCI network security rules must allow:
 - TCP 22 from your own trusted public IP only (SSH);
 - TCP 80 and TCP 443 for the HTTPS coordinator and certificate provisioning;
 - UDP 4434 for the encrypted relay tunnel.
@@ -52,6 +54,7 @@ From a trusted checkout of this repository on the VPS:
 sudo install -d -m 0755 /opt/nolag/relay
 sudo install -d -m 0700 /etc/nolag
 sudo install -m 0644 deploy/relay/compose.yaml /opt/nolag/relay/compose.yaml
+sudo install -m 0644 deploy/relay/Caddyfile /opt/nolag/relay/Caddyfile
 sudo install -m 0755 deploy/relay/deploy.sh /opt/nolag/relay/deploy.sh
 sudo install -m 0600 deploy/relay/.env.example /etc/nolag/relay.env
 sudo install -m 0644 deploy/relay/policy.example.json /etc/nolag/relay-policy.json

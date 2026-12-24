@@ -4,7 +4,11 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
-    [string]$InstallerPath
+    [string]$InstallerPath,
+
+    [Parameter(Mandatory = $true)]
+    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+    [string]$PreviousInstallerPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,9 +17,18 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 $script:InstallerPath = (Resolve-Path -LiteralPath $InstallerPath).Path
-if ([System.IO.Path]::GetExtension($script:InstallerPath) -ne '.msi') {
-    throw "Expected a standard Windows Installer package (.msi): $script:InstallerPath"
+$script:PreviousInstallerPath = (Resolve-Path -LiteralPath $PreviousInstallerPath).Path
+foreach ($path in @($script:InstallerPath, $script:PreviousInstallerPath)) {
+    if ([System.IO.Path]::GetExtension($path) -ne '.msi') {
+        throw "Expected a standard Windows Installer package (.msi): $path"
+    }
 }
+$script:LogDirectory = if (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
+    Join-Path $env:RUNNER_TEMP 'NoLag-MSI-Logs'
+} else {
+    Join-Path $env:TEMP 'NoLag-MSI-Logs'
+}
+New-Item -ItemType Directory -Path $script:LogDirectory -Force | Out-Null
 
 $script:InstallRoot = Join-Path $env:ProgramFiles 'NoLag'
 $script:DesktopExe = Join-Path $script:InstallRoot 'nolag-desktop.exe'
@@ -32,13 +45,14 @@ $script:RegistryBase = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
 )
 
 function Get-MsiProductCode {
+    param([Parameter(Mandatory = $true)][string]$Path)
     $installerCom = $null
     $database = $null
     $view = $null
     $record = $null
     try {
         $installerCom = New-Object -ComObject WindowsInstaller.Installer
-        $database = $installerCom.OpenDatabase($script:InstallerPath, 0)
+        $database = $installerCom.OpenDatabase($Path, 0)
         $query = 'SELECT `Value` FROM `Property` WHERE `Property`=''ProductCode'''
         $view = $database.OpenView($query)
         $view.Execute()
@@ -62,11 +76,16 @@ function Get-MsiProductCode {
     }
 }
 
-$script:ProductCode = Get-MsiProductCode
-if ([string]::IsNullOrWhiteSpace($script:ProductCode)) {
-    throw 'Could not read the MSI ProductCode.'
+$script:ProductCode = Get-MsiProductCode -Path $script:InstallerPath
+$script:PreviousProductCode = Get-MsiProductCode -Path $script:PreviousInstallerPath
+if ([string]::IsNullOrWhiteSpace($script:ProductCode) -or [string]::IsNullOrWhiteSpace($script:PreviousProductCode)) {
+    throw 'Could not read the current and previous MSI ProductCodes.'
 }
-Write-Host "Read MSI ProductCode: $script:ProductCode"
+if ($script:ProductCode -eq $script:PreviousProductCode) {
+    throw 'The current and previous MSI ProductCodes must be different for a major-upgrade test.'
+}
+Write-Host "Current MSI ProductCode: $script:ProductCode"
+Write-Host "Previous MSI ProductCode: $script:PreviousProductCode"
 
 function Get-NoLagArpEntries {
     $paths = @(
@@ -107,18 +126,22 @@ function Test-RegistryKeyExists {
 function Invoke-Msi {
     param(
         [Parameter(Mandatory = $true)]
-        [ValidateSet('Install', 'Repair', 'Uninstall')]
+        [ValidateSet('Install', 'Repair', 'Upgrade', 'Uninstall')]
         [string]$Operation,
 
         [Parameter(Mandatory = $true)]
         [string]$Phase,
+
+        [string]$MsiPath = $script:InstallerPath,
+
+        [string]$ProductCode = $script:ProductCode,
 
         [ValidateRange(60, 900)]
         [int]$TimeoutSeconds = 600
     )
 
     $safePhase = $Phase -replace '[^A-Za-z0-9-]', '-'
-    $logPath = Join-Path $env:TEMP "NoLag-MSI-$safePhase.log"
+    $logPath = Join-Path $script:LogDirectory "NoLag-MSI-$safePhase.log"
     if (Test-Path -LiteralPath $logPath) {
         Remove-Item -LiteralPath $logPath -Force
     }
@@ -126,13 +149,16 @@ function Invoke-Msi {
 
     switch ($Operation) {
         'Install' {
-            $arguments = '/i "' + $script:InstallerPath + '" /qn /norestart INSTALLDIR="' + $script:InstallRoot + '" /l*v ' + $quotedLog
+            $arguments = '/i "' + $MsiPath + '" /qn /norestart INSTALLDIR="' + $script:InstallRoot + '" /l*v ' + $quotedLog
         }
         'Repair' {
-            $arguments = '/i "' + $script:InstallerPath + '" /qn /norestart REINSTALL=ALL REINSTALLMODE=amus INSTALLDIR="' + $script:InstallRoot + '" /l*v ' + $quotedLog
+            $arguments = '/i "' + $MsiPath + '" /qn /norestart REINSTALL=ALL REINSTALLMODE=amus INSTALLDIR="' + $script:InstallRoot + '" /l*v ' + $quotedLog
+        }
+        'Upgrade' {
+            $arguments = '/i "' + $MsiPath + '" /qn /norestart INSTALLDIR="' + $script:InstallRoot + '" /l*v ' + $quotedLog
         }
         'Uninstall' {
-            $arguments = '/x ' + $script:ProductCode + ' /qn /norestart /l*v ' + $quotedLog
+            $arguments = '/x ' + $ProductCode + ' /qn /norestart /l*v ' + $quotedLog
         }
     }
 
@@ -159,7 +185,18 @@ function Invoke-Msi {
         if ($process.ExitCode -eq 3010) {
             throw "[$Phase] Windows Installer requires a reboot; the unattended lifecycle test cannot continue."
         }
-        Write-Host "[$Phase] Windows Installer completed successfully."
+        if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+            $logText = Get-Content -LiteralPath $logPath -Raw
+            if ($logText -match '(?im)Property\\(S\\):\\s*ReplacedInUseFiles\\s*=\\s*[1-9][0-9]*') {
+                throw "[$Phase] Windows Installer reported ReplacedInUseFiles in $logPath."
+            }
+            if ($logText -match '(?im)Windows Installer requires a system restart|MainEngineThread is returning 3010|Restart required\\.') {
+                throw "[$Phase] Windows Installer log contains a reboot request: $logPath"
+            }
+        } else {
+            throw "[$Phase] Windows Installer did not create its verbose log: $logPath"
+        }
+        Write-Host "[$Phase] Windows Installer completed successfully; no in-use file replacement or reboot request was logged."
     }
     finally {
         $process.Dispose()
@@ -275,9 +312,28 @@ function Test-NoLagUninstalled {
     if ($null -ne $service) {
         throw "[$Phase] MSI left $script:ServiceName registered."
     }
-    foreach ($file in @($script:DesktopExe, $script:ServiceExe, $script:DriverSys)) {
+    foreach ($file in @($script:DesktopExe, $script:ServiceExe, $script:DriverDll, $script:DriverSys, $script:Manifest, $script:License)) {
         if (Test-Path -LiteralPath $file) {
             throw "[$Phase] MSI left an installed file behind: $file"
+        }
+    }
+    if (Test-Path -LiteralPath $script:InstallRoot) {
+        throw "[$Phase] MSI left the installation directory behind: $script:InstallRoot"
+    }
+    $driverServiceKey = $script:RegistryBase.OpenSubKey('SYSTEM\\CurrentControlSet\\Services\\WinDivert', $false)
+    if ($null -ne $driverServiceKey) {
+        try {
+            $driverImage = [string]$driverServiceKey.GetValue('ImagePath')
+            $driverImage = $driverImage.Trim().Trim('"').Replace('\\??\\', '').Replace('\\\\?\\', '')
+            if ($driverImage -and [System.IO.Path]::GetFullPath($driverImage).StartsWith(
+                $script:InstallRoot.TrimEnd('\\') + '\\',
+                [System.StringComparison]::OrdinalIgnoreCase
+            )) {
+                throw "[$Phase] WinDivert kernel service still points into the removed NoLag installation: $driverImage"
+            }
+        }
+        finally {
+            $driverServiceKey.Dispose()
         }
     }
     if (@(Get-NoLagArpEntries).Count -gt 0) {
@@ -303,7 +359,7 @@ try {
         throw 'Unexpected pre-existing NoLag machine settings key.'
     }
 
-    Write-Host "Testing native MSI ProductCode $script:ProductCode"
+    Write-Host "Testing current MSI ProductCode $script:ProductCode and previous MSI ProductCode $script:PreviousProductCode"
     Invoke-Msi -Operation Install -Phase 'fresh-install'
     Wait-NoLagServiceRunning -Phase 'fresh-install'
     Test-NoLagInstalled -Phase 'fresh-install'
@@ -315,14 +371,36 @@ try {
     Invoke-Msi -Operation Uninstall -Phase 'first-uninstall'
     Test-NoLagUninstalled -Phase 'first-uninstall'
 
+    Invoke-Msi -Operation Install -Phase 'previous-version-install' -MsiPath $script:PreviousInstallerPath -ProductCode $script:PreviousProductCode
+    Wait-NoLagServiceRunning -Phase 'previous-version-install'
+    Test-NoLagInstalled -Phase 'previous-version-install'
+
+    Invoke-Msi -Operation Upgrade -Phase 'major-upgrade'
+    Wait-NoLagServiceRunning -Phase 'major-upgrade'
+    Test-NoLagInstalled -Phase 'major-upgrade'
+    $upgradeArp = @(Get-NoLagArpEntries)
+    if ($upgradeArp.Count -ne 1 -or $upgradeArp[0].InstallLocation.TrimEnd('\\') -ine $script:InstallRoot.TrimEnd('\\')) {
+        throw '[major-upgrade] Upgrade did not preserve the existing Program Files install directory and single Apps & Features entry.'
+    }
+    if (Test-Path -LiteralPath $script:PreviousInstallerPath) {
+        Write-Host 'Previous MSI source remains available for test diagnostics.'
+    }
+
+    Invoke-Msi -Operation Repair -Phase 'post-upgrade-repair'
+    Wait-NoLagServiceRunning -Phase 'post-upgrade-repair'
+    Test-NoLagInstalled -Phase 'post-upgrade-repair'
+
+    Invoke-Msi -Operation Uninstall -Phase 'post-upgrade-uninstall'
+    Test-NoLagUninstalled -Phase 'post-upgrade-uninstall'
+
     Invoke-Msi -Operation Install -Phase 'clean-reinstall'
     Wait-NoLagServiceRunning -Phase 'clean-reinstall'
     Test-NoLagInstalled -Phase 'clean-reinstall'
 
-    Invoke-Msi -Operation Uninstall -Phase 'second-uninstall'
-    Test-NoLagUninstalled -Phase 'second-uninstall'
+    Invoke-Msi -Operation Uninstall -Phase 'final-uninstall'
+    Test-NoLagUninstalled -Phase 'final-uninstall'
 
-    Write-Host 'PASS: Windows Installer fresh install, repair, uninstall, clean reinstall, and final removal all passed.'
+    Write-Host 'PASS: Windows Installer fresh install, repair, major upgrade, uninstall, clean reinstall, and final removal all passed.'
 }
 catch {
     $failure = $_
@@ -342,13 +420,14 @@ catch {
         Write-Host "Could not collect service diagnostics: $($_.Exception.Message)"
     }
 
-    foreach ($log in @(Get-ChildItem -LiteralPath $env:TEMP -Filter 'NoLag-MSI-*.log' -File -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 2)) {
+    foreach ($log in @(Get-ChildItem -LiteralPath $script:LogDirectory -Filter 'NoLag-MSI-*.log' -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 3)) {
         Write-Host "---- Tail of MSI log: $($log.FullName) ----"
-        Get-Content -LiteralPath $log.FullName -Tail 100 -ErrorAction SilentlyContinue |
+        Get-Content -LiteralPath $log.FullName -Tail 160 -ErrorAction SilentlyContinue |
             ForEach-Object { Write-Host ([string]$_) }
         Write-Host '---- End MSI log ----'
     }
+    Write-Host "Full verbose MSI logs retained at: $script:LogDirectory"
     throw
 }
 finally {

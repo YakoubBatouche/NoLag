@@ -57,7 +57,7 @@ function Invoke-BoundedInstallerProcess {
     $process = Start-Process -FilePath $Executable -ArgumentList $Arguments -PassThru
     try {
         if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
-            Write-Error "[$Phase] Process exceeded the $TimeoutSeconds-second limit (PID $($process.Id))."
+            Write-Warning "[$Phase] Process exceeded the $TimeoutSeconds-second limit (PID $($process.Id))."
             Write-InstallerLogTail -Path $LogPath
             try {
                 $process.Kill($true)
@@ -85,7 +85,7 @@ function Invoke-NoLagInstaller {
     param([string]$Phase)
     $log = Join-Path $env:RUNNER_TEMP ("nolag-install-" + ($Phase -replace '[^a-zA-Z0-9]+', '-') + ".log")
     Write-Host "[$Phase] Running NoLag setup silently. NSIS log: $log"
-    Invoke-BoundedInstallerProcess -Executable $installer -Arguments @('/S', "/LOG=$log") -Phase $Phase -LogPath $log -TimeoutSeconds 600
+    Invoke-BoundedInstallerProcess -Executable $installer -Arguments @('/S', "/LOG=$log") -Phase $Phase -LogPath $log -TimeoutSeconds 300
 }
 
 function Wait-NoLagServiceRemoved {
@@ -145,7 +145,7 @@ function Invoke-NoLagUninstall {
     Write-Host "[$Phase] Running NoLag uninstaller silently..."
     $log = Join-Path $env:RUNNER_TEMP ("nolag-uninstall-" + ($Phase -replace '[^a-zA-Z0-9]+', '-') + ".log")
     Write-Host "[$Phase] Running NoLag uninstaller silently. NSIS log: $log"
-    Invoke-BoundedInstallerProcess -Executable $uninstaller -Arguments @('/S', "/LOG=$log") -Phase "$Phase uninstall" -LogPath $log -TimeoutSeconds 600
+    Invoke-BoundedInstallerProcess -Executable $uninstaller -Arguments @('/S', "/LOG=$log") -Phase "$Phase uninstall" -LogPath $log -TimeoutSeconds 300
     Wait-NoLagServiceRemoved
     if (Test-Path -LiteralPath $appExe) { throw "[$Phase] Desktop executable remains after uninstall." }
     if (Test-Path -LiteralPath $serviceExe) { throw "[$Phase] NoLag service executable remains after uninstall." }

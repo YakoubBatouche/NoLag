@@ -53,7 +53,7 @@ fn is_service_not_found(error: &windows_service::Error) -> bool {
 
 fn wait_for_process_exit(pid: u32, deadline: Instant) -> Result<(), Box<dyn std::error::Error>> {
     let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
-    if handle == 0 {
+    if handle.is_null() {
         let code = unsafe { GetLastError() };
         // ERROR_INVALID_PARAMETER means the PID no longer exists.
         if code == 87 {
@@ -152,7 +152,7 @@ pub fn release_driver(install_dir: &Path) -> Result<(), Box<dyn std::error::Erro
         eprintln!("WinDivert service ImagePath could not be safely resolved; leaving the driver service untouched.");
         return Ok(());
     };
-    if !actual_driver.eq_ignore_ascii_case(&expected_driver) {
+    if !actual_driver.as_os_str().to_string_lossy().eq_ignore_ascii_case(&expected_driver.as_os_str().to_string_lossy()) {
         eprintln!(
             "WinDivert service belongs to another installation ({}); leaving it untouched.",
             actual_driver.display()

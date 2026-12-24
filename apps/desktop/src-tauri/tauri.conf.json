@@ -29,7 +29,7 @@
   "bundle": {
     "active": true,
     "targets": [
-      "nsis"
+      "msi"
     ],
     "icon": [
       "icons/32x32.png",
@@ -40,10 +40,19 @@
         "type": "embedBootstrapper",
         "silent": true
       },
-      "nsis": {
-        "installMode": "perMachine",
-        "installerHooks": "./windows/installer-hooks.nsh",
-        "template": "./windows/installer-template.nsi"
+      "wix": {
+        "upgradeCode": "A891CE1A-82C4-4E91-8E91-6E5F4B3102D1",
+        "fragmentPaths": [
+          "./windows/fragments/nolag-service.wxs"
+        ],
+        "componentRefs": [
+          "NoLagNetworkServiceComponent",
+          "NoLagMachineSettingsComponent",
+          "NoLagWinDivertDllComponent",
+          "NoLagWinDivertDriverComponent",
+          "NoLagWinDivertLicenseComponent",
+          "NoLagWinDivertManifestComponent"
+        ]
       }
     }
   }

@@ -140,7 +140,7 @@ function Invoke-NoLagInstallerProcess {
     try {
         if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
             $processId = $process.Id
-            Write-Error "[$Phase] Process PID $processId did not exit within $TimeoutSeconds seconds; terminating its process tree."
+            Write-Warning "[$Phase] Process PID $processId did not exit within $TimeoutSeconds seconds; terminating its process tree."
             $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
             if (Test-Path -LiteralPath $taskkill -PathType Leaf) {
                 & $taskkill /PID $processId /T /F 2>&1 | ForEach-Object { Write-Host $_ }
